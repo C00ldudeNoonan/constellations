@@ -413,6 +413,19 @@ def test_the_loader_does_not_follow_a_symlinked_shard_tree(tmp_path: Path) -> No
         _load(out, tmp_path / "store.kuzu")
 
 
+def test_the_loader_refuses_a_manifest_shard_outside_the_shard_tree(tmp_path: Path) -> None:
+    out = tmp_path / "g"
+    _two_documents(out)
+    manifest_path = out / GRAPH_MANIFEST_FILENAME
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    first = next(iter(manifest["documents"].values()))
+    first["shard"] = "../../outside"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(GraphLoadError, match="malformed `documents` entry"):
+        asyncio.run(load_graphiti_export(out, _FakeNeo4j(), loaded_at=_LOADED_AT))
+
+
 def test_graph_load_needs_neo4j_credentials_in_the_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

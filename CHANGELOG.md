@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `stel graph-load` refuses a manifest whose `documents` entry is malformed or names a
+  shard that is not a 32-character hex stem, as `stel graph-export` already did. A
+  traversal or absolute `shard` value no longer bypasses the symlink checks and reads
+  outside the export directory, and a missing or mistyped field is a
+  `GraphLoadError` rather than a raw `KeyError` or `TypeError` (constellations#831,
+  thanks to @JonathanLStoff).
+
 ## v0.27.0 - 2026-11-27
 
 - The MCP server gains a fifth tool, `get_entity_neighbors`: it walks the cited,

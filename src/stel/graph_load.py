@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from .graph_export import (
+    _SHARD_STEM,
     EDGES_DIRNAME,
     GRAPH_EXPORT_SCHEMA,
     GRAPH_MANIFEST_FILENAME,
@@ -85,6 +86,18 @@ def _manifest(export_dir: Path) -> dict[str, Any]:
             f"{path} holds a {data.get('format', 'jsonl')!r} export; only `--format "
             "graphiti` loads into Graphiti"
         )
+    for entry in data["documents"].values():
+        if not (
+            isinstance(entry, dict)
+            and isinstance(entry.get("nodes"), int)
+            and not isinstance(entry.get("nodes"), bool)
+            and isinstance(entry.get("edges"), int)
+            and not isinstance(entry.get("edges"), bool)
+            and isinstance(entry.get("sha256"), str)
+            and isinstance(entry.get("shard"), str)
+            and _SHARD_STEM.fullmatch(entry["shard"])
+        ):
+            raise GraphLoadError(f"{path} has a malformed `documents` entry")
     return data
 
 

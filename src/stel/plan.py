@@ -44,8 +44,9 @@ from .compiler import validate_project_contract, validate_warehouse_capabilities
 from .config.loader import load_project
 from .config.model import ModelConfig
 from .config.project import ProjectConfig
-from .dag import ProjectDAG
+from .dag import ProjectDAG, parse_ref
 from .embedding import EmbeddingIdentity, estimate_embed_requests
+from .execution.values import warehouse_key_cast_matches_python
 from .profile import (
     ResolvedProfile,
     resolve_embedding_options,
@@ -54,6 +55,7 @@ from .profile import (
 )
 from .providers import ProviderError
 from .retrieval import StoreRole, create_store
+from .state_reconciliation import count_identity_turnover
 from .versioning import (
     CodeIdentity,
     compute_model_code_identity,
@@ -83,6 +85,9 @@ _PLACEHOLDER_TEXT = "x"
 # changed price or prompt shows up within a few runs, wide enough that one
 # small run does not set the rate.
 PRICED_RUNS = 5
+
+# Ids per page and per state lookup in the input-identity probe (issue #833).
+_IDENTITY_PROBE_ROWS = 10_000
 
 
 class PlanError(RuntimeError):
@@ -261,6 +266,7 @@ def plan_project(
             adapter=adapter,
             resolved=resolved,
             reprocess_all=reprocess_all,
+            probe_input_identity=False,
         )
         # Priced here rather than in `plan_models`: the runner's reprocess
         # guard reads that function before every run, and a cost it never
@@ -318,11 +324,18 @@ def plan_models(
     adapter: WarehouseAdapter,
     resolved: ResolvedProfile,
     reprocess_all: bool = False,
+    probe_input_identity: bool,
 ) -> list[ModelPlan]:
     """Plan `planned` (in execution order) against an open adapter.
 
     The runner calls this before the first model runs so the reprocess guard
-    (issue #530) reads the same numbers `stel plan` prints."""
+    (issue #530) reads the same numbers `stel plan` prints.
+
+    `probe_input_identity` lets an embed model that looks `unchanged` read its
+    upstream's id column to see whether the ids it published were replaced
+    since it last ran (issue #833). That is the one read this function makes
+    of a model's input, which `stel plan` deliberately avoids (see the module
+    docstring), so only the runner's guard asks for it."""
     # Planned models whose own code_version moved. A change reaches every
     # descendant, through cascade and full models alike, and each of those
     # descendants has the same root in its ancestry -- so naming the roots is
@@ -351,10 +364,90 @@ def plan_models(
             reprocess_all=reprocess_all,
         )
         plan = replace(plan, identity_changes=changes, identity_recorded=recorded)
+        if probe_input_identity:
+            plan = _with_input_turnover(
+                plan,
+                model,
+                project=project,
+                project_dir=project_dir,
+                adapter=adapter,
+                resolved=resolved,
+            )
         if plan.status == "changed":
             roots.add(model.name)
         plans.append(plan)
     return plans
+
+
+def _with_input_turnover(
+    plan: ModelPlan,
+    model: ModelConfig,
+    *,
+    project: ProjectConfig,
+    project_dir: Path,
+    adapter: WarehouseAdapter,
+    resolved: ResolvedProfile,
+) -> ModelPlan:
+    """Reclassify an `unchanged` embed model whose published ids were replaced
+    upstream since it last ran (issue #833).
+
+    The cascade rule above only sees a parent that is selected alongside its
+    child. Run the chunk model as one job and the embed model as another and
+    the second job finds its own code_version unchanged and its parent
+    unselected, then re-embeds the whole corpus unguarded. The state this
+    model published is the record of what it last saw, so the comparison is
+    against that: an upstream whose ids no longer match it re-keys the input,
+    whatever was selected. Reported as `cascade`, exact rather than an upper
+    bound, with no `caused_by` -- the cause was a run that is over. Only a
+    majority of the published rows counts (see below)."""
+    config = model.embed
+    if (
+        config is None
+        or plan.status != "unchanged"
+        or plan.state_rows == 0
+        or config.on_code_change != "fail"
+        or model.depends_on is None
+        or len(model.depends_on) != 1
+    ):
+        return plan
+    upstream = parse_ref(model.depends_on[0])
+    if upstream not in adapter.list_tables():
+        return plan
+    schema = adapter.read_table_schema(upstream)
+    # A column the warehouse cast cannot reproduce as `str(value)` reconciles in
+    # Python at run time; probing it here would read the whole id domain, and a
+    # wrong anti-join is destructive. Not guarded rather than guessed at.
+    if config.id_field not in schema.columns or not warehouse_key_cast_matches_python(
+        schema.schema[config.id_field]
+    ):
+        return plan
+    replaced = count_identity_turnover(
+        adapter,
+        StateScope(model.name),
+        upstream_table=upstream,
+        id_field=config.id_field,
+        batch_rows=_IDENTITY_PROBE_ROWS,
+    )
+    # A minority swapped out is ordinary churn -- a document replaced by another
+    # -- which this model absorbs as one delete and one new row; the guard is for
+    # a re-key, where most of what it published is gone.
+    if replaced * 2 <= plan.state_rows:
+        return plan
+    calls, _, _ = _estimate_provider_calls(
+        model, replaced, resolved=resolved, project=project, project_dir=project_dir
+    )
+    return replace(
+        plan,
+        status="cascade",
+        rows_to_reprocess=replaced,
+        reprocess_is_upper_bound=False,
+        estimated_provider_calls=calls,
+        reason=(
+            f"{replaced} published ids were replaced upstream since this model "
+            f"last ran: its input from '{upstream}' re-keyed, whatever was "
+            "selected this run"
+        ),
+    )
 
 
 def record_published_identity(

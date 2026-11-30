@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The reprocess guard now catches a re-key that an earlier job made. An embed
+  model under `on_code_change: fail` run on its own after its chunk model was
+  re-keyed in a separate job used to classify as `unchanged` and re-embed the
+  whole corpus unguarded; it now compares its published ids with its upstream's
+  before any provider call and refuses (or takes `--accept-reprocess`) when ids
+  were replaced. Single-selection runs with no re-key are unchanged (issue #833,
+  ALE-843, ADR 0070, theme ALE-60).
 - `stel graph-load` refuses a manifest whose `documents` entry is malformed or names a
   shard that is not a 32-character hex stem, as `stel graph-export` already did. A
   traversal or absolute `shard` value no longer bypasses the symlink checks and reads

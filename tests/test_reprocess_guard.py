@@ -300,3 +300,56 @@ def test_cli_refuses_then_accepts(rag_project: Path) -> None:
 
     clean = runner.invoke(cli, [*project, "plan"])
     assert "would refuse" not in clean.output
+
+
+# ─── a re-key announced in one job, paid for in another (issue #833) ────────
+
+
+def _rekey_in_a_separate_job(rag_project: Path) -> None:
+    """Prod runs the chunk transforms and the embed model as two jobs. The first
+    re-keys the chunks with no embed model selected, so the guard has nothing to
+    refuse; the second selects only the embed model."""
+    run_project(rag_project)
+    # Small enough that every chunk's text, and so its content-derived id, moves:
+    # the guard reads a majority of replaced ids as a re-key, not as churn.
+    _replace_in_model(
+        rag_project, "document_chunks.yml", "chunk_size: 800", "chunk_size: 150"
+    )
+    first = run_project(rag_project, select="document_chunks")
+    assert [r.model_name for r in first] == ["document_chunks"]
+    assert all(not r.errors for r in first)
+
+
+def test_embed_job_alone_refuses_a_rekey_an_earlier_job_made(
+    rag_project: Path,
+) -> None:
+    """Fails before #833: the embed model's own code_version is unchanged and its
+    parent is unselected, so it was `unchanged` with 0 rows and re-embedded the
+    corpus unguarded."""
+    _rekey_in_a_separate_job(rag_project)
+
+    with pytest.raises(RunError) as excinfo:
+        run_project(rag_project, select="chunk_embeddings")
+    message = str(excinfo.value)
+    assert "1 model(s)" in message
+    assert "chunk_embeddings" in message
+    assert "published ids were replaced upstream" in message
+
+
+def test_embed_job_alone_runs_after_a_rekey_with_accept_reprocess(
+    rag_project: Path,
+) -> None:
+    _rekey_in_a_separate_job(rag_project)
+
+    results = run_project(rag_project, select="chunk_embeddings", accept_reprocess=True)
+    assert all(not r.errors for r in results)
+    # The state now matches the upstream, so the next job is not refused.
+    assert all(not r.errors for r in run_project(rag_project, select="chunk_embeddings"))
+
+
+def test_embed_job_alone_without_a_rekey_is_not_refused(rag_project: Path) -> None:
+    """Appended or unchanged upstream rows are not a re-key: the probe only
+    fires on ids that were replaced, so single-selection behaviour is intact."""
+    run_project(rag_project)
+    results = run_project(rag_project, select="chunk_embeddings")
+    assert all(not r.errors for r in results)

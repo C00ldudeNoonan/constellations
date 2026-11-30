@@ -184,3 +184,51 @@ class BoundedReconciler:
             self._scope, page_size=self._page_size, absent_from=probe
         ) as reader:
             yield from iter_validated_state_pages(reader)
+
+
+def count_identity_turnover(
+    adapter: WarehouseAdapter,
+    scope: StateScope,
+    *,
+    upstream_table: str,
+    id_field: str,
+    batch_rows: int,
+) -> int:
+    """Rows of `scope` whose identity an upstream change replaced (issue #833).
+
+    A re-keyed upstream leaves two marks on a model that has not run since:
+    published state keys the upstream no longer holds, and upstream keys the
+    state never saw. Either alone is ordinary -- documents deleted, documents
+    appended -- and neither re-pays for anything the model has published. Both
+    together mean old ids were swapped for new ones, and the smaller of the
+    two counts is how many published rows that swap reprocesses.
+
+    Removed keys come from the adapter's absence probe and new keys from
+    bounded `fetch_state_subset` lookups, so residency stays one batch.
+    Read-only, and it reads only the id column: a pure plan-time check that
+    runs before any provider call. The caller must pass an `id_field` whose
+    warehouse cast reproduces `str(value)`; the probe is otherwise wrong in
+    the destructive direction (see `warehouse_key_cast_matches_python`)."""
+    reconciler = BoundedReconciler(
+        adapter, scope, code_version="", page_size=batch_rows
+    )
+    removed = sum(
+        len(page)
+        for page in reconciler.iter_stale_pages(
+            upstream_table=upstream_table, key_column=id_field, predicates=()
+        )
+    )
+    if removed == 0:
+        return 0
+    new = 0
+    with adapter.table_snapshot(
+        upstream_table, columns=[id_field], batch_size=batch_rows
+    ) as snapshot:
+        for batch in snapshot:
+            keys = [
+                str(value)
+                for value in batch.column(id_field).to_pylist()
+                if value is not None
+            ]
+            new += len(keys) - len(adapter.fetch_state_subset(scope, keys))
+    return min(removed, new)

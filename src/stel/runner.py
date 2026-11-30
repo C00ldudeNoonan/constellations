@@ -1112,6 +1112,7 @@ def _enforce_reprocess_guard(
         adapter=adapter,
         resolved=resolved,
         reprocess_all=reprocess_all,
+        probe_input_identity=True,
     )
     refusals = guard_reprocess(plans)
     if refusals:
@@ -1165,6 +1166,7 @@ def _enforce_cost_guard(
             adapter=adapter,
             resolved=resolved,
             reprocess_all=reprocess_all,
+            probe_input_identity=True,
         )
     if full_refresh:
         plans = full_refresh_rows(plans)

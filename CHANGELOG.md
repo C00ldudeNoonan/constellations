@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A BigQuery writer interrupted by SIGINT or SIGTERM mid-job cancels its jobs,
+  waits up to 10 s for them to finish and releases the claim; the interrupt still
+  propagates. When a job cannot be confirmed finished the claim is retained and the
+  error now says cancellation was requested but not confirmed (constellations#834,
+  ALE-845, theme ALE-60).
 - `stel graph-load` refuses a manifest whose `documents` entry is malformed or names a
   shard that is not a 32-character hex stem, as `stel graph-export` already did. A
   traversal or absolute `shard` value no longer bypasses the symlink checks and reads

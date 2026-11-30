@@ -13,6 +13,7 @@ import random
 import re
 import signal
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -73,6 +74,7 @@ from stel.adapters.serialized import SerializedAdapter
 from stel.cli import cli
 from stel.config.identifiers import LEGACY_SCHEMA_NAME
 from stel.credentials import ProtectedCredential
+from stel.interrupts import check_interruption, interrupt_on_termination
 from stel.logging_setup import configure_diagnostics_file
 from stel.timing import PhaseTimings
 
@@ -1381,6 +1383,107 @@ def test_sigterm_unwinds_bigquery_writer_claim(
     else:
         assert "claim retained" in result.output
         assert client.claims
+
+
+class _InFlightJob(_FakeJob):
+    """A query job that is still RUNNING when the operator interrupts (#834)."""
+
+    def __init__(self, *, finishes_on_cancel: bool, interrupt: Callable[[], None]) -> None:
+        super().__init__()
+        self.state = "RUNNING"
+        self.cancel_calls = 0
+        self._finishes_on_cancel = finishes_on_cancel
+        self._interrupt = interrupt
+
+    def result(self, timeout: Any = None) -> list[_FakeRow]:
+        self._interrupt()
+        pytest.fail("the interrupt did not abort the job wait")
+
+    def done(self) -> bool:
+        return self.state == "DONE"
+
+    def reload(self, *, client: Any, retry: Any, timeout: float) -> None:
+        pass
+
+    def cancel(self, **kwargs: Any) -> bool:
+        self.cancel_calls += 1
+        if self._finishes_on_cancel:
+            self.state = "DONE"
+        return True
+
+
+def _fake_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 0.0
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(
+        "stel.adapters.bigquery_writer.time",
+        SimpleNamespace(monotonic=lambda: now, sleep=advance),
+    )
+
+
+def _sigint() -> None:
+    signal.raise_signal(signal.SIGINT)
+
+
+def _raise_keyboard_interrupt() -> None:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("interrupt", [_sigint, _raise_keyboard_interrupt])
+def test_interrupt_during_job_result_cancels_job_and_releases_claim(
+    monkeypatch: pytest.MonkeyPatch, interrupt: Callable[[], None]
+) -> None:
+    """#834: an interrupt mid job.result() cancels the job, waits, releases, and still propagates.
+
+    The KeyboardInterrupt must reach the caller as itself, not as the
+    AdapterError that a retained claim raises, and the adapter must not be
+    poisoned for the next operation.
+    """
+    _fake_clock(monkeypatch)
+    job = _InFlightJob(finishes_on_cancel=True, interrupt=interrupt)
+    client = _FakeClient()
+    client.query_results.append(job)
+    adapter = _adapter(client)
+    with interrupt_on_termination(), pytest.raises(KeyboardInterrupt):
+        with adapter.writer_claim():
+            adapter.scalar("SELECT 1")
+    assert job.cancel_calls == 1
+    assert not client.claims
+    assert not adapter._writer_poisoned
+
+
+def test_interrupt_with_no_job_in_flight_releases_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#834: nothing to cancel, so the interrupt releases at once and propagates."""
+    _fake_clock(monkeypatch)
+    client = _FakeClient()
+    adapter = _adapter(client)
+    with interrupt_on_termination(), pytest.raises(KeyboardInterrupt):
+        with adapter.writer_claim():
+            assert client.claims
+            _sigint()
+            check_interruption()
+    assert not client.claims
+
+
+def test_interrupt_keeps_claim_when_job_never_finishes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#834: an uncancellable job past the bound keeps the claim and the error says why."""
+    _fake_clock(monkeypatch)
+    job = _InFlightJob(finishes_on_cancel=False, interrupt=_sigint)
+    client = _FakeClient()
+    client.query_results.append(job)
+    adapter = _adapter(client)
+    with interrupt_on_termination(), pytest.raises(AdapterError) as error:
+        with adapter.writer_claim():
+            adapter.scalar("SELECT 1")
+    assert job.cancel_calls == 1
+    assert "claim retained" in str(error.value)
+    assert "cancellation was requested" in str(error.value)
+    assert len(client.claims) == 1
+    assert adapter._writer_poisoned
 
 
 def test_writer_claim_cli_verifies_all_jobs_before_release(

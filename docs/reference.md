@@ -748,7 +748,13 @@ ls` lists rather than what runs.
 
 `state:modified` compares each model's `code_version` (a hash of its
 extraction/transform/ml config and transform module source) against a
-manifest written by a previous `compile` or `run`. The CI recipe: store
+manifest written by a previous `compile` or `run`. Transform, hook and SQL
+model source is hashed with CRLF and lone CR folded to LF, so a CRLF checkout
+and an LF checkout of the same code share one `code_version`; source documents
+are still hashed byte for byte. The first run after upgrading to a stel with
+this rule sees a one-time `code_version` change for any model whose file is
+stored with CRLF (see `stel adopt` to restamp without reprocessing). The CI
+recipe: store
 `target/manifest.json` from main, then on PRs run
 `stel build --select 'state:modified+' --state path/to/main-manifest/`.
 

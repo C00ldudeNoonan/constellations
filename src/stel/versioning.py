@@ -204,7 +204,7 @@ def code_version_payload(
     if transform and transform.module:
         module_file = resolve_module_file(transform.module, project_dir)
         if module_file.exists():
-            payload["transform_code_hash"] = _hash_file(module_file)
+            payload["transform_code_hash"] = _hash_code_file(module_file)
         else:
             payload["transform_code_hash"] = "missing"
         # A built-in stel transform (`stel.text.transforms.*`) has no
@@ -229,7 +229,7 @@ def code_version_payload(
         extraction_identity["post_extract"] = {
             **hook.model_dump(),
             "code_hash": (
-                _hash_file(module_file) if module_file.is_file() else "missing"
+                _hash_code_file(module_file) if module_file.is_file() else "missing"
             ),
         }
 
@@ -252,7 +252,7 @@ def code_version_payload(
             payload["transform_sql_hash"] = "missing"
         else:
             payload["transform_sql_hash"] = (
-                _hash_file(sql_file) if sql_file.exists() else "missing"
+                _hash_code_file(sql_file) if sql_file.exists() else "missing"
             )
 
     return payload
@@ -608,3 +608,15 @@ def _hash_file(path: Path) -> str:
         while chunk := f.read(_HASH_CHUNK_SIZE):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _hash_code_file(path: Path) -> str:
+    """Hash a text-like code file with CRLF and lone CR folded to LF.
+
+    A CRLF checkout of a transform, hook or SQL model is the same code as its
+    LF copy, so it must not carry a different `code_version` (issue #832).
+    Source documents keep `_hash_file`: their bytes are content and may be
+    binary.
+    """
+    data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.blake2b(data, digest_size=HASH_DIGEST_SIZE).hexdigest()

@@ -178,6 +178,66 @@ def test_code_version_changes_with_module_contents(tmp_path: Path) -> None:
     assert v1 != v2
 
 
+_MIXED_ENDINGS = b"a = 1\r\nb = 2\nc = 3\rd = 4\r\n"
+_LF_ENDINGS = b"a = 1\nb = 2\nc = 3\nd = 4\n"
+
+
+@pytest.mark.parametrize(
+    ("crlf", "lf"),
+    [
+        (b"def run(deps):\r\n    return 1\r\n", b"def run(deps):\n    return 1\n"),
+        (_MIXED_ENDINGS, _LF_ENDINGS),
+    ],
+    ids=["crlf", "mixed-and-lone-cr"],
+)
+def test_code_version_is_line_ending_stable(
+    tmp_path: Path, crlf: bytes, lf: bytes
+) -> None:
+    """A CRLF checkout of a transform, hook or SQL model is the same code as
+    its LF copy (issue #832)."""
+    (tmp_path / "transforms").mkdir()
+    py = tmp_path / "transforms" / "summary.py"
+    sql = tmp_path / "model.sql"
+    transform = TransformConfig(type="python", module="transforms.summary")
+    sql_transform = TransformConfig(type="sql", path="model.sql")
+    hook = ExtractionConfig(
+        backend="json",
+        post_extract={"module": "transforms.summary"},
+    )
+
+    def versions() -> tuple[str, str, str]:
+        return (
+            compute_code_version(
+                extraction=None, transform=transform, project_dir=tmp_path
+            ),
+            compute_code_version(
+                extraction=None, transform=sql_transform, project_dir=tmp_path
+            ),
+            compute_code_version(
+                extraction=hook, transform=None, project_dir=tmp_path
+            ),
+        )
+
+    py.write_bytes(lf)
+    sql.write_bytes(lf)
+    lf_versions = versions()
+    py.write_bytes(crlf)
+    sql.write_bytes(crlf)
+    assert versions() == lf_versions
+    py.write_bytes(lf + b"x = 5\n")
+    sql.write_bytes(lf + b"x = 5\n")
+    assert all(a != b for a, b in zip(versions(), lf_versions, strict=True))
+
+
+def test_content_hash_keeps_document_bytes_exact(tmp_path: Path) -> None:
+    """Source documents may be binary; only code files fold line endings."""
+    crlf = tmp_path / "crlf.bin"
+    lf = tmp_path / "lf.bin"
+    crlf.write_bytes(b"\x00a\r\nb\r")
+    lf.write_bytes(b"\x00a\nb\n")
+    assert compute_content_hash(crlf) != compute_content_hash(lf)
+
+
 def test_resolve_module_file_dotted(tmp_path: Path) -> None:
     assert resolve_module_file("transforms.summary", tmp_path) == (
         tmp_path / "transforms" / "summary.py"

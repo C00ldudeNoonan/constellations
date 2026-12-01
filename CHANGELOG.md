@@ -7,6 +7,12 @@
   propagates. When a job cannot be confirmed finished the claim is retained and the
   error now says cancellation was requested but not confirmed (constellations#834,
   ALE-845, theme ALE-60).
+- `code_version` no longer depends on line endings: the Python transform, `post_extract`
+  hook and SQL model files that feed it are hashed with CRLF and lone CR folded to LF,
+  so a CRLF checkout matches the LF copy. Source documents stay byte-exact. One-time
+  effect: the first run after upgrading sees a `code_version` change for models whose
+  files are stored with CRLF; `stel adopt` restamps without reprocessing
+  (constellations#832, ALE-844).
 - `stel graph-load` refuses a manifest whose `documents` entry is malformed or names a
   shard that is not a 32-character hex stem, as `stel graph-export` already did. A
   traversal or absolute `shard` value no longer bypasses the symlink checks and reads

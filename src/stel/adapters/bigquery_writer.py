@@ -286,26 +286,28 @@ class BigQueryWriterClaim:
         return True
 
     def release(self, *, interrupted: bool) -> None:
+        cancel_unconfirmed = False
         try:
             with self._lock:
                 self.verify()
-                terminal = (
-                    self._cancel_and_confirm()
-                    if interrupted
-                    else all(job.done() for job in self._jobs.values())
-                )
+                if interrupted:
+                    terminal = self._cancel_and_confirm()
+                    cancel_unconfirmed = not terminal
+                else:
+                    terminal = all(job.done() for job in self._jobs.values())
                 if self._ambiguous_submissions or not terminal:
                     raise AdapterError("BigQuery writer still has unconfirmed jobs")
                 # A retry by name could delete a new holder's table after a lost response.
                 self.client.delete_table(self.table_id, not_found_ok=False, retry=None)
         except Exception:
             # An interrupt cancels every tracked job and waits _SETTLE_SECONDS for
-            # a terminal state (#834). Saying so tells the operator the cancel was
-            # attempted; the text stays fixed so provider detail never leaks.
+            # a terminal state (#834). Say so only when that wait is what failed: a
+            # verify, submission or delete failure is a different recovery. The text
+            # stays fixed so provider detail never leaks.
             attempted = (
                 f"Interrupted: cancellation was requested for outstanding jobs, but they "
                 f"were not confirmed finished within {_SETTLE_SECONDS:.0f}s. "
-                if interrupted
+                if cancel_unconfirmed
                 else ""
             )
             raise AdapterError(

@@ -1486,6 +1486,26 @@ def test_interrupt_keeps_claim_when_job_never_finishes(monkeypatch: pytest.Monke
     assert adapter._writer_poisoned
 
 
+def test_interrupt_with_unverifiable_claim_does_not_blame_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#834 review: a claim that fails verification on unwind is not a cancel timeout.
+
+    The retained-claim error names cancellation only when the bounded wait for
+    cancelled jobs is what failed; an ownership failure keeps the generic text.
+    """
+    _fake_clock(monkeypatch)
+    client = _FakeClient()
+    adapter = _adapter(client)
+    with interrupt_on_termination(), pytest.raises(AdapterError) as error:
+        with adapter.writer_claim():
+            client.claims.clear()
+            _sigint()
+            check_interruption()
+    assert "claim retained" in str(error.value)
+    assert "cancellation was requested" not in str(error.value)
+
+
 def test_writer_claim_cli_verifies_all_jobs_before_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

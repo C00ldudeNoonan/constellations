@@ -544,11 +544,16 @@ guarantee later models complete successfully.
 
 ### BigQuery writer claim recovery
 
-On `run`, `build` and `adopt`, SIGTERM unwinds the command like Ctrl-C. stel
+On `run`, `build` and `adopt`, SIGINT and SIGTERM unwind the command. stel
 stops new BigQuery submissions. Once in-flight work unwinds, claim cleanup
 attempts to cancel outstanding jobs and allows up to 10 seconds for them to
-report terminal status. It retains the claim if any job or request remains
-uncertain. A hard kill, such as an OOM kill, requires operator recovery.
+report terminal status, then releases the claim and re-raises the interrupt.
+An interrupt that lands while a job is being submitted waits until the submission
+returns, so the job is recorded and cancelled with the rest; no job is ever
+unknown to the cleanup. If a job is not confirmed finished in that time, stel
+retains the claim and the error says cancellation was requested but not
+confirmed; follow the checklist below. It also retains the claim if any request
+remains uncertain. A hard kill, such as an OOM kill, requires operator recovery.
 
 1. Run `stel writer-claim status --target prod`. The JSON shows the claim's
    run ID, BigQuery creation time, hostname, PID, start time and execution

@@ -299,8 +299,17 @@ class BigQueryWriterClaim:
                 # A retry by name could delete a new holder's table after a lost response.
                 self.client.delete_table(self.table_id, not_found_ok=False, retry=None)
         except Exception:
+            # An interrupt cancels every tracked job and waits _SETTLE_SECONDS for
+            # a terminal state (#834). Saying so tells the operator the cancel was
+            # attempted; the text stays fixed so provider detail never leaks.
+            attempted = (
+                f"Interrupted: cancellation was requested for outstanding jobs, but they "
+                f"were not confirmed finished within {_SETTLE_SECONDS:.0f}s. "
+                if interrupted
+                else ""
+            )
             raise AdapterError(
-                "BigQuery writer claim retained because completion or ownership is uncertain. "
-                "Stop the old writer and account for all outstanding API requests before "
-                "using stel writer-claim release."
+                f"{attempted}BigQuery writer claim retained because completion or ownership "
+                "is uncertain. Stop the old writer and account for all outstanding API "
+                "requests before using stel writer-claim release."
             ) from None

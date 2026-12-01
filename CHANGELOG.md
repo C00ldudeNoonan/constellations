@@ -9,6 +9,12 @@
   before any provider call and refuses (or takes `--accept-reprocess`) when ids
   were replaced. Single-selection runs with no re-key are unchanged (issue #833,
   ALE-843, ADR 0070, theme ALE-60).
+
+- A BigQuery writer interrupted by SIGINT or SIGTERM mid-job cancels its jobs,
+  waits up to 10 s for them to finish and releases the claim; the interrupt still
+  propagates. When a job cannot be confirmed finished the claim is retained and the
+  error now says cancellation was requested but not confirmed (constellations#834,
+  ALE-845, theme ALE-60).
 - `code_version` no longer depends on line endings: the Python transform, `post_extract`
   hook and SQL model files that feed it are hashed with CRLF and lone CR folded to LF,
   so a CRLF checkout matches the LF copy. Source documents stay byte-exact. One-time

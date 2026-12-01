@@ -975,6 +975,23 @@ Refusing to start: 1 model(s) would reprocess published rows at provider cost (o
 Run `stel plan` for the whole picture. To proceed: `--accept-reprocess` (reprocess these rows incrementally), `--full-refresh` (rebuild), or set `on_code_change: reprocess` or a higher `reprocess_limit` on the model.
 ```
 
+The cascade is also found when the parent is **not** in the selection. Teams
+that run the chunk transforms and the embed model as two jobs would otherwise
+see the first job re-key the chunks (no embed model selected, nothing to
+refuse) and the second find its own configuration unchanged. So an embed model
+under `on_code_change: fail` that looks `unchanged` also compares what it last
+published with its upstream: when published ids are gone from the upstream *and*
+the upstream holds ids the model never published, the smaller of the two counts
+is the rows an upstream change replaced. When that is a majority of the
+published rows the model is reported as `cascade`
+with that exact count (`published ids were replaced upstream since this model
+last ran`). Appended or deleted documents, or an edit that replaces a minority of
+rows, are ordinary churn and never trip it; a re-key that keeps half the ids
+is not caught. The probe reads only the id column, before any provider call, and only in
+`stel run` / `stel build`; `stel plan` does not read upstream tables. An id column
+whose type does not cast to text identically in Python and the warehouse
+(floats, booleans, timestamps) is not probed.
+
 Nothing has run when this fires: no source was discovered into the warehouse,
 no model table was touched, no provider was called. The ways forward:
 

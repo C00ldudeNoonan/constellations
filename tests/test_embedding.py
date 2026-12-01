@@ -752,7 +752,11 @@ def test_removal_detection_surfaces_only_the_removed_keys(
         project, 'DELETE FROM "db".docs.document_chunks WHERE title = ?', ["Release A"]
     )
 
-    [result] = run_project(project, select="document_embeddings")
+    # accept_reprocess keeps the reprocess guard's plan-time id probe (issue
+    # #833) out of the count: this measures what the run itself surfaces.
+    [result] = run_project(
+        project, select="document_embeddings", accept_reprocess=True
+    )
 
     assert result.documents_deleted == 1
     # The engine filtered: one key crossed into Python, not the whole domain.
@@ -769,7 +773,9 @@ def test_removal_detection_pages_nothing_when_nothing_was_removed(
     run_project(project)
     surfaced = _count_anti_join_keys(monkeypatch)
 
-    [result] = run_project(project, select="document_embeddings")
+    [result] = run_project(
+        project, select="document_embeddings", accept_reprocess=True
+    )
 
     assert result.documents_deleted == 0
     if result.status == "unchanged":

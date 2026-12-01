@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The reprocess guard now catches a re-key that an earlier job made. An embed
+  model under `on_code_change: fail` run on its own after its chunk model was
+  re-keyed in a separate job used to classify as `unchanged` and re-embed the
+  whole corpus unguarded; it now compares its published ids with its upstream's
+  before any provider call and refuses (or takes `--accept-reprocess`) when ids
+  were replaced. Single-selection runs with no re-key are unchanged (issue #833,
+  ALE-843, ADR 0070, theme ALE-60).
+
 - A BigQuery writer interrupted by SIGINT or SIGTERM mid-job cancels its jobs,
   waits up to 10 s for them to finish and releases the claim; the interrupt still
   propagates. When a job cannot be confirmed finished the claim is retained and the

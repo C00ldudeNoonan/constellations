@@ -727,7 +727,11 @@ def test_a_rekeyed_corpus_reuses_every_vector_it_already_paid_for(
     finally:
         connection.close()
 
-    [result] = run_project(project, select="document_embeddings")
+    # The re-key is announced: without `accept_reprocess` the guard refuses an
+    # embed job whose published ids were all replaced (issue #833).
+    [result] = run_project(
+        project, select="document_embeddings", accept_reprocess=True
+    )
 
     assert result.documents_processed == DOCUMENTS
     assert calls["n"] == 0
@@ -772,7 +776,9 @@ def test_same_text_under_a_different_config_is_not_reused(
     finally:
         connection.close()
 
-    [result] = run_project(project, select="document_embeddings")
+    [result] = run_project(
+        project, select="document_embeddings", accept_reprocess=True
+    )
 
     assert calls["n"] == DOCUMENTS
     assert result.metrics["cache_hits"] == 0

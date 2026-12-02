@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.28.0 - 2026-12-02
+
 - The reprocess guard now catches a re-key that an earlier job made. An embed
   model under `on_code_change: fail` run on its own after its chunk model was
   re-keyed in a separate job used to classify as `unchanged` and re-embed the

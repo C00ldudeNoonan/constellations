@@ -184,6 +184,50 @@ def test_chunk_change_is_refused_and_every_way_forward_works(rag_project: Path) 
     assert plans["chunk_embeddings"].status == "unchanged"
 
 
+def test_code_change_in_a_full_model_roots_the_cascade(rag_project: Path) -> None:
+    """A `full` model keeps no state rows, but editing it still re-keys what
+    the paid models below it read (issue #840). Before the fix its plan status
+    was `full` whatever its code, so no cascade root existed and the run re-sent
+    every row to the embed and llm models with no refusal."""
+    _replace_in_model(
+        rag_project,
+        "document_chunks.yml",
+        "materialization: incremental",
+        "materialization: full",
+    )
+    run_project(rag_project)
+    # Nothing moved yet: a first run recorded the version, it is not a change.
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "unchanged"
+    assert plans["chunk_embeddings"].rows_to_reprocess == 0
+
+    _replace_in_model(
+        rag_project, "document_chunks.yml", "chunk_size: 800", "chunk_size: 400"
+    )
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["document_chunks"].status == "full"
+    assert "code_version changed" in plans["document_chunks"].reason
+    for name in ("chunk_embeddings", "chunk_facts", "chunk_entities"):
+        assert plans[name].status == "cascade"
+        assert plans[name].caused_by == ("document_chunks",)
+        assert plans[name].rows_to_reprocess > 0
+
+    with pytest.raises(RunError) as excinfo:
+        run_project(rag_project)
+    message = str(excinfo.value)
+    assert "Refusing to start" in message
+    assert "upstream document_chunks changed" in message
+
+    # The refusal ran nothing, so the record is untouched and it persists.
+    with pytest.raises(RunError):
+        run_project(rag_project)
+
+    results = run_project(rag_project, accept_reprocess=True)
+    assert all(not r.errors for r in results)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "unchanged"
+
+
 def test_full_refresh_bypasses_the_guard(rag_project: Path) -> None:
     run_project(rag_project)
     _replace_in_model(

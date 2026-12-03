@@ -255,11 +255,15 @@ def run_chunk_model(
                         record, text_field=chunk_config.text_field
                     )
                     if is_incremental:
-                        prior = skip_state.get(document_id)
-                        if prior == StateValue(document_hash, code_version):
+                        if skip_state.get(document_id) == StateValue(
+                            document_hash, code_version
+                        ):
                             skipped += 1
                             continue
-                        if prior is not None:
+                        # Superseded children are found in the full prior
+                        # state, not the skip view, which --reprocess-all
+                        # empties (issue #841).
+                        if document_id in processed_state:
                             window_changed.append(document_id)
                     processed += 1
                     # Rendered per document, because the values are the

@@ -16,6 +16,24 @@
   batches need `--full-refresh` or `on_schema_change: ignore`. The adapter base module is in
   the `llm` backend's source fingerprint, so `llm` extraction models see a `code_version`
   change: review with `stel plan`, and `stel adopt` where the output is unchanged.
+- A code change in a `materialization: full` model now roots the reprocess
+  cascade. It used to plan as `full` whatever its code, so editing the SQL of a
+  full model above an embed or llm model under `on_code_change: fail` re-sent
+  every row to the provider with no refusal and the cost guard projected no
+  spend. `stel plan`, the reprocess guard and the cost guard now carry the
+  change to its descendants as `cascade`; the version it last ran under comes
+  from the identity record, which full models now write too. A first run, with
+  no record, is not a change. Adding `latest_code_identity` to the adapter base
+  moves the `llm` backend's implementation fingerprint without changing its
+  output: after upgrading, run `stel plan` and `stel adopt --select <model>` for
+  llm models rather than reprocessing (constellations#840, ALE-862, theme
+  ALE-854).
+- `--reprocess-all` no longer leaves superseded children behind in chunk
+  models and incremental Python transforms. Both stages found the parents whose
+  old children to delete by looking in the skip view, which the flag empties,
+  so a changed document or shrunk parent kept its stale rows (and the state
+  advanced past them). They now read the full prior state, so the table equals
+  a fresh build (issue #841).
 
 ## v0.28.0 - 2026-12-02
 

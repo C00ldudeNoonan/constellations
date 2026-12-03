@@ -2397,6 +2397,29 @@ to see the plan first."""
             if str(version) in wanted
         }
 
+    def latest_code_identity(
+        self, scope: StateScope
+    ) -> tuple[str, dict[str, str]] | None:
+        """The code_version most recently recorded for `scope`, with its fields.
+
+        A `full` model keeps no state rows, so this record is the only place
+        its previous code_version survives (issue #840). None when nothing was
+        ever recorded: a first run, or a model last run before stel kept the
+        record."""
+        if self.table_column_names(CODE_IDENTITY_TABLE) is None:
+            return None
+        table = f"{self.schema_ref}.{self.quote_ident(CODE_IDENTITY_TABLE)}"
+        found = self.rows(
+            f"SELECT code_version, components FROM {table} "
+            "WHERE model_name = ? AND state_scope = ? AND target_identity = ? "
+            "ORDER BY recorded_at DESC LIMIT 1",
+            [scope.model_name, scope.stage, scope.target_identity],
+        )
+        if not found:
+            return None
+        version, raw = found[0]
+        return str(version), {str(k): str(v) for k, v in json.loads(str(raw)).items()}
+
     def adopt_code_version(
         self,
         scope: StateScope,

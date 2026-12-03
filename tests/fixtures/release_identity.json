@@ -166,7 +166,7 @@
     {
       "case": "backend:llm",
       "field": "extraction.backend_implementation",
-      "reason": "Issue #842 changes the adapter base module in the LLM backend's transitive source fingerprint. Review affected models with stel plan and adopt their state after verifying their extraction output is unchanged."
+      "reason": "#840 added WarehouseAdapter.latest_code_identity and #842 added the type-drift hook, both in adapters/base.py, which the llm backend's source fingerprint covers; no llm output changes, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
     }
   ]
 }

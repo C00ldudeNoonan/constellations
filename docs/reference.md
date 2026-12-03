@@ -6987,7 +6987,8 @@ stel --project-dir path/to/stel_project concept-cloud \
 - **Single-operator, loopback only.** The process is the principal, exactly
   as over stdio, so the bind address is `127.0.0.1` and is not configurable.
   Requests that do not name this server — a foreign `Host`, a cross-origin
-  `Origin` — are refused, and no CORS header is emitted; the endpoint also
+  `Origin`, or a lookup not labelled `Sec-Fetch-Site: same-origin` — are
+  refused, and no CORS header is emitted; the endpoint also
   accepts only concept ids the served bundle contains, so it cannot be driven
   as a general search proxy. It is a tool for the operator at the keyboard,
   not a server to put in front of anyone else.
@@ -7452,6 +7453,9 @@ run results under `target-path`:
 - **`sources.yml`** — only when you call `emit-dbt-sources`. dbt-shaped.
 - **`docs/`** — static HTML site (`stel docs generate`) with project overview,
   Mermaid DAG, per-model pages. Serve locally with `stel docs serve`.
+  `docs generate` re-validates `manifest.json` and `run_results.json` on read: a model
+  name that is not a valid model name, or any malformed entry, is an error and nothing
+  is written.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on

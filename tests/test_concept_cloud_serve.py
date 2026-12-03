@@ -23,7 +23,7 @@ from http import HTTPStatus
 from http.client import HTTPConnection, HTTPResponse
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -62,11 +62,17 @@ def _endpoint(response: SearchContextResponse) -> _Endpoint:
 class _Client:
     """One HTTP connection, with `Host` and `Origin` under the test's control."""
 
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, service: FakeContextService) -> None:
         self.port = port
+        self.service = service
 
     def get(
-        self, path: str, *, host: str | None = None, origin: str | None = None
+        self,
+        path: str,
+        *,
+        host: str | None = None,
+        origin: str | None = None,
+        fetch_site: str | None = "same-origin",
     ) -> tuple[HTTPResponse, bytes]:
         conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
@@ -74,6 +80,10 @@ class _Client:
             conn.putheader("Host", host or f"127.0.0.1:{self.port}")
             if origin is not None:
                 conn.putheader("Origin", origin)
+            # A browser labels every request it makes; the default is the
+            # viewer's own fetch, and `None` is a client that sends no label.
+            if fetch_site is not None:
+                conn.putheader("Sec-Fetch-Site", fetch_site)
             conn.putheader("Connection", "close")
             conn.endheaders()
             response = conn.getresponse()
@@ -81,7 +91,7 @@ class _Client:
         finally:
             conn.close()
 
-    def json(self, path: str, **kwargs: str) -> tuple[int, dict[str, Any]]:
+    def json(self, path: str, **kwargs: str | None) -> tuple[int, dict[str, Any]]:
         response, body = self.get(path, **kwargs)
         return response.status, json.loads(body)
 
@@ -92,11 +102,12 @@ def served(request: pytest.FixtureRequest) -> Iterator[_Client]:
     response = getattr(request, "param", None) or SearchContextResponse(
         results=(search_result(),)
     )
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler_class(_endpoint(response), _HTML))
+    endpoint = _endpoint(response)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler_class(endpoint, _HTML))
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
-        yield _Client(httpd.server_port)
+        yield _Client(httpd.server_port, cast(FakeContextService, endpoint.service))
     finally:
         httpd.shutdown()
         thread.join(timeout=10)
@@ -191,6 +202,50 @@ def test_the_page_origin_is_accepted(served: _Client) -> None:
 
     assert status == HTTPStatus.OK
     assert body["sentence"]
+
+
+@pytest.mark.parametrize(
+    ("fetch_site", "mode"),
+    [
+        # `<img src>` on another site: no `Origin`, labelled cross-site.
+        ("cross-site", "image"),
+        # A cross-site navigation: no `Origin` either.
+        ("cross-site", "navigate"),
+        ("same-site", "image"),
+        # Typed into the address bar or followed from a bookmark.
+        ("none", "navigate"),
+        # No label at all: a non-browser client or a browser too old to send it.
+        (None, "image"),
+        ("", "image"),
+        ("Same-Origin", "image"),
+    ],
+)
+def test_a_lookup_not_labelled_same_origin_is_refused_without_running(
+    served: _Client, fetch_site: str | None, mode: str
+) -> None:
+    """Issue #868: a browser sends no `Origin` on a no-cors GET or a
+    navigation, so the `Origin` check let a third-party page run a governed
+    lookup as the operator (a store read, a query embedding, a query-log row).
+    Only `Sec-Fetch-Site: same-origin` runs it, and a missing header fails
+    closed."""
+    service = served.service
+    response, body = served.get(
+        "/_stel/source?concept=Federal%20Reserve", fetch_site=fetch_site
+    )
+
+    assert response.status == HTTPStatus.FORBIDDEN, mode
+    assert json.loads(body)["error"]["message"] == "cross-site request"
+    assert service.requests == []
+
+
+def test_the_page_and_health_probe_load_without_a_fetch_site_label(
+    served: _Client,
+) -> None:
+    """The operator opens the page by typing the address (`none`), so the
+    artifact itself cannot require `same-origin`; only the lookup does."""
+    for path in ("/", "/_stel/source/health"):
+        response, _ = served.get(path, fetch_site="none")
+        assert response.status == HTTPStatus.OK, path
 
 
 def test_no_response_ever_carries_a_cors_header(served: _Client) -> None:

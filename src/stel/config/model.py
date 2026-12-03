@@ -14,6 +14,7 @@ from pydantic import (
     GetCoreSchemaHandler,
     PrivateAttr,
     SerializerFunctionWrapHandler,
+    ValidationInfo,
     field_serializer,
     field_validator,
     model_serializer,
@@ -30,6 +31,38 @@ from .vocabulary import VALUES_FROM_PATTERN
 from .yaml_diagnostics import ConfigPath, YamlProvenance
 
 _STRICT_CONFIG = ConfigDict(extra="forbid")
+
+
+def _reject_unencodable_text(value: str, *, label: str) -> str:
+    """Refuse text that cannot be hashed or sent to a provider (issue #843).
+
+    A lone surrogate (from a Unicode escape in YAML) raises UnicodeEncodeError at
+    hashing, long after config validation. The offending text is never echoed:
+    prompts and descriptions can be sensitive, so the message gives a position.
+    """
+    for index, char in enumerate(value):
+        if 0xD800 <= ord(char) <= 0xDFFF:
+            raise ValueError(
+                f"{label} contains an unpaired surrogate code point at character "
+                f"{index}; remove it or write the character as valid Unicode"
+            )
+    return value
+
+
+def _reject_unusable_column_name(value: str, *, label: str) -> str:
+    """Refuse a name the warehouse cannot publish as a column (issue #843).
+
+    An empty name is published as column `v1`, and a NUL byte makes the
+    DuckDB driver panic after provider calls were already paid for.
+    """
+    if not value.strip():
+        raise ValueError(f"{label} must not be empty or whitespace-only")
+    if "\x00" in value:
+        raise ValueError(
+            f"{label} {value!a} contains a NUL character; "
+            "use a printable column name"
+        )
+    return _reject_unencodable_text(value, label=label)
 
 INTERNAL_LINEAGE_FIELDS = frozenset(
     {
@@ -464,6 +497,11 @@ class EmbedConfig(BaseModel):
     on_code_change: Literal["fail", "reprocess"] = "fail"
     reprocess_limit: int = Field(default=0, ge=0)
 
+    @field_validator("id_field", "text_field", "vector_field")
+    @classmethod
+    def _validate_column_names(cls, v: str, info: ValidationInfo) -> str:
+        return _reject_unusable_column_name(v, label=f"embed.{info.field_name}")
+
     @model_validator(mode="after")
     def _validate_fields(self) -> EmbedConfig:
         fields = (self.id_field, self.text_field, self.vector_field)
@@ -531,10 +569,13 @@ class LLMTransformConfig(BaseModel):
     prompt: str | PromptRef = Field(union_mode="left_to_right")
     provider: str = Field(default="default", min_length=1)
     model: str = Field(default="default", min_length=1)
-    temperature: float | None = Field(default=None, ge=0.0, le=2.0, allow_inf_nan=False)
-    max_tokens: int = Field(default=2048, gt=0, le=1_000_000)
-    max_concurrent: int = Field(default=8, gt=0, le=1_000)
-    max_retries: int = Field(default=4, ge=0)
+    # Bounds are not restated here: `_validate_runtime_limits` reads the ones
+    # `backends/options.py` enforces at run time, so a value that loads is a
+    # value the backend accepts (issue #843).
+    temperature: float | None = Field(default=None, allow_inf_nan=False)
+    max_tokens: int = Field(default=2048)
+    max_concurrent: int = Field(default=8)
+    max_retries: int = Field(default=4)
     # Completed rows publish and advance state every N inputs (issue #401's
     # pattern, applied to the stage that costs the most per row: one provider
     # call each). Without it a failure or budget exhaustion at input 500,000
@@ -558,7 +599,31 @@ class LLMTransformConfig(BaseModel):
         # rather than a prompt.
         if isinstance(v, str) and not v.strip():
             raise ValueError("llm.prompt must not be empty")
+        if isinstance(v, str):
+            _reject_unencodable_text(v, label="llm.prompt")
         return v
+
+    @field_validator("input_field", "id_field", "row_id_field", "ordinal_field")
+    @classmethod
+    def _validate_column_names(cls, v: str, info: ValidationInfo) -> str:
+        return _reject_unusable_column_name(v, label=f"llm.{info.field_name}")
+
+    @model_validator(mode="after")
+    def _validate_runtime_limits(self) -> LLMTransformConfig:
+        # Inline import: `backends` imports this package (circular).
+        from ..backends.options import validate_llm_numeric_options
+
+        options = {
+            name: getattr(self, name)
+            for name in ("temperature", "max_tokens", "max_concurrent", "max_retries")
+        }
+        try:
+            validate_llm_numeric_options(options)
+        except ValueError as exc:
+            raise ValueError(
+                f"{exc}; set a value inside the range the executor accepts"
+            ) from None
+        return self
 
     @model_validator(mode="after")
     def _validate_reserved_fields(self) -> LLMTransformConfig:
@@ -578,6 +643,25 @@ class LLMTransformConfig(BaseModel):
                 "llm fields are reserved for generation metadata: "
                 f"{', '.join(conflicts)}"
             )
+        # The executor writes id, row id and ordinal into one row mapping; two
+        # that share a key (case-insensitively, as the warehouse folds them)
+        # overwrite each other, and a fan-out's child key collapses to the
+        # ordinal, so replace_children deletes other parents' rows (#843).
+        generated = {
+            "id_field": self.id_field,
+            "row_id_field": self.row_id_field,
+            "ordinal_field": self.ordinal_field,
+        }
+        by_folded: dict[str, list[str]] = {}
+        for label, value in generated.items():
+            by_folded.setdefault(value.casefold(), []).append(f"llm.{label}")
+        for folded, labels in by_folded.items():
+            if len(labels) > 1:
+                raise ValueError(
+                    f"{' and '.join(labels)} must name different columns, but both "
+                    f"are {folded!r} (compared case-insensitively); give each "
+                    "generated column its own name"
+                )
         return self
 
 
@@ -862,6 +946,7 @@ class EvalConfig(BaseModel):
         for label in v:
             if not label.strip():
                 raise ValueError("eval labels must not be empty")
+            _reject_unusable_column_name(label, label="eval label")
             if label in seen:
                 raise ValueError(f"eval labels list '{label}' twice")
             seen.add(label)
@@ -895,6 +980,8 @@ class RelationEvalConfig(BaseModel):
     def _validate_labels(cls, values: list[str]) -> list[str]:
         if any(not value.strip() for value in values):
             raise ValueError("eval labels must not be empty")
+        for value in values:
+            _reject_unusable_column_name(value, label="eval label")
         if len(values) != len(set(values)):
             raise ValueError("eval labels must not repeat")
         return values
@@ -1148,6 +1235,18 @@ class FieldConfig(BaseModel):
         default_factory=dict, repr=False, exclude=True
     )
 
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        return _reject_unusable_column_name(v, label="field name")
+
+    @field_validator("description")
+    @classmethod
+    def _validate_description(cls, v: str | None) -> str | None:
+        if v is not None:
+            _reject_unencodable_text(v, label="field description")
+        return v
+
     @field_validator("values")
     @classmethod
     def _validate_values(cls, v: list[str]) -> list[str]:
@@ -1155,6 +1254,7 @@ class FieldConfig(BaseModel):
         for value in v:
             if not value.strip():
                 raise ValueError("field values must not be empty")
+            _reject_unencodable_text(value, label="field enum value")
             if value in seen:
                 raise ValueError(f"field values list '{value}' twice")
             seen.add(value)
@@ -1445,15 +1545,28 @@ class ModelConfig(BaseModel):
                 "structured output schema"
             )
         field_names = [field.name for field in self.fields]
-        duplicates = sorted({n for n in field_names if field_names.count(n) > 1})
+        # Case-insensitive: the warehouse folds column names, so `claim` and
+        # `Claim` would publish as `claim` and `Claim_1` (issue #843).
+        folded_names = [n.casefold() for n in field_names]
+        duplicates = sorted(
+            {n for n in field_names if folded_names.count(n.casefold()) > 1}
+        )
         if duplicates:
             raise ValueError(
-                f"llm model '{self.name}' declares duplicate output fields: "
-                f"{', '.join(duplicates)}"
+                f"llm model '{self.name}' declares duplicate output fields "
+                f"(compared case-insensitively): {', '.join(duplicates)}; "
+                "rename or remove one"
             )
         reserved = {n for n in field_names if n.casefold() in LLM_METADATA_FIELDS}
-        generated = {self.llm.id_field, self.llm.row_id_field, self.llm.ordinal_field}
-        reserved |= {n for n in field_names if n in generated}
+        generated = {
+            value.casefold()
+            for value in (
+                self.llm.id_field,
+                self.llm.row_id_field,
+                self.llm.ordinal_field,
+            )
+        }
+        reserved |= {n for n in field_names if n.casefold() in generated}
         if reserved:
             raise ValueError(
                 f"llm model '{self.name}' output fields collide with generated "

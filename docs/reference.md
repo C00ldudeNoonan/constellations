@@ -3596,6 +3596,20 @@ Anthropic. Legacy sampling overrides are sent through the SDK's `extra_body`
 for single requests and in each batch item's parameters. Use them only with
 a model/API version that supports sampling; current models can reject them.
 
+`llm:` models and `backend: llm` options share one set of limits, checked when
+the project loads: `temperature` 0.0 to 1.0, `max_tokens` 1 to 65,536,
+`max_concurrent` 1 to 100 and `max_retries` 0 to 20 (the runtime
+limits in `backends/options.py`, which the config check reads). A value outside them is a configuration error before any
+model builds, not a provider failure at the first row.
+
+An `llm:` model's columns are checked just as early. `id_field`, `row_id_field`
+and `ordinal_field` must name three different columns, and output `fields:`
+names must be distinct from each other and from those columns, compared
+case-insensitively because the warehouse folds case (`claim` and `Claim` would
+otherwise publish as `claim` and `Claim_1`). A field name, `embed` column name
+or eval label must not be empty or contain a NUL character, and no name,
+description, enum value or prompt may contain an unpaired surrogate code point.
+
 Anthropic's implementation identity advances to v2 for this request change.
 Existing cached tool responses are not reused, and incremental `llm:` models
 see a configuration change. Inspect `stel plan` and use the documented

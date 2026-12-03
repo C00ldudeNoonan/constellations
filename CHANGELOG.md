@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `llm:` and field configuration is rejected at load when the executor could not
+  run it, instead of failing or corrupting data later: `row_id_field` equal to
+  `ordinal_field` (or `id_field`), which collapsed a fan-out's child key and let
+  `replace_children` delete other parents' rows; output fields or generated
+  columns that differ only in case (`claim` and `Claim`, published as `Claim_1`);
+  an empty or NUL-containing field name, `embed` column name or eval label, and
+  an unpaired surrogate in a name, description, enum value or prompt; and
+  `temperature` above 1.0, `max_tokens` above 65,536, `max_concurrent` above 100
+  or `max_retries` above 20, which the config model admitted and the runtime
+  refused at the first row. The config check now reads the runtime's own bounds
+  (`backends/options.py`), so there is one definition. A project that set a value above the
+  runtime limit never ran, so none can regress (issue #843, ALE-860, theme
+  ALE-854).
 - An incremental publish now compares column types against its target, not just names. Under
   `on_schema_change: fail` a batch whose column type differs (a float `2.5` into a `BIGINT`
   column, a timestamp into a date, an integer into a boolean, text into a column an all-null

@@ -38,7 +38,7 @@ def is_link_stat(info: os.stat_result) -> bool:
 
 def is_link(path: Path) -> bool:
     """`Path.is_symlink()` that also reports a Windows junction. False if absent."""
-    if not os.path.lexists(path):
+    if not path.exists(follow_symlinks=False):
         return False
     return is_link_stat(path.lstat())
 

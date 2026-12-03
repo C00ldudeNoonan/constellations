@@ -143,5 +143,5 @@ def make_junction() -> Iterator[Callable[[Path, Path], None]]:
 
     yield make
     for link in made:
-        if os.path.lexists(link):
+        if link.exists(follow_symlinks=False):
             os.rmdir(link)

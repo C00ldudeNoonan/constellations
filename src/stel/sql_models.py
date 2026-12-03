@@ -307,6 +307,7 @@ def preview_sql(
     *,
     model_name: str,
     refs: list[str],
+    target_name: str,
     target_type: str,
     incremental: bool | None,
 ) -> str:
@@ -318,7 +319,7 @@ def preview_sql(
         sql_text,
         model_name=model_name,
         relations={name: f"_stel_preview_ref_{i}" for i, name in enumerate(refs)},
-        target_name="preview",
+        target_name=target_name,
         target_type=target_type,
         this=None if incremental is None else "_stel_preview_this",
         is_incremental=incremental,

@@ -107,3 +107,20 @@ def test_undefined_template_name_fails_at_preflight(
         run_project(project)
 
     assert _tables(project) == []
+
+
+def test_preflight_renders_with_the_resolved_target_name(tmp_path: Path) -> None:
+    # Codex review on #872: rendering with a placeholder target name validated a
+    # different query than the one that runs, so a statement hidden behind
+    # `target.name == 'dev'` passed preflight and failed only after the
+    # upstream models had been published.
+    project = _project(tmp_path)
+    _append(
+        project,
+        "\n{% if target.name == 'dev' %};" + _STMT + "{% endif %}\n",
+    )
+
+    with pytest.raises(ConfigError, match="governed_chunks"):
+        run_project(project)
+
+    assert _tables(project) == []

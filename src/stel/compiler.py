@@ -1051,7 +1051,9 @@ def _prepare_sql_transform(model: ModelConfig, project_dir: Path) -> None:
         )
         sql_text = read_sql_source(resolved, model_name=model.name)
         refs = discover_refs(sql_text, model_name=model.name)
-        _preview_sql_model(model, sql_text, refs, target_type="duckdb")
+        _preview_sql_model(
+            model, sql_text, refs, target_name="preview", target_type="duckdb"
+        )
     except (*PREVIEW_RENDER_ERRORS, ConfigError) as e:
         raise _model_error(
             model, _sql_error_message(model, e), ("transform", "path")
@@ -1090,6 +1092,7 @@ def _preview_sql_model(
     sql_text: str,
     refs: list[str],
     *,
+    target_name: str,
     target_type: str,
     adapter_type: str | None = None,
 ) -> None:
@@ -1101,6 +1104,7 @@ def _preview_sql_model(
             sql_text,
             model_name=model.name,
             refs=refs,
+            target_name=target_name,
             target_type=target_type,
             incremental=incremental,
         )
@@ -1109,7 +1113,10 @@ def _preview_sql_model(
 
 
 def validate_sql_model_statements(
-    models: list[ModelConfig], adapter: str | WarehouseAdapter, project_dir: Path
+    models: list[ModelConfig],
+    adapter: str | WarehouseAdapter,
+    project_dir: Path,
+    target_name: str,
 ) -> None:
     """Preflight every SQL transform against the active adapter's parser,
     before source discovery, credentials or any warehouse mutation. The
@@ -1131,6 +1138,7 @@ def validate_sql_model_statements(
                 model,
                 sql_text,
                 refs,
+                target_name=target_name,
                 target_type=adapter_type,
                 adapter_type=adapter_type,
             )

@@ -346,6 +346,7 @@ def run_project(
         [model for model in models if model.name in set(selected)],
         adapter,
         project_dir,
+        resolved.target_name,
     )
     if source_filter:
         subset_run = _prepare_subset_run(
@@ -591,6 +592,7 @@ def build_project(
         [model for model in models if model.name in set(selected)],
         adapter,
         project_dir,
+        resolved.target_name,
     )
     if source_filter:
         subset_run = _prepare_subset_run(

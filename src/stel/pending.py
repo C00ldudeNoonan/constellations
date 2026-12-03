@@ -435,7 +435,9 @@ def pending_project(
     planned = [models_by_name[name] for name in selected]
     validate_inference_dependencies(planned, project, resolved)
     validate_warehouse_capabilities(planned, adapter)
-    validate_sql_model_statements(planned, adapter, project_dir)
+    validate_sql_model_statements(
+        planned, adapter, project_dir, resolved.target_name
+    )
     resolve_warehouse_vocabularies(project, sources, models, project_dir, adapter)
     with adapter:
         results = pending_models(

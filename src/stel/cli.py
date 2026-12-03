@@ -332,7 +332,9 @@ def compile(ctx: click.Context) -> None:
         validate_inference_dependencies(models, project, resolved)
         adapter = create_adapter(resolved.warehouse, project_dir=project_dir)
         validate_warehouse_capabilities(models, adapter)
-        validate_sql_model_statements(models, adapter, project_dir)
+        validate_sql_model_statements(
+            models, adapter, project_dir, resolved.target_name
+        )
         manifest_path = write_manifest(
             project_dir, target=target, profiles_dir=profiles_dir
         )

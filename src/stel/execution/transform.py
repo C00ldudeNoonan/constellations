@@ -395,6 +395,13 @@ def _run_incremental_transform(
     if is_incremental and not prior_state and adapter.relation_exists(model.name):
         is_incremental = False
 
+    # The converse: state describing a target that is gone. Trusting it would
+    # skip every parent and publish nothing, so the model would report success
+    # with no relation (issue #859). A full replace recreates it and resets
+    # the baseline.
+    if is_incremental and prior_state and not adapter.relation_exists(model.name):
+        is_incremental = False
+
     reference_specs = contract.reference_specs()
     table_reference_fingerprints = {
         spec.name: _frame_fingerprint(deps[spec.name])
@@ -480,6 +487,12 @@ def _run_incremental_transform(
     # No changed or new parents: at most some removed parents need deleting.
     # Skip invoking the transform so an unchanged corpus performs no provider
     # work — the primary cost goal of incremental materialization.
+    # No parent to publish and no relation either (a first run over zero
+    # documents): the full replace below creates the empty, typed relation, so
+    # a green run never leaves a downstream model without its input (#859).
+    if is_incremental and not processed_parents and not adapter.relation_exists(model.name):
+        is_incremental = False
+
     if is_incremental and not processed_parents:
         if removed:
             adapter.delete_rows_and_state(

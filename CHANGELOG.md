@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A model whose own table is gone is rebuilt instead of reported as green (#859). `DROP TABLE` on a chunk, embed or `llm:` model's table then `stel run` used to report `unchanged` (the unchanged-parent skip never looked at the model's own table), and a chunk model that did scan did not recreate the table, so the next model down raised a raw `CatalogException`. The skip now engages only while the model's table exists, and a chunk model treats a missing target as a rebuild, as embed and `llm:` already did. An incremental Python transform that had nothing to publish (zero source documents, or documents that emit no children) recorded state but never created its table; it now creates an empty, typed one, and a transform whose table was dropped is rebuilt from its parents. No fingerprints move and no reprocessing is needed.
 - A provider response that fails a field's declared `data_type` no longer leaks
   its values or poisons the response cache (#849). The cast error
   from an `llm:` or `extraction:` model used to quote the offending values,

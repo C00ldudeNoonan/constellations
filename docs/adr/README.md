@@ -80,6 +80,7 @@ history (issue #311).
 | [0068](0068-variant-selection-is-an-offline-library-and-adoption-is-deferred-to-a-live-run.md) | Variant selection by quality, cost and latency is an offline library over supplied evidence with a frozen-selection holdout and a reviewable diff; adoption of any live result is deferred until a reviewed benchmark exists | accepted |
 | [0069](0069-entity-neighborhoods-are-served-from-a-declared-edge-grain-authorized-per-context.md) | Entity neighborhoods are served from a declared `context_entity_edges` grain whose every edge names the context that asserts it, and an edge is returned and walked only when the caller may read that context | accepted |
 | [0070](0070-the-reprocess-guard-finds-a-cross-selection-rekey-by-comparing-ids-at-run-time.md) | The reprocess guard finds a cross-selection re-key by comparing an embed model's published ids with its upstream's at run time, not by a recorded fingerprint or a new-id threshold | accepted |
+| [0071](0071-grants-bind-a-rows-tenant-and-groups-whether-or-not-the-index-declares-them.md) | Under grants, a row's `tenant_id` and `access_groups` bind whether or not the index declares them | accepted |
 
 ## When to write one
 

@@ -15,6 +15,26 @@
   issue, restoring an older mirror under newer state after a failed in-place publish, is
   already refused since #850 (the retained generation moves, so the mirror reads as older);
   a test now pins it. No backend fingerprint moves.
+- `chunk: {strategy: tokens}` no longer writes U+FFFD into chunks (#858). Windows
+  were cut at fixed token counts and each was decoded alone, so a character the
+  tokenizer spells as several tokens (emoji, CJK, accented text) lost both
+  halves to U+FFFD when it straddled a window edge, and the character vanished
+  from the text that is hashed, embedded and served. Window edges now snap to
+  character boundaries: a window can be a few tokens under `chunk_size`, and a
+  single character wider than the window is kept whole. ASCII text chunks
+  exactly as before. **This moves `chunk_id` for the affected documents** (any
+  chunk that contained U+FFFD or whose window shifted). After upgrading, re-chunk
+  `strategy: tokens` models over non-ASCII text with `stel run --full-refresh
+  --select <model>` and re-embed what keys on them. No backend source
+  fingerprint moves, so no `stel adopt` is needed.
+- With `--grants-relation`, a row's `tenant_id` and `access_groups` now bind even
+  when the context model does not declare them as policy attributes (#857). The
+  grants provider rechecked only declared attributes, so a model declaring
+  `access_groups` alone served tenant B's rows to a subject granted the group,
+  which the claims provider refused. An undeclared column is now held to the
+  subject's grant of the same name, and no such grant is a refusal. Operators
+  whose rows carry those columns without declaring them need matching grants.
+  See ADR-0071.
 - A provider response that fails a field's declared `data_type` no longer leaks
   its values or poisons the response cache (#849). The cast error
   from an `llm:` or `extraction:` model used to quote the offending values,

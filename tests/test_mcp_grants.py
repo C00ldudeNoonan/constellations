@@ -110,6 +110,97 @@ def test_an_unresolved_row_is_refused_however_the_grants_read() -> None:
     )
 
 
+# ─── undeclared contract columns (issue #857) ───────────────────────────────
+
+GROUPS = PolicyAttribute("access_groups", "array[string]")
+
+
+def test_an_undeclared_tenant_column_still_binds_under_grants() -> None:
+    """Issue #857. A model declaring only `access_groups` served tenant B's rows
+    to a subject granted the group, because the recheck consulted declared
+    attributes alone. The claims provider refused the same row."""
+    grants = [Grant("alice", "access_groups", "g1"), Grant("alice", "tenant_id", "A")]
+    provider = GrantAuthorizationProvider(StaticGrantStore(grants))
+    row = {
+        "authorization_resolved": True,
+        "tenant_id": "B",
+        "access_groups": ["g1"],
+    }
+
+    assert not provider.can_read(_principal(), row, attributes=[GROUPS])
+    assert provider.can_read(
+        _principal(), {**row, "tenant_id": "A"}, attributes=[GROUPS]
+    )
+
+
+def test_an_undeclared_tenant_column_without_a_tenant_grant_is_refused() -> None:
+    """No grant for the column is no access, not an unrestricted read."""
+    provider = GrantAuthorizationProvider(
+        StaticGrantStore([Grant("alice", "access_groups", "g1")])
+    )
+    row = {"authorization_resolved": True, "tenant_id": "A", "access_groups": ["g1"]}
+
+    assert not provider.can_read(_principal(), row, attributes=[GROUPS])
+
+
+def test_an_undeclared_groups_column_still_binds_under_grants() -> None:
+    """The mirror case: only `tenant_id` declared, and the row is restricted to
+    a group inside the granted tenant that the subject does not hold."""
+    provider = GrantAuthorizationProvider(
+        StaticGrantStore(
+            [Grant("alice", "tenant_id", "A"), Grant("alice", "access_groups", "g1")]
+        )
+    )
+    row = {"authorization_resolved": True, "tenant_id": "A", "access_groups": ["g2"]}
+
+    assert not provider.can_read(_principal(), row, attributes=[TENANT])
+    assert provider.can_read(
+        _principal(), {**row, "access_groups": ["g1", "g2"]}, attributes=[TENANT]
+    )
+    no_group_grant = GrantAuthorizationProvider(
+        StaticGrantStore([Grant("alice", "tenant_id", "A")])
+    )
+    assert not no_group_grant.can_read(_principal(), row, attributes=[TENANT])
+
+
+def test_rows_that_carry_no_contract_columns_are_unaffected() -> None:
+    provider = GrantAuthorizationProvider(
+        StaticGrantStore([Grant("alice", "tenant_id", "acme")])
+    )
+    row = {"authorization_resolved": True, "tenant_id": "acme", "access_groups": []}
+
+    assert provider.can_read(_principal(), row, attributes=[TENANT])
+
+
+def test_grants_and_claims_agree_on_every_contract_column_combination() -> None:
+    """The truth table. The providers differ in where the subject's values come
+    from, never in which row columns bind: with the same values held, they must
+    decide every row the same way (issue #857)."""
+    tenants = (None, "A", "B")
+    groups = ([], ["g1"], ["g2"], ["g1", "g2"])
+    declared_sets = ([TENANT], [GROUPS], [TENANT, GROUPS])
+    for declared in declared_sets:
+        declared_names = {attribute.name for attribute in declared}
+        grants = [Grant("alice", "tenant_id", "A"), Grant("alice", "access_groups", "g1")]
+        provider = GrantAuthorizationProvider(StaticGrantStore(grants))
+        claims = ClaimAuthorizationProvider()
+        principal = _principal(tenant_id="A", access_groups=("g1",))
+        for tenant in tenants:
+            for row_groups in groups:
+                row: dict[str, Any] = {"authorization_resolved": True}
+                if tenant is not None:
+                    row["tenant_id"] = tenant
+                row["access_groups"] = row_groups
+                for name in declared_names:
+                    row.setdefault(name, None)
+                assert provider.can_read(
+                    principal, row, attributes=declared
+                ) == claims.can_read(principal, row, attributes=declared), (
+                    declared_names,
+                    row,
+                )
+
+
 # ─── filter compilation ─────────────────────────────────────────────────────
 
 

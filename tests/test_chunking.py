@@ -111,6 +111,34 @@ def test_chunks_contain_only_source_characters() -> None:
         assert set(chunk.text) <= source_chars
 
 
+_NON_ASCII_TEXTS = [
+    "🚀" * 40,
+    "café naïve résumé " * 20,
+    "日本語の文章です。" * 25,
+    "mixed 👨‍👩‍👧 text üñ 中文 " * 15,
+]
+
+
+@pytest.mark.parametrize("text", _NON_ASCII_TEXTS, ids=["emoji", "accents", "cjk", "zwj"])
+@pytest.mark.parametrize("size,overlap", [(1, 0), (2, 1), (3, 0), (7, 3), (50, 10)])
+def test_token_chunks_cut_on_character_boundaries(
+    text: str, size: int, overlap: int
+) -> None:
+    """A character spanning a token-window edge must not become U+FFFD, and no
+    source text may be dropped (issue #858)."""
+    config = ChunkConfig(strategy="tokens", chunk_size=size, chunk_overlap=overlap)
+    chunks = split_text(text, config)
+    assert chunks
+    source_chars = set(text)
+    for chunk in chunks:
+        assert "�" not in chunk.text
+        assert set(chunk.text) <= source_chars
+    # Every source character that is not whitespace survives in some chunk.
+    assert {c for c in text if not c.isspace()} <= set("".join(c.text for c in chunks))
+    if overlap == 0:
+        assert "".join("".join(c.text.split()) for c in chunks) == "".join(text.split())
+
+
 # ─── chunk ids ──────────────────────────────────────────────────────────────
 
 

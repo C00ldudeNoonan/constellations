@@ -2,38 +2,38 @@
   "cases": {
     "backend:email": {
       "extraction.backend": "87a71c6af56cb4ee",
-      "extraction.backend_implementation": "0e67c3f7d010f441",
+      "extraction.backend_implementation": "931bff808daee35b",
       "extraction.options": "49adf2385fa5ef89"
     },
     "backend:html": {
       "extraction.backend": "42f8b1cc826f5a05",
-      "extraction.backend_implementation": "b2355c94034fd7a9",
+      "extraction.backend_implementation": "f87e86de610b5b09",
       "extraction.options": "49adf2385fa5ef89"
     },
     "backend:json": {
       "extraction.backend": "8aec38f8bf622858",
-      "extraction.backend_implementation": "afa8c33343529cd5",
+      "extraction.backend_implementation": "5278fd0ec4fbb2e2",
       "extraction.options": "49adf2385fa5ef89"
     },
     "backend:json_memory": {
       "extraction.backend": "70fe9c654703bdd8",
-      "extraction.backend_implementation": "ffc08393c7234c5e",
+      "extraction.backend_implementation": "6e8aa8929f3e385a",
       "extraction.options": "49adf2385fa5ef89"
     },
     "backend:llm": {
       "extraction.backend": "8ab5e0ec8db1481b",
-      "extraction.backend_implementation": "4b1207f67f686454",
+      "extraction.backend_implementation": "6e3096b652dddc7b",
       "extraction.inference": "4a404b088580f445",
       "extraction.options": "01322121aebb532a"
     },
     "backend:markdown": {
       "extraction.backend": "ec90a6bf51d4caf5",
-      "extraction.backend_implementation": "06fa7ca22d75657e",
+      "extraction.backend_implementation": "bbd827432dc76649",
       "extraction.options": "49adf2385fa5ef89"
     },
     "backend:pdf": {
       "extraction.backend": "1855753c2695ed24",
-      "extraction.backend_implementation": "afed4290779e87f9",
+      "extraction.backend_implementation": "780f0ebe3a375be9",
       "extraction.options": "49adf2385fa5ef89"
     },
     "transform:clean_encoding": {
@@ -162,41 +162,5 @@
       "transform_code_hash": "5cf5f1773b155e4e"
     }
   },
-  "intended_changes": [
-    {
-      "case": "backend:llm",
-      "field": "extraction.backend_implementation",
-      "reason": "#840 added WarehouseAdapter.latest_code_identity and #842 added the type-drift hook, both in adapters/base.py, and #849 added the response-validation hook in backends/base.py and llm_backend.py, all of which the llm backend's source fingerprint covers; no llm output changes, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
-    },
-    {
-      "case": "backend:email",
-      "field": "extraction.backend_implementation",
-      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
-    },
-    {
-      "case": "backend:html",
-      "field": "extraction.backend_implementation",
-      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
-    },
-    {
-      "case": "backend:json",
-      "field": "extraction.backend_implementation",
-      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
-    },
-    {
-      "case": "backend:json_memory",
-      "field": "extraction.backend_implementation",
-      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
-    },
-    {
-      "case": "backend:markdown",
-      "field": "extraction.backend_implementation",
-      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
-    },
-    {
-      "case": "backend:pdf",
-      "field": "extraction.backend_implementation",
-      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
-    }
-  ]
+  "intended_changes": []
 }

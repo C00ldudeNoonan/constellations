@@ -3314,6 +3314,19 @@ nulls. Naming a `column:` the upstream already has — or one the chunk model
 generates itself, such as `chunk_id` — fails at config load rather than
 overwriting it.
 
+`strategy: tokens` cuts its windows on character boundaries. A character that
+the tokenizer spells as several tokens (emoji, CJK, many accented letters) is
+never split across two windows, so no chunk contains U+FFFD. A window can
+therefore be a few tokens shorter than `chunk_size`, and when a single
+character is wider than the whole window it grows to hold that character
+rather than lose it. Releases up to 0.28.0 decoded each window on its own and
+wrote U+FFFD for each half of a split character; the `chunk_id` of every chunk
+of an affected document moves. Text that is plain ASCII, or whose windows
+happened to land on character edges, chunks identically. To pick the repair up
+on an existing warehouse, re-chunk the models that use `strategy: tokens` over
+non-ASCII text (`stel run --full-refresh --select <model>`) and re-embed
+what keys on them.
+
 This complements [in-text metadata](#metadata-the-embedder-can-actually-see)
 rather than overlapping it: that puts document context *into the embedded
 text* so the vector carries identity; this is a structured, filterable

@@ -14,6 +14,12 @@
   output: after upgrading, run `stel plan` and `stel adopt --select <model>` for
   llm models rather than reprocessing (constellations#840, ALE-862, theme
   ALE-854).
+- `--reprocess-all` no longer leaves superseded children behind in chunk
+  models and incremental Python transforms. Both stages found the parents whose
+  old children to delete by looking in the skip view, which the flag empties,
+  so a changed document or shrunk parent kept its stale rows (and the state
+  advanced past them). They now read the full prior state, so the table equals
+  a fresh build (issue #841).
 
 ## v0.28.0 - 2026-12-02
 

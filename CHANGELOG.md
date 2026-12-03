@@ -3,6 +3,26 @@
 ## Unreleased
 
 - A model whose own table is gone is rebuilt instead of reported as green (#859). `DROP TABLE` on a chunk, embed or `llm:` model's table then `stel run` used to report `unchanged` (the unchanged-parent skip never looked at the model's own table), and a chunk model that did scan did not recreate the table, so the next model down raised a raw `CatalogException`. The skip now engages only while the model's table exists, and a chunk model treats a missing target as a rebuild, as embed and `llm:` already did. An incremental Python transform that had nothing to publish (zero source documents, or documents that emit no children) recorded state but never created its table; it now creates an empty, typed one, and a transform whose table was dropped is rebuilt from its parents. No fingerprints move and no reprocessing is needed.
+- `chunk: {strategy: tokens}` no longer writes U+FFFD into chunks (#858). Windows
+  were cut at fixed token counts and each was decoded alone, so a character the
+  tokenizer spells as several tokens (emoji, CJK, accented text) lost both
+  halves to U+FFFD when it straddled a window edge, and the character vanished
+  from the text that is hashed, embedded and served. Window edges now snap to
+  character boundaries: a window can be a few tokens under `chunk_size`, and a
+  single character wider than the window is kept whole. ASCII text chunks
+  exactly as before. **This moves `chunk_id` for the affected documents** (any
+  chunk that contained U+FFFD or whose window shifted). After upgrading, re-chunk
+  `strategy: tokens` models over non-ASCII text with `stel run --full-refresh
+  --select <model>` and re-embed what keys on them. No backend source
+  fingerprint moves, so no `stel adopt` is needed.
+- With `--grants-relation`, a row's `tenant_id` and `access_groups` now bind even
+  when the context model does not declare them as policy attributes (#857). The
+  grants provider rechecked only declared attributes, so a model declaring
+  `access_groups` alone served tenant B's rows to a subject granted the group,
+  which the claims provider refused. An undeclared column is now held to the
+  subject's grant of the same name, and no such grant is a refusal. Operators
+  whose rows carry those columns without declaring them need matching grants.
+  See ADR-0071.
 - A provider response that fails a field's declared `data_type` no longer leaks
   its values or poisons the response cache (#849). The cast error
   from an `llm:` or `extraction:` model used to quote the offending values,

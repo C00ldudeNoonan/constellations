@@ -339,6 +339,14 @@ The relation supplies four string columns:
 One row per permitted value; several rows for the same attribute compile to an
 `IN` filter.
 
+A returned row's own `tenant_id` and `access_groups` columns bind the same way
+they do under header claims, even when the context model does not declare them as
+policy attributes: a row with a `tenant_id` is refused unless the subject holds a
+`tenant_id` grant for it, and a row with `access_groups` is refused unless the
+subject holds an `access_groups` grant sharing a group. The search prefilter
+still uses only the declared attributes, so such rows are filtered after
+retrieval (ADR-0071).
+
 ### Ranges
 
 An ordered policy attribute — a `date`, `timestamp`, `integer` or `float` —

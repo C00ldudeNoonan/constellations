@@ -222,3 +222,32 @@ def test_a_dropped_incremental_transform_table_is_rebuilt_from_its_parents(
     finally:
         con.close()
     assert count == 2
+
+
+@pytest.mark.parametrize("with_prior_state", [False, True], ids=["no-state", "prior-state"])
+def test_the_missing_target_rebuild_honours_a_read_filter(
+    tmp_path: Path, with_prior_state: bool
+) -> None:
+    """A filtered run whose predicate matches no parent must not fall back to
+    transforming and publishing the whole upstream (issue #859 review): the
+    full-replace read has to carry the same predicates classification used."""
+    project = _incremental_transform_project(
+        tmp_path / "proj", {"a.json": {"body": "x y"}, "b.json": {"body": "z"}}
+    )
+    db = project / "target" / "db.duckdb"
+    run_project(project, select="documents")
+    if with_prior_state:
+        run_project(project, select="word_tokens")
+        _drop(db, DOCS_SCHEMA, "word_tokens")
+
+    results = run_project(
+        project, select="word_tokens", read_filter=[("body", "eq", "no such body")]
+    )
+
+    assert not any(r.errors for r in results)
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        [(count,)] = con.execute('SELECT COUNT(*) FROM "docs"."word_tokens"').fetchall()
+    finally:
+        con.close()
+    assert count == 0

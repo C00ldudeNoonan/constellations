@@ -313,15 +313,42 @@ def _encoding(name: str) -> Any:
 def _split_tokens(
     text: str, chunk_size: int, overlap: int, encoding: str
 ) -> list[str]:
+    """Slide a `chunk_size`-token window over `text`, cutting on characters.
+
+    A character can be several BPE tokens, and decoding a window that ends
+    inside one yields U+FFFD for each half (issue #858). So window edges are
+    snapped to token indices where a UTF-8 character begins. Tokens map to
+    raw bytes, so the check is whether a token's first byte is a continuation
+    byte; a window therefore decodes to an exact slice of the source.
+    """
     enc = _encoding(encoding)
-    tokens = enc.encode(text)
-    step = chunk_size - overlap
+    pieces_bytes: list[bytes] = enc.decode_tokens_bytes(enc.encode(text))
+    count = len(pieces_bytes)
+    is_boundary = [(piece[0] & 0xC0) != 0x80 for piece in pieces_bytes]
+    is_boundary.append(True)
+
+    def next_boundary(index: int) -> int:
+        while not is_boundary[index]:
+            index += 1
+        return index
+
+    def last_boundary(index: int, floor: int) -> int:
+        while index > floor and not is_boundary[index]:
+            index -= 1
+        return index
+
     pieces: list[str] = []
-    for start in range(0, len(tokens), step):
-        window = tokens[start : start + chunk_size]
-        if not window:
+    start = 0
+    while start < count:
+        end = min(start + chunk_size, count)
+        snapped = last_boundary(end, start)
+        # A single character wider than the window cannot be split, so the
+        # window grows to hold it rather than lose it.
+        end = snapped if snapped > start else next_boundary(end)
+        pieces.append(b"".join(pieces_bytes[start:end]).decode("utf-8").strip())
+        if end >= count:
             break
-        pieces.append(enc.decode(window).strip())
-        if start + chunk_size >= len(tokens):
-            break
+        # Snap forward so the overlap never exceeds what was asked for, and
+        # always advance past the previous start so the walk terminates.
+        start = next_boundary(max(end - overlap, start + 1))
     return [p for p in pieces if p]

@@ -517,8 +517,15 @@ def _run_incremental_transform(
         # starts.
         log.info("%s: fetching parent rows for full refresh", model.name)
         full_deps = dict(deps)
+        # Under a read filter the classification pass saw only the matching
+        # parents, so only those are read: `keys=None` would transform and
+        # publish the whole upstream outside the requested partition.
         full_deps[parent_source] = _read_parent_rows(
-            adapter, parent_source, contract.parent_source_key, keys=None
+            adapter,
+            parent_source,
+            contract.parent_source_key,
+            keys=processed_parents if read_predicates else None,
+            predicates=read_predicates,
         )
         log.info(
             "%s: transforming %d parent row(s)",

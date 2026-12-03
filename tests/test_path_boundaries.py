@@ -7,6 +7,8 @@ on escape) with explicit per-path opt-ins; profiles.yml paths are trusted and
 from __future__ import annotations
 
 import shutil
+import stat
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -17,7 +19,7 @@ from stel.config import ConfigError, SourceConfig, load_project
 from stel.config.model import MLArtifactConfig, MLConfig, ModelConfig
 from stel.config.project import ProjectConfig
 from stel.ml_contracts import MLContractError, validate_ml_contract
-from stel.paths import resolve_within_project
+from stel.paths import is_link_stat, resolve_within_project
 from stel.runner import run_project
 from stel.sources import LocalDocumentSource, SourceError
 from stel.synth import generate_invoices
@@ -616,3 +618,82 @@ def test_code_version_ignores_artifact_external(tmp_path: Path) -> None:
         project_dir=tmp_path,
     )
     assert a == b
+
+
+@pytest.mark.parametrize("operation", ["discover", "scan"])
+def test_local_source_rejects_directory_junction_to_outside(
+    tmp_path: Path, make_junction: Callable[[Path, Path], None], operation: str
+) -> None:
+    """A Windows junction is a link: the walk must not descend through it (#851)."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "inside.json").write_text("{}", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.json").write_text("{}", encoding="utf-8")
+    make_junction(data / "link", outside)
+
+    source = SourceConfig(name="docs", path="data", file_pattern="*.json")
+    with pytest.raises(ConfigError, match="traverse symlink"):
+        getattr(LocalDocumentSource(), operation)(source, tmp_path)
+
+
+def test_local_source_skips_unmatched_directory_junction(
+    tmp_path: Path, make_junction: Callable[[Path, Path], None]
+) -> None:
+    """Where a symlink is skipped (the pattern cannot reach it), so is a junction."""
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "inside.json").write_text("{}", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.json").write_text("{}", encoding="utf-8")
+    make_junction(data / "link", outside)
+
+    source = SourceConfig(
+        name="docs", path="data", file_pattern="*.json", recursive=False
+    )
+    refs = LocalDocumentSource().discover(source, tmp_path)
+
+    assert [ref.relative_path for ref in refs] == ["inside.json"]
+
+
+def test_local_source_fetch_rejects_directory_junction_swap(
+    tmp_path: Path, make_junction: Callable[[Path, Path], None]
+) -> None:
+    """The fetch fallback refuses a directory swapped for a junction (#851)."""
+    data = tmp_path / "data"
+    nested = data / "nested"
+    nested.mkdir(parents=True)
+    (nested / "doc.json").write_text('{"scope": "inside"}', encoding="utf-8")
+    source = SourceConfig(
+        name="docs", path="data", file_pattern="nested/*.json"
+    )
+    local_source = LocalDocumentSource()
+    ref = local_source.discover(source, tmp_path)[0]
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "doc.json").write_text('{"scope": "outside"}', encoding="utf-8")
+    nested.rename(data / "original_nested")
+    make_junction(nested, outside)
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    with pytest.raises(SourceError, match="symlink before fetch"):
+        local_source.fetch(ref, work_dir)
+    assert list(work_dir.iterdir()) == []
+
+
+def test_cloud_placeholder_reparse_tag_is_not_a_link() -> None:
+    """Only name-surrogate reparse tags redirect; OneDrive-style tags do not."""
+    class Info:
+        st_mode = stat.S_IFREG
+        st_reparse_tag = 0x9000601A  # IO_REPARSE_TAG_CLOUD_6, no name-surrogate bit
+
+    class Junction(Info):
+        st_mode = stat.S_IFDIR
+        st_reparse_tag = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+
+    assert not is_link_stat(Info())  # ty: ignore[invalid-argument-type]
+    assert is_link_stat(Junction())  # ty: ignore[invalid-argument-type]

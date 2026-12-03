@@ -14,6 +14,14 @@
   `strategy: tokens` models over non-ASCII text with `stel run --full-refresh
   --select <model>` and re-embed what keys on them. No backend source
   fingerprint moves, so no `stel adopt` is needed.
+- With `--grants-relation`, a row's `tenant_id` and `access_groups` now bind even
+  when the context model does not declare them as policy attributes (#857). The
+  grants provider rechecked only declared attributes, so a model declaring
+  `access_groups` alone served tenant B's rows to a subject granted the group,
+  which the claims provider refused. An undeclared column is now held to the
+  subject's grant of the same name, and no such grant is a refusal. Operators
+  whose rows carry those columns without declaring them need matching grants.
+  See ADR-0071.
 - A provider response that fails a field's declared `data_type` no longer leaks
   its values or poisons the response cache (#849). The cast error
   from an `llm:` or `extraction:` model used to quote the offending values,

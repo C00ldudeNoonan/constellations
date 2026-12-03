@@ -100,6 +100,7 @@ from .base import (
     change_predicate,
     decode_state_cursor,
     encode_state_cursor,
+    find_type_drift,
     plan_schema_change,
     sanitized_adapter_cause,
     staging_table_name,
@@ -1373,6 +1374,29 @@ def _serialized_write[**P, T](
             return method(self, *args, **kwargs)
 
     return claimed
+
+
+_BIGQUERY_TYPE_ALIASES = {
+    "INT64": "INTEGER", "INT": "INTEGER", "SMALLINT": "INTEGER",
+    "BIGINT": "INTEGER", "TINYINT": "INTEGER", "BYTEINT": "INTEGER",
+    "FLOAT64": "FLOAT", "BOOL": "BOOLEAN", "STRUCT": "RECORD",
+    "DECIMAL": "NUMERIC", "BIGNUMERIC": "NUMERIC", "BIGDECIMAL": "NUMERIC",
+}  # fmt: skip
+_BIGQUERY_LOSSLESS_WIDENINGS = {
+    "INTEGER": frozenset({"FLOAT", "NUMERIC"}),
+    "DATE": frozenset({"DATETIME"}),
+}
+
+
+def bigquery_types_compatible(staged_type: str, existing_type: str) -> bool:
+    """True when `staged_type` is the same BigQuery type as `existing_type`
+    under its legacy and GoogleSQL spellings (`INT64` / `INTEGER`), or a
+    lossless widening of it (issue #842)."""
+    staged = _BIGQUERY_TYPE_ALIASES.get(staged_type.upper(), staged_type.upper())
+    existing = _BIGQUERY_TYPE_ALIASES.get(existing_type.upper(), existing_type.upper())
+    return staged == existing or existing in _BIGQUERY_LOSSLESS_WIDENINGS.get(
+        staged, frozenset()
+    )
 
 
 @register
@@ -3701,7 +3725,12 @@ class BigQueryAdapter(WarehouseAdapter):
                     "target under the new key."
                 )
             insert_cols = self._reconcile_sql_schema(
-                table, staging_schema, target_cols, on_schema_change
+                table,
+                staging_schema,
+                target_cols,
+                on_schema_change,
+                target_schema=self._relation_schema(table),
+                unique_key=unique_key,
             )
             # From the reconciled columns, not everything staged: under
             # `on_schema_change: ignore` a newly selected layout column is not
@@ -3780,12 +3809,27 @@ class BigQueryAdapter(WarehouseAdapter):
         source_schema: SqlRelationSchema,
         target_cols: list[str],
         on_schema_change: str,
+        *,
+        target_schema: SqlRelationSchema,
+        unique_key: str,
     ) -> list[str]:
         """Compares the compiled query's schema against the existing target's
         columns and applies the on_schema_change policy — the BigQuery analogue
         of DuckDB's `_reconcile_sql_schema`."""
         source_cols = [c.name for c in source_schema.columns]
-        plan = plan_schema_change(target_cols, source_cols, on_schema_change, table)
+        plan = plan_schema_change(
+            target_cols,
+            source_cols,
+            on_schema_change,
+            table,
+            type_drift=find_type_drift(
+                {c.name: c.data_type for c in target_schema.columns},
+                {c.name: c.data_type for c in source_schema.columns},
+                bigquery_types_compatible,
+                skip=(),
+            ),
+            key_col=unique_key,
+        )
         if plan.columns_to_add:
             types_by_name = {c.name: c.data_type for c in source_schema.columns}
             for col in plan.columns_to_add:
@@ -3953,7 +3997,17 @@ class BigQueryAdapter(WarehouseAdapter):
             raise AdapterError(
                 f"Incremental target '{table}' is missing key column '{key_col}'"
             )
-        plan = plan_schema_change(existing, list(df.columns), on_schema_change, table)
+        # Types are not compared on a DataFrame load: the Parquet load job
+        # rejects an incompatible column server-side rather than coercing it
+        # (issue #842 covers the DuckDB `INSERT ... BY NAME` and SQL paths).
+        plan = plan_schema_change(
+            existing,
+            list(df.columns),
+            on_schema_change,
+            table,
+            type_drift=(),
+            key_col=None,
+        )
         allow_field_addition = plan.allow_field_addition
         if plan.columns_to_load != list(df.columns):
             load_df = df.select(plan.columns_to_load)
@@ -4545,7 +4599,12 @@ SELECT deleted_count;
         load_df = new_rows
         if new_rows.height > 0:
             plan = plan_schema_change(
-                existing, list(new_rows.columns), on_schema_change, table
+                existing,
+                list(new_rows.columns),
+                on_schema_change,
+                table,
+                type_drift=(),
+                key_col=None,
             )
             if plan.columns_to_load != list(new_rows.columns):
                 load_df = new_rows.select(plan.columns_to_load)

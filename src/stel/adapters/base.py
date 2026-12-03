@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from base64 import urlsafe_b64decode, urlsafe_b64encode
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -1308,35 +1308,102 @@ class SchemaChangePlan:
     columns_to_add: list[str]
 
 
+@dataclass(frozen=True)
+class TypeDrift:
+    """One column whose staged type differs from the target's.
+
+    The type strings are the adapter's own spelling (`BIGINT`, `INTEGER`), so a
+    refusal reads in the warehouse's vocabulary."""
+
+    column: str
+    existing_type: str
+    staged_type: str
+
+
+def find_type_drift(
+    existing_types: Mapping[str, str],
+    staged_types: Mapping[str, str],
+    compatible: Callable[[str, str], bool],
+    *,
+    skip: Collection[str],
+) -> list[TypeDrift]:
+    """Columns present on both sides whose staged type the target cannot take
+    without a silent coercion (issue #842).
+
+    Whether two spellings are the same type, or a lossless widening, is
+    dialect knowledge, so each adapter passes its own `compatible(staged,
+    existing)`. `skip` names staged columns that carry no value (all null): a
+    batch with nothing in a column cannot coerce anything into it."""
+    return [
+        TypeDrift(column, existing_types[column], staged_type)
+        for column, staged_type in staged_types.items()
+        if column in existing_types
+        and column not in skip
+        and not compatible(staged_type, existing_types[column])
+    ]
+
+
 def plan_schema_change(
     existing_cols: list[str],
     staging_cols: list[str],
     on_schema_change: str,
     table: str,
+    *,
+    type_drift: Sequence[TypeDrift],
+    key_col: str | None,
 ) -> SchemaChangePlan:
     """Decide how an incremental load reconciles with an existing target.
 
-    Adapter-neutral: operates only on column-name lists. Raises AdapterError
-    with the same message every adapter surfaced inline, so schema-drift and
-    unknown-policy failures read identically across warehouses."""
+    Adapter-neutral: operates only on column names and the adapter's precomputed
+    type drift. Raises AdapterError with the same message every adapter
+    surfaced inline, so schema-drift and unknown-policy failures read
+    identically across warehouses.
+
+    Type drift (issue #842): a changed type on the incremental key is fatal
+    under every policy, because a key compared across two types matches
+    differently than it was stored and the delete-then-insert leaves duplicates
+    or removes a row the batch did not name. On any other column `fail` refuses,
+    and `ignore` / `append_new_columns` keep the target's column type and let
+    the warehouse coerce the batch into it, as documented."""
+    for drift in type_drift:
+        if drift.column == key_col:
+            raise AdapterError(
+                f"Incremental key column '{drift.column}' of '{table}' changed "
+                f"type: the target has {drift.existing_type} but the batch has "
+                f"{drift.staged_type}. Run with --full-refresh to rebuild the "
+                "target under the new type."
+            )
     new = [c for c in staging_cols if c not in existing_cols]
     removed = [c for c in existing_cols if c not in staging_cols]
-    if not new and not removed:
+    if not new and not removed and not (type_drift and on_schema_change == "fail"):
         return SchemaChangePlan(list(staging_cols), False, [])
 
     if on_schema_change == "fail":
-        drift = "; ".join(
+        drift_text = "; ".join(
             part
             for part in (
                 f"new columns {new}" if new else "",
                 f"removed columns {removed}" if removed else "",
+                "type changes "
+                + ", ".join(
+                    f"'{d.column}' (target {d.existing_type}, batch {d.staged_type})"
+                    for d in type_drift
+                )
+                if type_drift
+                else "",
             )
             if part
         )
         raise AdapterError(
-            f"Schema change on incremental table '{table}': {drift}. "
+            f"Schema change on incremental table '{table}': {drift_text}. "
             "Run with --full-refresh to rebuild it, or set "
-            "`on_schema_change: append_new_columns` (or `ignore`) on the model."
+            "`on_schema_change: append_new_columns` (or `ignore`) on the model"
+            + (
+                "; those keep each existing column's type and coerce the batch "
+                "into it."
+                if type_drift
+                else "."
+            )
         )
     if on_schema_change == "append_new_columns":
         return SchemaChangePlan(list(staging_cols), bool(new), list(new))

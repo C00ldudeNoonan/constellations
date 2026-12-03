@@ -28,6 +28,7 @@ from stel.runner import (
     RunError,
     _chunk_document_ids,
     _chunk_input_hash,
+    run_project,
 )
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
@@ -1464,8 +1465,6 @@ def test_reprocess_all_deletes_a_changed_documents_superseded_chunks(
     used to leave every document's old chunks behind (chunk_index [0, 0, 1, ...]
     where a rebuild gives one row). The delete list comes from the full prior
     state, so the table must equal a fresh build of the same documents."""
-    from stel.runner import run_project
-
     long_body = ". ".join(f"sentence {i}" for i in range(30))
     project = _chunk_project(_subdir(tmp_path, "incremental"))
     _write_doc(project, "a.json", "Doc A", long_body)

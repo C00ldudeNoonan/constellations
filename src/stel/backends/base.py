@@ -9,6 +9,7 @@ import inspect
 import json
 import sys
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -24,6 +25,9 @@ from .options_identity import (
     options_closure,
     options_imports,
 )
+
+# Raises to reject one document's extracted fields; see `extract_with_budget`.
+type FieldsValidator = Callable[[Mapping[str, Any]], None]
 
 
 @dataclass
@@ -65,8 +69,14 @@ class BaseBackend(ABC):
         options: dict[str, Any],
         *,
         budget: BudgetGuard | None,
+        validate: FieldsValidator | None = None,
     ) -> ExtractionResult:
         """Extract one document with an optional provider-budget boundary.
+
+        ``validate`` checks the extracted fields and raises to reject them. A
+        backend that caches provider responses runs it before storing one, so a
+        rejected response is never replayed (issue #849); this default does not
+        cache and ignores it.
 
         The default preserves the historical check-before-extract and
         charge-after-extract behavior for third-party backends. Provider-backed
@@ -107,8 +117,9 @@ class BaseBackend(ABC):
         options: dict[str, Any],
         *,
         budget: BudgetGuard | None = None,
+        validate: FieldsValidator | None = None,
     ) -> BatchExtractionOutput:
-        del budget
+        del budget, validate
         return BatchExtractionOutput(self.extract_batch(paths, options))
 
     def version(self) -> str:

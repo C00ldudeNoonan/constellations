@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,6 +51,7 @@ from .contracts import (
 from .cost import budget_cost_estimator
 from .errors import artifact_error_text
 from .extraction import EXTRACTION_FIELD_DTYPES  # shared declared-data_type contract
+from .typecast import TypeCastError, cast_declared_columns, frame_from_rows
 from .usage import add_provider_usage
 from .values import scalarize
 from .warehouse import warehouse_options
@@ -311,33 +312,56 @@ def _llm_output_frame(
 ) -> pl.DataFrame:
     if not rows:
         return pl.DataFrame(schema=schema)
-    frame = pl.DataFrame(rows)
     typed = {
         field.name: field.data_type
         for field in model.fields
         if field.data_type is not None
     }
-    expressions: list[pl.Expr] = []
-    for name, dtype in schema.items():
-        if name not in frame.columns:
-            expressions.append(pl.lit(None, dtype=dtype).alias(name))
-            continue
-        data_type = typed.get(name)
-        if data_type == "date" and frame.schema[name] == pl.String:
-            expressions.append(pl.col(name).str.to_date(strict=True))
-        elif data_type == "timestamp" and frame.schema[name] == pl.String:
-            expressions.append(
-                pl.col(name).str.to_datetime(time_zone="UTC", strict=True)
-            )
-        else:
-            expressions.append(pl.col(name).cast(dtype, strict=True))
     try:
-        return frame.with_columns(expressions).select(list(schema))
-    except Exception as e:
-        raise RunError(
-            f"llm model '{model.name}' produced a value that does not match its "
-            f"declared field data_type: {e}"
-        ) from e
+        frame = cast_declared_columns(
+            frame_from_rows(rows),
+            {name: (dtype, typed.get(name)) for name, dtype in schema.items()},
+        )
+    except TypeCastError as e:
+        # Names the field and a row count, never a value: a model's text can
+        # carry whatever its source document held (issue #849).
+        raise RunError(e.describe(f"llm model '{model.name}'")) from None
+    missing = [
+        pl.lit(None, dtype=dtype).alias(name)
+        for name, dtype in schema.items()
+        if name not in frame.columns
+    ]
+    return frame.with_columns(missing).select(list(schema))
+
+
+def _field_row_check(model: ModelConfig) -> Callable[[list[dict[str, Any]]], None]:
+    """A check of one provider response's projected rows against declared types.
+
+    Runs inside the provider call, before the response is cached, so a response
+    this model would reject is never stored (issue #849).
+    """
+    dtypes = {
+        field.name: (
+            EXTRACTION_FIELD_DTYPES[field.data_type]
+            if field.data_type is not None
+            else pl.String,
+            field.data_type,
+        )
+        for field in model.fields
+    }
+
+    def check(rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        scalar_rows = [
+            {name: scalarize(value) for name, value in row.items()} for row in rows
+        ]
+        try:
+            cast_declared_columns(frame_from_rows(scalar_rows), dtypes)
+        except TypeCastError as e:
+            raise RunError(e.describe(f"llm model '{model.name}'")) from None
+
+    return check
 
 
 def run_llm_model(
@@ -449,11 +473,14 @@ def run_llm_model(
     usage_lock = threading.Lock()
     provider_calls = 0
 
+    field_row_check = _field_row_check(model)
+
     def _one(item: _LLMWork) -> _LLMWork:
         rows, usage = execute_map_item(
             item.content,
             runtime,
             budget=budget_guard,
+            validate_rows=field_row_check,
         )
         with usage_lock:
             nonlocal provider_calls

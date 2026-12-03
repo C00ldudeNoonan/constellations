@@ -166,7 +166,37 @@
     {
       "case": "backend:llm",
       "field": "extraction.backend_implementation",
-      "reason": "#840 added WarehouseAdapter.latest_code_identity and #842 added the type-drift hook, both in adapters/base.py, which the llm backend's source fingerprint covers; no llm output changes, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
+      "reason": "#840 added WarehouseAdapter.latest_code_identity and #842 added the type-drift hook, both in adapters/base.py, and #849 added the response-validation hook in backends/base.py and llm_backend.py, all of which the llm backend's source fingerprint covers; no llm output changes, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
+    },
+    {
+      "case": "backend:email",
+      "field": "extraction.backend_implementation",
+      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
+    },
+    {
+      "case": "backend:html",
+      "field": "extraction.backend_implementation",
+      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
+    },
+    {
+      "case": "backend:json",
+      "field": "extraction.backend_implementation",
+      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
+    },
+    {
+      "case": "backend:json_memory",
+      "field": "extraction.backend_implementation",
+      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
+    },
+    {
+      "case": "backend:markdown",
+      "field": "extraction.backend_implementation",
+      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
+    },
+    {
+      "case": "backend:pdf",
+      "field": "extraction.backend_implementation",
+      "reason": "#849 added the `validate` hook to BaseBackend.extract_with_budget and extract_batch_with_metrics (backends/base.py), which every built-in backend's source fingerprint covers; this backend ignores it and its output does not change, so after upgrading run `stel plan` and `stel adopt --select <model>` rather than reprocessing."
     }
   ]
 }

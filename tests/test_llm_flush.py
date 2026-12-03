@@ -179,9 +179,10 @@ def test_concurrent_llm_rows_do_not_overrun_the_call_cap(
         runtime: Any,
         *,
         budget: Any = None,
+        **kwargs: Any,
     ) -> Any:
         start.wait()
-        return original(content, runtime, budget=budget)
+        return original(content, runtime, budget=budget, **kwargs)
 
     monkeypatch.setattr(llm_module, "execute_map_item", coordinated)
 

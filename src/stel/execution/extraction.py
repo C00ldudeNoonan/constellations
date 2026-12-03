@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +62,7 @@ from .contracts import (
 from .cost import budget_cost_estimator, estimate_cost
 from .deletion_guard import approval_matches, deletion_approval_token
 from .errors import artifact_error_text
+from .typecast import TypeCastError, cast_declared_columns, frame_from_rows
 from .values import scalarize
 from .warehouse import warehouse_options
 
@@ -262,6 +263,37 @@ def _extraction_schema(model: ModelConfig) -> dict[str, Any]:
     return schema
 
 
+def _declared_field_check(
+    model: ModelConfig,
+) -> Callable[[Mapping[str, Any]], None]:
+    """A check of one backend response against the model's declared data_types.
+
+    Handed to a caching backend so a response this model would reject is never
+    cached: the contract below runs after the backend returns, and a rejected
+    response already stored would be replayed, identically rejected, on every
+    later run (issue #849).
+    """
+    schema = _extraction_schema(model)
+    typed = {
+        field_config.name: (schema[field_config.name], field_config.data_type)
+        for field_config in model.fields
+        if field_config.data_type is not None
+        and field_config.name.casefold() not in INTERNAL_LINEAGE_FIELDS
+        and field_config.name in schema
+    }
+
+    def check(fields: Mapping[str, Any]) -> None:
+        row = {name: scalarize(fields[name]) for name in typed if name in fields}
+        if not row:
+            return
+        try:
+            cast_declared_columns(frame_from_rows([row]), typed)
+        except TypeCastError as e:
+            raise RunError(e.describe(f"Extraction model '{model.name}'")) from None
+
+    return check
+
+
 def _empty_extraction_frame(model: ModelConfig) -> pl.DataFrame:
     return pl.DataFrame(schema=_extraction_schema(model))
 
@@ -276,28 +308,22 @@ def _apply_extraction_contract(
         if field_config.data_type is not None
         and field_config.name.casefold() not in INTERNAL_LINEAGE_FIELDS
     }
-    expressions: list[pl.Expr] = []
-    for name, dtype in schema.items():
-        if name in frame.columns:
-            if name in typed_names:
-                data_type = typed_names[name]
-                if data_type == "date" and frame.schema[name] == pl.String:
-                    expressions.append(pl.col(name).str.to_date(strict=True))
-                elif data_type == "timestamp" and frame.schema[name] == pl.String:
-                    expressions.append(
-                        pl.col(name).str.to_datetime(time_zone="UTC", strict=True)
-                    )
-                else:
-                    expressions.append(pl.col(name).cast(dtype, strict=True))
-            continue
-        expressions.append(pl.lit(None, dtype=dtype).alias(name))
+    targets = {
+        name: (dtype, typed_names[name])
+        for name, dtype in schema.items()
+        if name in typed_names
+    }
     try:
-        contracted = frame.with_columns(expressions) if expressions else frame
-    except Exception as e:
-        raise RunError(
-            f"Extraction model '{model.name}' produced a value that does not "
-            f"match its declared field data_type: {e}"
-        ) from e
+        contracted = cast_declared_columns(frame, targets)
+    except TypeCastError as e:
+        raise RunError(e.describe(f"Extraction model '{model.name}'")) from None
+    absent = [
+        pl.lit(None, dtype=dtype).alias(name)
+        for name, dtype in schema.items()
+        if name not in frame.columns
+    ]
+    if absent:
+        contracted = contracted.with_columns(absent)
     if model.fields:
         return contracted.select(list(schema))
     return contracted
@@ -432,6 +458,14 @@ def run_extraction_model(
         module = model.extraction.post_extract
         name = module.module if module is not None else "unknown"
         raise RunError(f"Post-extract hook '{name}' could not be loaded") from None
+
+    # A post-extract hook may reshape fields after the backend returns, so the
+    # raw response is only comparable to the declared types without one.
+    field_check = (
+        _declared_field_check(model)
+        if post_extract is None and model.fields
+        else None
+    )
 
     inference_provider: InferenceProvider | None = None
     provider_name: str | None = None
@@ -653,6 +687,7 @@ def run_extraction_model(
                         local_path,
                         options,
                         budget=budget_guard,
+                        validate=field_check,
                     )
                     if post_extract is not None:
                         result = post_extract.apply(
@@ -699,6 +734,7 @@ def run_extraction_model(
                             model.name,
                             post_extract=post_extract,
                             budget=budget_guard,
+                            validate=field_check,
                         )
                         for key, value in batch_metrics.items():
                             if isinstance(value, int | float):
@@ -932,6 +968,7 @@ def _extract_batched(
     *,
     post_extract: LoadedPostExtract | None = None,
     budget: BudgetGuard | None = None,
+    validate: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> tuple[
     list[tuple[DocumentRef, ExtractionResult | None, str | None]],
     dict[str, Any],
@@ -954,7 +991,7 @@ def _extract_batched(
         try:
             batch_output = (
                 backend.extract_batch_with_metrics(
-                    [p for _, p in fetched], options, budget=budget
+                    [p for _, p in fetched], options, budget=budget, validate=validate
                 )
                 if fetched
                 else None

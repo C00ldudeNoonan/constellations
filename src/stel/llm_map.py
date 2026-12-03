@@ -15,7 +15,7 @@ the project YAML ``llm:`` block.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -297,17 +297,41 @@ def _project_object(obj: Mapping[str, Any], field_names: Sequence[str]) -> dict[
     return {name: obj.get(name) for name in field_names}
 
 
+def _response_objects(
+    output: Mapping[str, Any], cardinality: str
+) -> list[Mapping[str, Any]]:
+    if cardinality == "one":
+        return [output]
+    items = output.get("items")
+    objects = (
+        [item for item in items if isinstance(item, Mapping)]
+        if isinstance(items, list)
+        else None
+    )
+    if objects is None or len(objects) != len(items or []):
+        raise LLMMapError(
+            "provider returned a malformed list for output_cardinality: many"
+        )
+    return objects
+
+
 def execute_map_item(
     content: str,
     runtime: LLMMapRuntime,
     *,
     budget: BudgetGuard | None,
+    validate_rows: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run one input row through the provider and return its projected output rows.
 
     ``output_cardinality: one`` yields exactly one row; ``many`` yields zero or
     more, projected to the declared field names. The second element is the
     provider usage/accounting metrics for the call.
+
+    The response shape, and ``validate_rows`` when given, are checked before the
+    response is cached, so a response this model would reject is never stored
+    and replayed on every later run (issue #849). ``validate_rows`` must raise
+    without quoting a response value.
     """
     kwargs: dict[str, Any] = {
         "fields_spec": runtime._fields_spec(),
@@ -328,22 +352,16 @@ def execute_map_item(
     if runtime.timeout_seconds is not None:
         kwargs["timeout_seconds"] = runtime.timeout_seconds
 
-    output, usage = extract_fields_with_usage(content, budget=budget, **kwargs)
+    def project(output: Mapping[str, Any]) -> list[dict[str, Any]]:
+        objects = _response_objects(output, runtime.output_cardinality)
+        return [_project_object(obj, runtime.field_names) for obj in objects]
 
-    if runtime.output_cardinality == "one":
-        objects: list[Mapping[str, Any]] = [output]
-    else:
-        items = output.get("items")
-        if not isinstance(items, list):
-            raise LLMMapError(
-                "provider returned a malformed list for output_cardinality: many"
-            )
-        objects = []
-        for item in items:
-            if not isinstance(item, Mapping):
-                raise LLMMapError(
-                    "provider returned a malformed list for output_cardinality: many"
-                )
-            objects.append(item)
-    rows = [_project_object(obj, runtime.field_names) for obj in objects]
-    return rows, usage
+    def validate(output: Mapping[str, Any]) -> None:
+        rows = project(output)
+        if validate_rows is not None:
+            validate_rows(rows)
+
+    output, usage = extract_fields_with_usage(
+        content, budget=budget, validate=validate, **kwargs
+    )
+    return project(output), usage

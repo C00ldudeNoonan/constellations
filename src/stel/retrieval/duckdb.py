@@ -34,7 +34,7 @@ import json
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from math import isfinite
 from pathlib import Path
 from types import TracebackType
@@ -46,6 +46,7 @@ from pydantic import ConfigDict, Field, field_validator
 from ..hashing import canonical_fingerprint
 from ..optional_dependencies import optional_dependency_version
 from .base import (
+    GENERATION_MARKER,
     CollectionMetadata,
     CollectionSpec,
     DistanceMetric,
@@ -70,6 +71,16 @@ from .locks import PublisherLock
 from .registry import register
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_IDENTIFIER_MAX = 128
+# The longest name stel derives from a collection name, in characters added:
+# the full-text schema `fts_main_<name>` is the longest prefix, and the HNSW
+# index `<name>__hnsw` the longest suffix. DuckDB applies the identifier limit
+# to each derived name too, so the collection itself must leave room for them
+# (issue #867).
+_DERIVED_NAME_RESERVE = max(len("fts_main_"), len("__hnsw"))
+_MAX_COLLECTION_NAME = _IDENTIFIER_MAX - _DERIVED_NAME_RESERVE
+# `__g` plus the longest generation token `validate_generation_token` allows.
+_GENERATION_SUFFIX_RESERVE = len(GENERATION_MARKER) + 16
 _IMPLEMENTATION_IDENTITY_PREFIX = "stel-retrieval-v1"
 
 # The ownership stamp, written as JSON into the table comment. `_OWNER_VALUE`
@@ -341,6 +352,10 @@ class DuckDBStore(RetrievalStore):
         # read would leave an operator tuning recall against a value that has
         # no effect.
         conn.execute(f"SET hnsw_ef_search = {int(self._config.hnsw_ef_search)}")
+        # An Arrow timestamp with a zone is stored into a TIMESTAMP column in
+        # the session's zone; UTC makes that the instant's UTC wall clock on
+        # every host, which is what predicates are compiled against.
+        conn.execute("SET TimeZone = 'UTC'")
 
     def _connection(self) -> Any:
         conn = self._conn
@@ -379,8 +394,22 @@ class DuckDBStore(RetrievalStore):
         physical = reject_generation_shaped_collection_name(
             self._config.collection_template.format(**values)
         )
+        # Checked on the name that will be written. Without a generation the
+        # caller is validating configuration, so room is kept for the longest
+        # generation suffix: a name refused only at publish time would have
+        # written rows first.
+        limit = _MAX_COLLECTION_NAME
         if generation is not None:
-            physical = f"{physical}__g{validate_generation_token(generation)}"
+            physical = f"{physical}{GENERATION_MARKER}{validate_generation_token(generation)}"
+        else:
+            limit -= _GENERATION_SUFFIX_RESERVE
+        if len(physical) > limit:
+            raise RetrievalError(
+                f"Resolved DuckDB collection name is too long ({len(physical)} "
+                f"characters; the limit is {limit} so that the full-text and "
+                "vector index names derived from it fit DuckDB's "
+                f"{_IDENTIFIER_MAX}-character identifier limit)"
+            )
         if not _IDENTIFIER_RE.fullmatch(physical):
             raise RetrievalError("Resolved DuckDB collection name is invalid")
         return physical
@@ -1172,6 +1201,12 @@ def _sql_literal(value: Any) -> str:
     # Temporal values need a typed literal, not a quoted string: a bare
     # '2020-01-01' is VARCHAR to the engine and compares as text.
     if isinstance(value, datetime):
+        # DuckDB reads the wall clock of `TIMESTAMP '...+02:00'` and drops the
+        # offset, so an aware value is converted to UTC first; the connection
+        # pins its session time zone to UTC so stored values mean the same
+        # (issue #867).
+        if value.tzinfo is not None:
+            value = value.astimezone(UTC).replace(tzinfo=None)
         return "TIMESTAMP " + _sql_string(value.isoformat(sep=" "))
     if isinstance(value, date):
         return "DATE " + _sql_string(value.isoformat())

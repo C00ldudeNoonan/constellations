@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `stel docs generate` no longer trusts `target/manifest.json` (#865, ALE-885). It wrote one page per model to `model_<name>.html` with the name read straight from the file, so a manifest naming a model `x/../../../ESCAPED` (a repository can ship one) created an `.html` file outside `target/docs`. Every model name is now validated as a model name, and the resolved page path must sit directly inside the docs directory, before any page is written. A malformed manifest or `run_results.json` (wrong shape, entry without `model_name`, unreadable JSON) is a `DocsError` rather than a `KeyError` or traceback. No backend fingerprint moves.
+
 ## v0.29.0 - 2026-12-03
 
 - A model whose own table is gone is rebuilt instead of reported as green (#859). `DROP TABLE` on a chunk, embed or `llm:` model's table then `stel run` used to report `unchanged` (the unchanged-parent skip never looked at the model's own table), and a chunk model that did scan did not recreate the table, so the next model down raised a raw `CatalogException`. The skip now engages only while the model's table exists, and a chunk model treats a missing target as a rebuild, as embed and `llm:` already did. An incremental Python transform that had nothing to publish (zero source documents, or documents that emit no children) recorded state but never created its table; it now creates an empty, typed one, and a transform whose table was dropped is rebuilt from its parents. No fingerprints move and no reprocessing is needed.

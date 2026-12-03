@@ -172,6 +172,12 @@ class ModelPlan:
     #: no row is stale; False for rows published before stel kept the record,
     #: in which case the plan cannot name what moved.
     identity_recorded: bool | None = None
+    #: True when this model's own code_version differs from the one it last
+    #: published under, whether it keeps state rows or not (issue #840). A
+    #: `full` model keeps none, so its record in the identity table is the
+    #: only evidence its code moved. Not serialized: `caused_by` on its
+    #: descendants and `reason` carry the finding.
+    code_moved: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -350,6 +356,9 @@ def plan_models(
         scope = state_scope_for(model, project=project, resolved=resolved)
         counts = adapter.state_code_version_counts(scope)
         changes, recorded = _moved_identity(adapter, scope, counts, identity)
+        full_moved = False
+        if model.search is None and model.materialization == "full":
+            changes, full_moved = _full_model_moved(adapter, scope, identity)
         caused_by = tuple(sorted(dag.ancestors(model.name) & roots))
         plan = _classify(
             model,
@@ -358,12 +367,18 @@ def plan_models(
             identity_changes=changes,
             identity_recorded=recorded,
             caused_by=caused_by,
+            full_code_moved=full_moved,
             resolved=resolved,
             project=project,
             project_dir=project_dir,
             reprocess_all=reprocess_all,
         )
-        plan = replace(plan, identity_changes=changes, identity_recorded=recorded)
+        plan = replace(
+            plan,
+            identity_changes=changes,
+            identity_recorded=recorded,
+            code_moved=full_moved,
+        )
         if probe_input_identity:
             plan = _with_input_turnover(
                 plan,
@@ -373,7 +388,7 @@ def plan_models(
                 adapter=adapter,
                 resolved=resolved,
             )
-        if plan.status == "changed":
+        if plan.status == "changed" or plan.code_moved:
             roots.add(model.name)
         plans.append(plan)
     return plans
@@ -461,9 +476,8 @@ def record_published_identity(
     """Keep the identity fields behind the code_version `model` just published
     under, so a later `stel plan` can name what moved (issue #750).
 
-    A `full` model keeps no state rows and so nothing to compare."""
-    if model.search is None and model.materialization == "full":
-        return
+    A `full` model is recorded too: it keeps no state rows, so this record is
+    what a later plan compares its code against (issue #840)."""
     identity = compute_model_code_identity(model, project, project_dir, resolved=resolved)
     adapter.record_code_identity(
         state_scope_for(model, project=project, resolved=resolved),
@@ -491,6 +505,21 @@ def _moved_identity(
     if recorded is None:
         return (), False
     return diff_identity(recorded, identity.components), True
+
+
+def _full_model_moved(
+    adapter: WarehouseAdapter, scope: StateScope, identity: CodeIdentity
+) -> tuple[tuple[IdentityChange, ...], bool]:
+    """Whether a `full` model's code differs from the version it last ran under.
+
+    There are no state rows to read it from, so the identity record is the
+    source. No record -- a first run, or a model last run before stel kept
+    full-model records -- is not a change: nothing was published under a
+    different version that a descendant could be stale against (issue #840)."""
+    previous = adapter.latest_code_identity(scope)
+    if previous is None or previous[0] == identity.code_version:
+        return (), False
+    return diff_identity(previous[1], identity.components), True
 
 
 def state_scope_for(
@@ -537,6 +566,7 @@ def _classify(
     identity_changes: tuple[IdentityChange, ...],
     identity_recorded: bool | None,
     caused_by: tuple[str, ...],
+    full_code_moved: bool,
     resolved: ResolvedProfile,
     project: ProjectConfig,
     project_dir: Path,
@@ -551,6 +581,10 @@ def _classify(
         status: PlanStatus = "full"
         rows, upper_bound = 0, False
         reason = "materialization: full rebuilds from its input every run"
+        if full_code_moved:
+            reason += "; its code_version changed since it last ran"
+            if identity_changes:
+                reason += " (moved: " + ", ".join(c.describe() for c in identity_changes) + ")"
         if caused_by:
             reason += f"; upstream {upstream} changed, so its output changes too"
     elif state_rows == 0:
@@ -714,7 +748,9 @@ def price_plans(
     if not wanted:
         return plans
     rates = _cost_per_provider_row(adapter, relation=relation, models=wanted)
-    code_changed = {plan.name for plan in plans if plan.stale_rows > 0}
+    code_changed = {
+        plan.name for plan in plans if plan.stale_rows > 0 or plan.code_moved
+    }
     return [
         _priced(
             plan,

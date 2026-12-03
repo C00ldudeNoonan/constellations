@@ -442,10 +442,13 @@ def _run_incremental_transform(
             parent_key, row_digests, reference_fingerprints
         )
         if is_incremental:
-            prior = skip_state.get(parent_key)
-            if prior == StateValue(fingerprint, code_version):
+            if skip_state.get(parent_key) == StateValue(fingerprint, code_version):
                 skipped += 1
                 continue
+            # The full prior state, not the skip view that --reprocess-all
+            # empties: a parent's superseded children are only deleted if it
+            # counts as changed (issue #841).
+            prior = prior_state.get(parent_key)
             if prior is not None:
                 changed.append(parent_key)
                 if prior.input_fingerprint == fingerprint:

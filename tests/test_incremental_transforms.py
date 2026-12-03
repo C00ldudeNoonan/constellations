@@ -1586,3 +1586,29 @@ def test_commit_every_does_not_invalidate_existing_state(tmp_path: Path) -> None
 
     assert _result(results, "word_tokens").documents_processed == 0
     assert _result(results, "word_tokens").documents_skipped == 3
+
+
+def test_reprocess_all_deletes_a_shrunk_parents_superseded_children(
+    tmp_path: Path,
+) -> None:
+    """Issue #841: under `--reprocess-all` the skip view is empty, so a changed
+    parent was never listed for child deletion and its old children survived
+    (['alpha', 'beta', 'delta', 'gamma'] where a rebuild gives alpha, delta).
+    The delete list comes from the full prior state; the table must equal a
+    fresh build of the same documents."""
+    (tmp_path / "incremental").mkdir()
+    (tmp_path / "fresh").mkdir()
+    project = _project(tmp_path / "incremental")
+    _write_doc(project, "a.json", "alpha beta gamma")
+    _write_doc(project, "b.json", "delta")
+    run_project(project)
+
+    _write_doc(project, "a.json", "alpha")
+    run_project(project, reprocess_all=True)
+
+    fresh = _project(tmp_path / "fresh")
+    _write_doc(fresh, "a.json", "alpha")
+    _write_doc(fresh, "b.json", "delta")
+    run_project(fresh)
+    assert sorted(row[3] for row in _tokens(project)) == ["alpha", "delta"]
+    assert _tokens(project) == _tokens(fresh)

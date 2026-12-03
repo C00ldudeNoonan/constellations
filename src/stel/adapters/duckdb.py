@@ -53,6 +53,7 @@ from .base import (
     change_predicate,
     decode_state_cursor,
     encode_state_cursor,
+    find_type_drift,
     plan_schema_change,
     sanitized_adapter_cause,
     staging_table_name,
@@ -67,6 +68,69 @@ from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
 from .registry import register
 
 log = logging.getLogger(__name__)
+
+
+_DUCKDB_INTEGER_TYPES = frozenset(
+    {
+        "TINYINT", "SMALLINT", "INTEGER", "INT", "BIGINT", "HUGEINT",
+        "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT",
+        "INT1", "INT2", "INT4", "INT8", "SHORT", "LONG", "SIGNED",
+    }
+)  # fmt: skip
+_DUCKDB_FLOAT_TYPES = frozenset({"FLOAT", "DOUBLE", "REAL", "FLOAT4", "FLOAT8"})
+_DUCKDB_STRING_TYPES = frozenset({"VARCHAR", "TEXT", "STRING", "CHAR", "BPCHAR"})
+_DUCKDB_TIMESTAMP_TYPES = frozenset(
+    {"TIMESTAMP", "DATETIME", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"}
+)
+_DUCKDB_TIMESTAMPTZ_TYPES = frozenset({"TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE"})
+
+
+def _duckdb_type_family(type_name: str) -> str:
+    """Collapse the spellings DuckDB treats as one type, so an alias or a
+    precision variant is not reported as drift (issue #842). Parameterized
+    names lose their parameters (`VARCHAR(10)`, `DECIMAL(18,3)`); nested types
+    keep their full text, since a changed member is a real change."""
+    name = " ".join(type_name.upper().split())
+    base = name.split("(", 1)[0].strip()
+    if base in _DUCKDB_INTEGER_TYPES:
+        return "INTEGER"
+    if base in _DUCKDB_FLOAT_TYPES:
+        return "FLOAT"
+    if base in _DUCKDB_STRING_TYPES:
+        return "VARCHAR"
+    if base in ("DECIMAL", "NUMERIC"):
+        return "DECIMAL"
+    if base in ("BOOLEAN", "BOOL", "LOGICAL"):
+        return "BOOLEAN"
+    if name in _DUCKDB_TIMESTAMP_TYPES:
+        return "TIMESTAMP"
+    if name in _DUCKDB_TIMESTAMPTZ_TYPES:
+        return "TIMESTAMPTZ"
+    return name
+
+
+# Staged family -> target families that take it without losing information.
+_DUCKDB_LOSSLESS_WIDENINGS: dict[str, frozenset[str]] = {
+    "INTEGER": frozenset({"FLOAT", "DECIMAL"}),
+    "DATE": frozenset({"TIMESTAMP"}),
+}
+
+
+def duckdb_types_compatible(staged_type: str, existing_type: str) -> bool:
+    """True when inserting `staged_type` values into an `existing_type` column
+    is the same type or a lossless widening (an integer batch into a float
+    column, a date into a timestamp). Anything else (a float into an integer
+    column, a timestamp into a date, an integer into a boolean) is a coercion
+    DuckDB performs silently under `INSERT ... BY NAME`."""
+    staged = _duckdb_type_family(staged_type)
+    existing = _duckdb_type_family(existing_type)
+    # DuckDB 2 types a column created from an all-null batch as NULL: no type
+    # was ever chosen, so there is nothing to drift from (or to).
+    if "NULL" in (staged, existing):
+        return True
+    return staged == existing or existing in _DUCKDB_LOSSLESS_WIDENINGS.get(
+        staged, frozenset()
+    )
 
 
 def _log_publication(
@@ -1002,18 +1066,25 @@ class DuckDBAdapter(WarehouseAdapter):
                 "changed). Run with --full-refresh to rebuild the target under "
                 "the new key."
             )
-        plan = plan_schema_change(target_cols, staging_cols, on_schema_change, table)
-        if plan.columns_to_add:
-            staging_types = dict(
-                self.connection.execute(
-                    f"SELECT column_name, column_type FROM (DESCRIBE {staging})"
-                ).fetchall()
+        staging_types = self._relation_types(staging)
+        plan = plan_schema_change(
+            target_cols,
+            staging_cols,
+            on_schema_change,
+            table,
+            type_drift=find_type_drift(
+                self._relation_types(self.table_ref(table)),
+                staging_types,
+                duckdb_types_compatible,
+                skip=self._all_null_columns(staging, staging_cols),
+            ),
+            key_col=unique_key,
+        )
+        for col in plan.columns_to_add:
+            self.connection.execute(
+                f"ALTER TABLE {self.table_ref(table)} "
+                f"ADD COLUMN {self.quote_ident(col)} {staging_types[col]}"
             )
-            for col in plan.columns_to_add:
-                self.connection.execute(
-                    f"ALTER TABLE {self.table_ref(table)} "
-                    f"ADD COLUMN {self.quote_ident(col)} {staging_types[col]}"
-                )
         return plan.columns_to_load
 
     def materialize_incremental(
@@ -1048,7 +1119,9 @@ class DuckDBAdapter(WarehouseAdapter):
                     f"CREATE TABLE IF NOT EXISTS {full} AS "
                     f"SELECT * FROM stel_staging LIMIT 0"
                 )
-                insert_cols = self._reconcile_schema(table, df, on_schema_change)
+                insert_cols = self._reconcile_schema(
+                    table, df, on_schema_change, key_col=key_col
+                )
                 key = self.quote_ident(key_col)
                 # A change-detection fingerprint only helps against an existing
                 # target; a fresh table takes the whole batch. Delete just the
@@ -1125,8 +1198,11 @@ class DuckDBAdapter(WarehouseAdapter):
                         )
                         first = False
                     else:
+                        # Chunks of one full refresh share a target built from
+                        # the first chunk; drift between them is not checked
+                        # (append_new_columns keeps the first chunk's types).
                         insert_cols = self._reconcile_schema(
-                            staging, df, "append_new_columns"
+                            staging, df, "append_new_columns", key_col=None
                         )
                         col_list = ", ".join(
                             self.quote_ident(c) for c in insert_cols
@@ -1178,25 +1254,55 @@ class DuckDBAdapter(WarehouseAdapter):
             return None
         return [str(row[0]) for row in rows]
 
+    def _all_null_columns(self, relation: str, columns: list[str]) -> list[str]:
+        """Columns of `relation` with no non-null value. DuckDB describes an
+        untyped `NULL` as INTEGER, so its declared type says nothing."""
+        counts = self.connection.execute(
+            "SELECT "
+            + ", ".join(f"COUNT({self.quote_ident(c)})" for c in columns)
+            + f" FROM {relation}"
+        ).fetchone()
+        return [c for c, n in zip(columns, counts or (), strict=True) if not n]
+
+    def _relation_types(self, relation: str) -> dict[str, str]:
+        """Column name -> DuckDB type for a table reference or registered view,
+        spelled by DuckDB itself so the target and the staged rows agree on
+        aliases."""
+        rows = self.connection.execute(
+            f"SELECT column_name, column_type FROM (DESCRIBE {relation})"
+        ).fetchall()
+        return {str(name): str(column_type) for name, column_type in rows}
+
     def _reconcile_schema(
-        self, table: str, df: pl.DataFrame, on_schema_change: str
+        self,
+        table: str,
+        df: pl.DataFrame,
+        on_schema_change: str,
+        *,
+        key_col: str | None,
     ) -> list[str]:
         """Compare staging columns against the existing table and apply the
         on_schema_change policy. Returns the staging columns to insert."""
         target_cols = self._table_columns(table) or []
-        plan = plan_schema_change(target_cols, list(df.columns), on_schema_change, table)
-        if plan.columns_to_add:
-            staging_types = dict(
-                self.connection.execute(
-                    "SELECT column_name, column_type FROM "
-                    "(DESCRIBE SELECT * FROM stel_staging)"
-                ).fetchall()
+        staging_types = self._relation_types("stel_staging")
+        plan = plan_schema_change(
+            target_cols,
+            list(df.columns),
+            on_schema_change,
+            table,
+            type_drift=find_type_drift(
+                self._relation_types(self.table_ref(table)),
+                staging_types,
+                duckdb_types_compatible,
+                skip=[c for c in df.columns if df[c].null_count() == df.height],
+            ),
+            key_col=key_col,
+        )
+        for col in plan.columns_to_add:
+            self.connection.execute(
+                f"ALTER TABLE {self.table_ref(table)} "
+                f"ADD COLUMN {self.quote_ident(col)} {staging_types[col]}"
             )
-            for col in plan.columns_to_add:
-                self.connection.execute(
-                    f"ALTER TABLE {self.table_ref(table)} "
-                    f"ADD COLUMN {self.quote_ident(col)} {staging_types[col]}"
-                )
         return plan.columns_to_load
 
     def delete_rows(self, table: str, *, key_col: str, keys: list[str]) -> int:
@@ -1312,7 +1418,9 @@ class DuckDBAdapter(WarehouseAdapter):
                     # `append_new_columns` while reprocessing an existing parent
                     # failed at commit. `existing` was read first, so a table
                     # created just above still skips the parent delete.
-                    insert_cols = self._reconcile_schema(table, new_rows, on_schema_change)
+                    insert_cols = self._reconcile_schema(
+                        table, new_rows, on_schema_change, key_col=child_key
+                    )
                 if existing is not None and parent_ids:
                     placeholders = ", ".join("?" for _ in parent_ids)
                     self.connection.execute(

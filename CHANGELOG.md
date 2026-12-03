@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- An incremental publish now compares column types against its target, not just names. Under
+  `on_schema_change: fail` a batch whose column type differs (a float `2.5` into a `BIGINT`
+  column, a timestamp into a date, an integer into a boolean, text into a column an all-null
+  first batch made `INTEGER`) is refused before any write, naming the column and both types;
+  `ignore` and `append_new_columns` keep the target's type and coerce, as before. A changed type
+  on the incremental key is refused under every policy, which closes duplicate keys and a
+  one-row batch deleting a row it did not name when a SQL incremental model's key type is
+  edited without `--full-refresh`. Aliases and lossless widenings (`VARCHAR`/`TEXT`, timestamp
+  precisions, integer into float) are not drift. The reference now says a declared field
+  without `data_type` keeps its inferred type rather than defaulting to string (issue #842,
+  ALE-859, theme ALE-854). Existing incremental targets whose type already differs from their
+  batches need `--full-refresh` or `on_schema_change: ignore`. The adapter base module is in
+  the `llm` backend's source fingerprint, so `llm` extraction models see a `code_version`
+  change: review with `stel plan`, and `stel adopt` where the output is unchanged.
 - A code change in a `materialization: full` model now roots the reprocess
   cascade. It used to plan as `full` whatever its code, so editing the SQL of a
   full model above an embed or llm model under `on_code_change: fail` re-sent

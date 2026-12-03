@@ -535,7 +535,7 @@ def test_incremental_sql_merge_logs_publication_telemetry(
     caplog: pytest.LogCaptureFixture, _fixed_staging_uuid
 ) -> None:
     client = _FakeClient()
-    client.tables["proj.ds.tgt"] = ["id", "v"]
+    _stage_schema_for(client, "proj.ds.tgt", [("id", "INTEGER"), ("v", "STRING")])
     _stage_schema(client, [("id", "INTEGER"), ("v", "STRING")])
     merge_job = _FakeJob(affected=3, job_id="job_sql_9", total_bytes_processed=128)
     client.query_results = [
@@ -4599,6 +4599,45 @@ def _stage_schema(client: _FakeClient, columns: list[tuple[str, str]]) -> None:
     client.tables[_STAGING_ID] = [
         SimpleNamespace(name=name, field_type=field_type) for name, field_type in columns
     ]
+    # The target's fake schema defaults every column to STRING, which would now
+    # read as type drift (issue #842) against a typed stage; give a name-only
+    # target the staged types so these tests keep exercising what they name.
+    staged = dict(columns)
+    target = client.tables.get("proj.ds.tgt")
+    if target is not None:
+        client.tables["proj.ds.tgt"] = [
+            SimpleNamespace(name=c, field_type=staged.get(c, "STRING"))
+            if isinstance(c, str)
+            else c
+            for c in target
+        ]
+
+
+def _stage_schema_for(
+    client: _FakeClient, table_id: str, columns: list[tuple[str, str]]
+) -> None:
+    client.tables[table_id] = [
+        SimpleNamespace(name=name, field_type=field_type) for name, field_type in columns
+    ]
+
+
+@pytest.mark.parametrize("policy", ["fail", "ignore"])
+def test_incremental_sql_key_type_change_is_refused(
+    policy: str, _fixed_staging_uuid
+) -> None:
+    """Issue #842: a key whose type moved is refused under every policy, before
+    the MERGE runs."""
+    client = _FakeClient()
+    _stage_schema_for(client, "proj.ds.tgt", [("id", "STRING"), ("v", "STRING")])
+    _stage_schema(client, [("id", "INTEGER"), ("v", "STRING")])
+    client.query_results = [_FakeJob(), _FakeJob(rows=[(0, 0)])]
+    adapter = _adapter(client)
+
+    with pytest.raises(AdapterError, match="key column 'id'"):
+        adapter.materialize_sql_incremental(
+            "tgt", "SELECT id, v FROM src", unique_key="id", on_schema_change=policy
+        )
+    assert not any("MERGE" in sql for sql, _ in client.queries)
 
 
 def test_bigquery_relation_exists() -> None:

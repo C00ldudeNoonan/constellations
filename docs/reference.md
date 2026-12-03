@@ -2462,8 +2462,35 @@ aliases for `data_type:`). A successful zero-document run materializes a typed, 
 relation from this contract, so downstream tests and models see a real table.
 Type changes participate in `code_version`; invalid casts fail without
 publishing a full-model staging table. A declared field without `data_type`
-defaults to string. Omitting `fields:` retains legacy dynamic backend output,
-but cannot type payload columns for an initially empty corpus.
+is not cast: it keeps the type inferred from the extracted values (an integer
+column when every value is an integer), and is a string only where the model
+has no value to infer from (a zero-row relation). Declare `data_type` for any
+column whose values can change type between runs. Omitting `fields:` retains
+legacy dynamic backend output, but cannot type payload columns for an
+initially empty corpus.
+
+#### Type changes on an incremental target
+
+`on_schema_change` compares column types as well as names. Before an
+incremental publish touches the target, each column both sides share is
+compared: the same type under any alias (`VARCHAR`/`TEXT`, `TIMESTAMP` at any
+precision) and a lossless widening (integers into a float or decimal column, a
+date into a timestamp) pass; anything else is a type change. An all-null column
+in the batch is not compared, since it carries no value to coerce.
+
+| Policy | A non-key column changes type | The key column changes type |
+|---|---|---|
+| `fail` (default) | Refused before any write; the error names the column, the target's type and the batch's type | Refused |
+| `ignore` | The target's type is kept and the batch is coerced into it (a float `2.5` into a `BIGINT` column is stored as `2`) | Refused |
+| `append_new_columns` | Same as `ignore`; only new columns are added | Refused |
+
+The key is refused under every policy because a key compared across two types
+matches differently than it was stored (`'01'` and `1`), so the replace step
+would leave duplicates or delete a row the batch did not name. Run with
+`--full-refresh` to rebuild the target under the new type. DuckDB compares
+DataFrame and SQL incremental batches; BigQuery compares SQL incremental
+batches, and its DataFrame loads rely on the load job rejecting an
+incompatible column.
 
 #### Enum fields: declare the label set once
 

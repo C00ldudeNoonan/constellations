@@ -587,6 +587,9 @@ def test_incremental_failure_rolls_back_delete(tmp_path: Path) -> None:
                 "widgets",
                 pl.DataFrame({"document_id": ["a"], "x": ["not-an-int"]}),
                 key_col="document_id",
+                # `ignore` skips the type-drift refusal (issue #842) so the
+                # conversion error fires mid-transaction, after the delete.
+                on_schema_change="ignore",
             )
 
         rows = adapter.rows(

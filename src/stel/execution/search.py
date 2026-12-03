@@ -54,6 +54,7 @@ from ..retrieval import (
     RetrievalStore,
     ServingCoordinationError,
     ServingCoordinator,
+    ServingLedgerEntry,
     StoreRole,
     advances_row_fingerprint,
     classify_descriptor_changes,
@@ -238,7 +239,25 @@ def _run_search_model(
                 store_type=store_config.type,
                 resolved=resolved,
             )
-            rebuild = requested or plan.rebuild
+            # Publication state that vouches for nothing while the ledger
+            # serves a populated collection cannot drive an incremental
+            # publish: it would insert every row but never delete one the
+            # collection holds and the warehouse dropped (issue #856).
+            orphaned = _state_orphaned(
+                adapter,
+                store,
+                state_scope=state_scope,
+                serving_entry=serving_entry,
+                collection=active_collection or default_collection,
+            )
+            if orphaned:
+                log.warning(
+                    "%s: the publication state is empty but the serving ledger "
+                    "names a populated index; rebuilding a private generation "
+                    "instead of publishing incrementally",
+                    model.name,
+                )
+            rebuild = requested or plan.rebuild or orphaned
             resumed = False
             # A generation whose rows are already correct can be filled from
             # the store instead of the warehouse (issue #495). Never when the
@@ -1002,6 +1021,7 @@ def _run_search_model(
             # `state_swapped` lets the failure path clear that state, so the
             # next run reconciles against nothing and republishes in full.
             with timings.phase("state"):
+                coordinator.begin_state_swap(publish_lease)
                 _activate_generation(
                     adapter,
                     serving_scope=state_scope,
@@ -1360,6 +1380,29 @@ def _require_pinned_absence(
         "warehouse can restrict on (dates, integers, strings without control "
         "characters)."
     )
+
+
+def _state_orphaned(
+    adapter: WarehouseAdapter,
+    store: RetrievalStore,
+    *,
+    state_scope: StateScope,
+    serving_entry: ServingLedgerEntry,
+    collection: str,
+) -> bool:
+    """Whether the serving scope's state is gone while its index is not.
+
+    A serving ledger that names an active generation says rows were published;
+    state with no rows then describes none of them. That is what a recovery
+    leaves after clearing a swap whose activation never happened (issue #856).
+    """
+    if serving_entry.active_generation is None:
+        return False
+    if adapter.state_code_version_counts(state_scope):
+        return False
+    with store:
+        existing = store.inspect_collection(collection)
+    return existing is not None and existing.row_count > 0
 
 
 def _rebuild_requested(model: ModelConfig, *, full_refresh: bool) -> bool:

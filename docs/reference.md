@@ -194,7 +194,7 @@ path, or a symlink) is a configuration error (exit 2):
 |---|---|---|
 | `source.path` | yes | `external: true` on the source |
 | `source.file_pattern` | relative only; absolute paths and `..` are rejected | none |
-| matched local source files | must stay below the resolved source root; symlinks are not followed | none |
+| matched local source files | must stay below the resolved source root; symlinks and Windows junctions are not followed | none |
 | `ml.artifact.path` | yes | `external: true` on the artifact block |
 | `source-paths` / `model-paths` / `transform-paths` / `target-path` | always | none |
 | model-level llm `cache_path` | always | put it in profiles.yml instead |
@@ -208,7 +208,9 @@ sources:
 ```
 
 `external: true` permits the declared source root outside the project. It does
-not permit pattern traversal or symlinked source files. Local discovery hashes
+not permit pattern traversal or symlinked source files. A Windows directory
+junction (any reparse point that redirects to another path) counts as a symlink:
+it is refused where a symlink is refused and skipped where one is skipped. Local discovery hashes
 through no-follow file descriptors where the platform supports them; fetches
 are verified snapshots in per-run scratch space, so a path swap after discovery
 does not change the bytes sent to a parser or remote model.
@@ -590,7 +592,8 @@ for recovery.
 
 - `--watch` on `run` polls the source paths once a second and re-runs when a
   file under them is created, modified or deleted, once the tree has been quiet
-  for one interval. Symlinks inside a watched path are not followed. Ctrl-C to
+  for one interval. Symlinks and Windows junctions inside a watched path are not
+  followed. Ctrl-C to
   stop.
 - `--threads N` parallelizes per-document extraction within an extraction
   model. Most useful for PDF / LLM / HTML (I/O- or API-bound). The LLM cache
@@ -5001,15 +5004,30 @@ generation correct. An in-place publish writes into the collection the
 activation pointer names, and on a store whose writes are each one transaction
 over an immutable prior version -- LanceDB and DuckDB both declare this, as
 `interruption_safe_mutation` -- an interrupted write leaves that collection
-readable with every row either wholly old or wholly new, so the generation is
+readable with every row either wholly old or wholly new, so the collection is
 only staler than the publish meant it to be. In both cases the scope is left
-`degraded`: it keeps answering queries from that generation, and the recorded
+`degraded`: it keeps answering queries, and the recorded
 `safe_error_code` stays visible in `stel serving status` so a pipeline that
 has been broken for days does not hide behind a working endpoint. The next
 successful publish returns it to `ready` with no operator action. A failed
 republish is a staleness event, not an outage (issue #617: one failed
 incremental publish had refused every query for three weeks while the
 generation sat intact).
+
+What a reader gets differs by publish kind. After a failed *generation build*
+it is the generation published before it, unchanged. After a failed *in-place*
+publish it is the collection as the publish left it: rows whose write landed
+carry the new content and the rest the old, and the next successful publish
+reconciles the difference. The old generation itself cannot be handed back,
+because the write changed it. A reader pins the store's identity for the
+collection (LanceDB: table version and row count; DuckDB: row count and
+columns), so a failure that landed writes re-pins the ledger's
+`active_generation` to what the store now holds, and `stel serving recover`
+does the same for a publisher that was killed after a write landed (issue
+#850; before it, such a scope reported `degraded` and every query failed with
+"does not match its ready generation"). If the collection cannot be read, or
+is stamped for another configuration, the scope is left `failed` instead, so
+`stel serving status` never reports serving that admission would refuse.
 
 The exception is an in-place publish on a store that does not make that
 promise: a failure there may have corrupted what was live, so both pointers

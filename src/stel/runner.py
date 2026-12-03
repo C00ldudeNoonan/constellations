@@ -45,7 +45,7 @@ from .cost_guard import (
     full_refresh_rows,
     project_cost,
 )
-from .dag import NodeKind, ProjectDAG, is_dbt_ref
+from .dag import NodeKind, ProjectDAG, is_dbt_ref, parse_ref
 from .execution import ModelRunResult as ModelRunResult
 from .execution import RunError as RunError
 from .execution import chunk as _chunk_execution
@@ -1202,27 +1202,34 @@ def _enforce_cost_guard(
     log.info("cost guard: confirmed. %s", projection.describe()[0])
 
 
-def _single_data_parent(model_name: str, dag: ProjectDAG) -> str | None:
+def _single_data_parent(model: ModelConfig, dag: ProjectDAG) -> str | None:
     """The one upstream stel model whose content this model's classification
-    scan actually reads, or None (issue #611).
+    scan actually reads, or None (issues #611, #848).
 
-    `dag.predecessors` also carries ordering-only edges -- `depends_on` noise,
-    relationship-test targets, a retrieval test's golden set -- that are not
-    data the scan reads. Rather than resolve the real one precisely per kind,
-    this requires there to be *exactly one* non-source predecessor at all:
-    over-restrictive for a model with, say, both a real data parent and an
-    unrelated relationship test pointing at another model, but that only
-    costs a missed optimization for that model, never an incorrect skip. Zero
-    predecessors (a root model reading a raw source) must always return None
-    too -- that scan, for new source documents, is exactly the one this
-    mechanism can never justify skipping.
+    Only the edges a model *declares as input* -- `source:` and `depends_on:`
+    -- count. `dag.predecessors` also carries ordering-only edges (a
+    relationship-test target, a drift/golden/canary test's golden set) that
+    are not data the scan reads; counting them let an extraction model's one
+    `relationships` test target pass for its data parent, so the skip engaged
+    over a model whose real input is a raw source and its new, edited and
+    deleted documents were never picked up.
+
+    None whenever the scan reads something a parent watermark cannot vouch
+    for: an extraction model (it reads its `source:` documents directly), or
+    any model with a raw source among its declared inputs. Otherwise it must
+    have exactly one declared non-source input: with several, no single
+    parent's watermark covers the scan, which only costs a missed
+    optimization, never an incorrect skip.
     """
-    model_predecessors = [
-        name
-        for name in dag.predecessors.get(model_name, set())
-        if dag.nodes[name].kind != NodeKind.SOURCE
-    ]
-    return model_predecessors[0] if len(model_predecessors) == 1 else None
+    if model.extraction is not None:
+        return None
+    declared = list(model.depends_on or [])
+    if model.source and not is_dbt_ref(model.source):
+        declared.append(model.source)
+    names = {parse_ref(ref) for ref in declared}
+    if not names or any(dag.nodes[name].kind == NodeKind.SOURCE for name in names):
+        return None
+    return next(iter(names)) if len(names) == 1 else None
 
 
 def _can_skip_unchanged_scan(
@@ -1391,7 +1398,7 @@ def _run_model(
     # first watermark: the next run would find nothing to compare against
     # either, and the skip could never engage for it at all.
     parent_name = (
-        _single_data_parent(model.name, dag)
+        _single_data_parent(model, dag)
         if _can_skip_unchanged_scan(
             model,
             full_refresh=full_refresh,

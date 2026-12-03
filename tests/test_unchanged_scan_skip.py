@@ -213,3 +213,95 @@ def test_a_watermark_read_failure_falls_back_to_the_real_scan(
     assert not results["document_chunks"].errors
     assert "could not read the parent's generation" in caplog.text
     assert "warehouse said no" not in caplog.text
+
+
+# ─── an extraction model's test target is not its data parent (#848) ────────
+
+
+def _extraction_project_with_relationship_test(root: Path) -> Path:
+    """Two extraction models over two sources, with one `relationships` test
+    from `docs_a` to `docs_b` -- the only non-source predecessor `docs_a`
+    has in the DAG, though it reads nothing from `docs_b`."""
+    for name in ("a", "b"):
+        (root / name).mkdir(parents=True)
+        (root / name / "n1.html").write_text(
+            f"<html><body><p>{name} one</p></body></html>", encoding="utf-8"
+        )
+    (root / "sources").mkdir()
+    (root / "models").mkdir()
+    (root / "stel_project.yml").write_text(
+        'name: skip848\nversion: "0.1.0"\nprofile: skip848\n'
+        'extraction:\n  default_backend: html\n'
+        'source-paths: ["sources"]\nmodel-paths: ["models"]\ntarget-path: "target"\n',
+        encoding="utf-8",
+    )
+    (root / "profiles.yml").write_text(
+        "skip848:\n  target: dev\n  outputs:\n    dev:\n      warehouse:\n"
+        "        type: duckdb\n        path: ./target/stel.duckdb\n        schema: s\n",
+        encoding="utf-8",
+    )
+    (root / "sources" / "sources.yml").write_text(
+        "version: 2\nsources:\n"
+        + "".join(
+            f'  - name: raw_{n}\n    path: "./{n}/"\n    file_pattern: "*.html"\n'
+            for n in ("a", "b")
+        ),
+        encoding="utf-8",
+    )
+    (root / "models" / "models.yml").write_text(
+        "version: 2\nmodels:\n"
+        "  - name: docs_b\n    source: ref('raw_b')\n    extraction: {backend: html}\n"
+        "    materialization: incremental\n"
+        "  - name: docs_a\n    source: ref('raw_a')\n    extraction: {backend: html}\n"
+        "    materialization: incremental\n"
+        "    tests:\n"
+        "      - relationships:\n"
+        "          column: backend_version\n          to: ref('docs_b')\n"
+        "          field: backend_version\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+def _published_uris(project: Path) -> list[str]:
+    con = duckdb.connect(str(project / "target" / "stel.duckdb"), read_only=True)
+    try:
+        rows = con.execute("select source_uri from s.docs_a").fetchall()
+    finally:
+        con.close()
+    return sorted(Path(str(uri)).name for [uri] in rows)
+
+
+def test_source_changes_reach_an_extraction_model_with_a_relationship_test(
+    tmp_path: Path,
+) -> None:
+    """Issue #848: the unchanged-parent skip took `docs_b`, the target of
+    `docs_a`'s relationship test, for `docs_a`'s data parent. While `docs_b`
+    was unchanged `docs_a` reported `unchanged` and its source's new, edited
+    and deleted documents were never picked up."""
+    project = _extraction_project_with_relationship_test(tmp_path / "proj")
+    run_project(project)
+    run_project(project)  # a second run is what establishes any watermark
+    assert _published_uris(project) == ["n1.html"]
+
+    (project / "a" / "n2.html").write_text(
+        "<html><body><p>a two</p></body></html>", encoding="utf-8"
+    )
+    results = {r.model_name: r for r in run_project(project)}
+    assert results["docs_a"].status != "unchanged"
+    assert _published_uris(project) == ["n1.html", "n2.html"]
+
+    (project / "a" / "n1.html").write_text(
+        "<html><body><p>a one, edited</p></body></html>", encoding="utf-8"
+    )
+    run_project(project)
+    con = duckdb.connect(str(project / "target" / "stel.duckdb"), read_only=True)
+    try:
+        texts = [r[0] for r in con.execute("select text from s.docs_a").fetchall()]
+    finally:
+        con.close()
+    assert any("edited" in str(t) for t in texts)
+
+    (project / "a" / "n2.html").unlink()
+    run_project(project)
+    assert _published_uris(project) == ["n1.html"]

@@ -20,6 +20,34 @@
   `extract_batch_with_metrics`. Built-in backends' source fingerprints move for
   that signature only and no output changes, so after upgrading run `stel plan`
   and `stel adopt --select <model>` rather than reprocessing.
+- A failed in-place search publish that had already landed writes no longer leaves the
+  scope reported as serving while every query is refused. The ledger pinned the store's
+  generation identity from the last activation (LanceDB: table version and rows; DuckDB: rows
+  and columns), a landed insert, delete or batch moved it, and the reader refused the mismatch
+  with "does not match its ready generation" -- and `stel serving recover` exited 0 without
+  fixing it. A clean failure now re-pins the ledger to the collection as the publish left it
+  (stale but row-consistent, which ADR-0016 already treats as sound), `stel serving recover`
+  does the same after a killed publisher, and an unreadable or reconfigured collection leaves
+  the scope `failed` rather than `degraded`. `stel serving status` now says readers get the
+  collection as the failed publish left it for an in-place publish (issue #850, ALE-868, theme
+  ALE-854).
+- An extraction model with one `relationships` test to another model no longer
+  skips its source scan as `unchanged`. The unchanged-parent skip counted the test
+  target among the model's data parents, so while that target was unchanged new,
+  edited and deleted source documents were never picked up (and a guarded
+  deletion never surfaced). The skip now reads only declared inputs (`source:`,
+  `depends_on:`) and never applies to an extraction model or one reading a raw
+  source; test-only edges (relationship, drift, golden, canary) are ignored
+  (issue #848, ALE-856, theme ALE-854). A model affected by this should re-run;
+  the next run re-scans its source.
+- On Windows, a directory junction is now treated as a link. The local source walk and the fetch fallback
+  guarded with `is_symlink()` and `S_ISLNK`, which are both False for a junction, so a junction inside a
+  source (`data/link` to a folder outside the project) was descended: files outside the source root were
+  discovered, hashed, copied and sent to providers without `external: true`, where the same layout with a
+  symlink is a configuration error. `stel run --watch` followed one too, recording outside files and, for a
+  junction to its own ancestor, walking 32 levels deep in one poll. A junction (any reparse point whose tag
+  redirects; OneDrive-style placeholders are unaffected) is now refused or skipped exactly like a symlink
+  (`paths.is_link_stat`, issue #851, ALE-883, theme ALE-854).
 - `llm:` and field configuration is rejected at load when the executor could not
   run it, instead of failing or corrupting data later: `row_id_field` equal to
   `ordinal_field` (or `id_field`), which collapsed a fan-out's child key and let

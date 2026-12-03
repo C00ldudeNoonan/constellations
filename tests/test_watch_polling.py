@@ -165,3 +165,31 @@ def test_symlinked_file_is_not_followed(tmp_path: Path) -> None:
     watched.mkdir()
     _symlink_or_skip(watched / "link.txt", target)
     assert snapshot_paths([watched]) == {}
+
+
+def test_junctioned_directory_is_not_followed(
+    tmp_path: Path, make_junction: Callable[[Path, Path], None]
+) -> None:
+    """A Windows junction is not a symlink to `is_symlink()`, but it is a link (#851)."""
+    watched = tmp_path / "watched"
+    watched.mkdir()
+    (watched / "inside.txt").write_text("i", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("s", encoding="utf-8")
+    make_junction(watched / "link", outside)
+
+    assert set(snapshot_paths([watched])) == {str(watched / "inside.txt")}
+    count, _ = _drive(watched, [None, _writer(outside / "new.txt", "n"), None, None])
+    assert count == 0
+
+
+def test_junction_to_an_ancestor_does_not_recurse(
+    tmp_path: Path, make_junction: Callable[[Path, Path], None]
+) -> None:
+    watched = tmp_path / "watched"
+    watched.mkdir()
+    (watched / "inside.txt").write_text("i", encoding="utf-8")
+    make_junction(watched / "loop", watched)
+
+    assert set(snapshot_paths([watched])) == {str(watched / "inside.txt")}

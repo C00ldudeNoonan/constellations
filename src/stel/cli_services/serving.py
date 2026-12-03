@@ -24,7 +24,12 @@ from .context import ConfigClickError
 if TYPE_CHECKING:
     from ..adapters.base import StateScope
     from ..profile import ResolvedProfile
-    from ..retrieval import RetrievalStore, RetrievalStoreConfig, ServingLedgerEntry
+    from ..retrieval import (
+        RetrievalStore,
+        RetrievalStoreConfig,
+        ServingCoordinator,
+        ServingLedgerEntry,
+    )
 
 
 @dataclass(frozen=True)
@@ -259,6 +264,7 @@ def serving_recover(
         coordinator = ServingCoordinator(adapter, ensure_schema=True)
         had_row = coordinator.scope_exists(scope)
         entry = coordinator.recover(scope, owner_terminated=owner_terminated)
+        entry = _repin_recovered_generation(coordinator, entry, resolution)
         return _report(
             entry,
             resolved=resolved,
@@ -266,6 +272,59 @@ def serving_recover(
             store_config=resolution.store_config,
             had_ledger_row=had_row,
         )
+
+
+def _repin_recovered_generation(
+    coordinator: ServingCoordinator,
+    entry: ServingLedgerEntry,
+    resolution: _ServingScopes,
+) -> ServingLedgerEntry:
+    """Point a recovered scope at the collection as the dead publisher left it.
+
+    `recover` carries the pointer the claim kept, which names the store's
+    generation identity from the last activation. A publisher killed after a
+    write landed moved that identity, and the reader refuses a mismatch, so
+    the scope would be `degraded` and report serving while every query failed
+    (issue #850). On a store that promises an interrupted write leaves every
+    row whole, the collection is sound and only partly updated, so the ledger
+    is re-pinned to what the store holds now. Never on a store without that
+    promise, and never when the collection is unreadable or stamped for a
+    different configuration: those are left `failed`, so status never
+    advertises a generation admission would refuse.
+    """
+    from ..retrieval import RetrievalError, RetrievalFeature, StoreRole, create_store
+
+    if entry.active_generation is None or entry.config_fingerprint is None:
+        return entry
+    store = create_store(
+        resolution.store_config,
+        project_name=resolution.project_name,
+        target_name=resolution.resolved.target_name,
+        alias=resolution.context[0],
+        role=StoreRole.INSPECT,
+    )
+    if RetrievalFeature.INTERRUPTION_SAFE_MUTATION not in store.capabilities().features:
+        return entry
+    collection = entry.active_collection or store.physical_collection(
+        resolution.logical_collection
+    )
+    try:
+        with store:
+            metadata = store.inspect_collection(collection)
+    except RetrievalError:
+        metadata = None
+    if metadata is None or metadata.config_fingerprint != entry.config_fingerprint:
+        # Nothing a reader would accept: say so rather than advertise it.
+        coordinator.fail_recovered_scope(resolution.scope, fencing_token=entry.fencing_token)
+        return coordinator.status(resolution.scope)
+    if metadata.physical_generation == entry.active_generation:
+        return entry
+    coordinator.repin_active_generation(
+        resolution.scope,
+        fencing_token=entry.fencing_token,
+        generation=metadata.physical_generation,
+    )
+    return coordinator.status(resolution.scope)
 
 
 @dataclass(frozen=True)
@@ -376,7 +435,9 @@ def describe_serving(entry: ServingLedgerEntry) -> str:
         return (
             f"{served}, degraded: the last publish failed "
             f"({entry.safe_error_code or 'no error code recorded'}), so readers "
-            "get the generation published before it"
+            "get the generation published before it, or, when that publish "
+            "wrote in place, the collection as it left it (some rows updated, "
+            "the rest as they were)"
         )
     return served
 

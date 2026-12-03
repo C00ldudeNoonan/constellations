@@ -51,6 +51,7 @@ from ..retrieval import (
     PublishLease,
     RetrievalError,
     RetrievalFeature,
+    RetrievalStore,
     ServingCoordinationError,
     ServingCoordinator,
     StoreRole,
@@ -1050,6 +1051,20 @@ def _run_search_model(
                 and previous_generation
                 and previous_fingerprint
             )
+            retained_generation = previous_generation
+            if retain_previous and not rebuild:
+                # The in-place publish may have landed writes, and the
+                # reader pins the store's generation identity, which a write
+                # moves. The collection is sound by the store's promise, so
+                # readers get it as it now stands; the old identity would
+                # be refused and the scope reported as serving while every
+                # query failed (issue #850).
+                retained_generation = _generation_served_after_in_place_failure(
+                    store,
+                    collection=physical,
+                    config_fingerprint=previous_fingerprint,
+                )
+                retain_previous = retained_generation is not None
             _mark_search_publication_failed(
                 coordinator,
                 publish_lease,
@@ -1070,7 +1085,7 @@ def _run_search_model(
                 # configuration this run was building for would be handed to
                 # readers as answering for a configuration it never had.
                 active_collection=active_collection if retain_previous else None,
-                active_generation=previous_generation if retain_previous else None,
+                active_generation=retained_generation if retain_previous else None,
                 config_fingerprint=previous_fingerprint if retain_previous else None,
             )
         # What the publish managed before it failed, for the run-results row
@@ -1559,6 +1574,26 @@ def _warn_on_index_build_memory(
         return False
     log.warning("Search resource '%s': %s", model.name, advisory)
     return True
+
+
+def _generation_served_after_in_place_failure(
+    store: RetrievalStore, *, collection: str, config_fingerprint: str
+) -> str | None:
+    """The generation identity of an in-place collection a failure left behind.
+
+    None when the collection cannot be vouched for -- unreadable, gone, or
+    stamped for another configuration -- so the scope fails closed rather than
+    advertising a generation a reader would then refuse. The store's own error
+    text is dropped here: the failure being recorded already carries the code.
+    """
+    try:
+        with store:
+            metadata = store.inspect_collection(collection)
+    except RetrievalError:
+        return None
+    if metadata is None or metadata.config_fingerprint != config_fingerprint:
+        return None
+    return metadata.physical_generation
 
 
 def _mark_search_publication_failed(

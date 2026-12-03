@@ -129,6 +129,31 @@ migration for information the row can already hold.
   failed publish, not the served generation**, as they already did for a
   degraded private build.
 
+## Amendment (#850): the generation a reader gets is the collection as it now is
+
+The decision above said a clean failure "hands both pointers back" and the
+scope "still serves" the previous generation. It does not, once a write has
+landed. `active_generation` is the store's physical generation identity at
+activation (LanceDB: name, table version, rows; DuckDB: name, rows, columns),
+the reader refuses a collection whose identity differs from the pinned one,
+and any landed write -- a `merge_insert` slice, an insert, a delete -- moves
+it. The old generation cannot be returned to readers because the write
+changed it, so a `degraded` scope reported as serving refused every query, and
+`stel serving recover` carried the stale identity forward and exited 0.
+
+The alternatives were to report the scope as not serving after a landed write,
+or to serve the collection as it stands. The second is what this ADR's own
+argument already licenses: the collection is row-consistent and merely stale,
+the state every successful incremental publish passes through between pages.
+So the failure handler inspects the collection and re-pins `active_generation`
+to its identity, and `recover` does the same for a killed publisher, only on a
+store that declares `INTERRUPTION_SAFE_MUTATION`. When the collection is
+unreadable, gone, or stamped for another configuration it does not retain the
+pointer, so the scope is `failed` and status agrees with admission. Private
+builds are unaffected: they never write the served collection, so its identity
+does not move. `stel serving status` says which of the two a `degraded` scope
+serves.
+
 ## Evidence
 
 - `src/stel/retrieval/lancedb.py` at this commit contains no call to

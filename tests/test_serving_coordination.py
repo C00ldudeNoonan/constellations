@@ -9,9 +9,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
 from stel.adapters import StateScope, create_adapter, parse_warehouse_config
+from stel.cli import cli
+from stel.config import load_project
 from stel.config.profile import WarehouseConfig
+from stel.profile import resolve_profile
 from stel.retrieval import (
     PUBLISHER_FENCING_FEATURES,
     RetrievalError,
@@ -21,8 +25,10 @@ from stel.retrieval import (
     ServingNotReadyError,
     StaleServingLeaseError,
     StoreRole,
+    create_store,
 )
 from stel.retrieval.coordination import (
+    LEDGER_TABLE,
     RECOVERY_ERROR_CODE,
     STATUS_DEGRADED,
     STATUS_FAILED,
@@ -32,8 +38,11 @@ from stel.retrieval.coordination import (
     STATUS_UNPUBLISHED,
     validate_safe_error_code,
 )
+from stel.retrieval.duckdb import DuckDBStore
 from stel.retrieval.group_pins import GroupPinRequest, pin_group
 from stel.retrieval.lancedb import LanceDBStore
+from stel.runner import RunError, run_project
+from stel.search import SearchError, SearchMode, SearchRequest, search
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
@@ -1052,6 +1061,225 @@ def test_a_killed_incremental_publish_recovers_to_serving(
         project,
         SearchRequest(model="release_search", query="inflation", mode=SearchMode.TEXT),
     )
+
+
+def _use_duckdb_store(project: Path) -> None:
+    """Point the project's retrieval store at DuckDB instead of LanceDB."""
+    profiles = project / "profiles.yml"
+    profiles.write_text(
+        profiles.read_text(encoding="utf-8")
+        .replace("type: lancedb", "type: duckdb")
+        .replace("path: target/lancedb", "path: target/search.duckdb"),
+        encoding="utf-8",
+    )
+
+
+def _open_served_store(project: Path) -> tuple[Any, str]:
+    """The project's retrieval store and the collection readers resolve to."""
+    project_config, _sources, models = load_project(project)
+    model = next(item for item in models if item.name == "release_search")
+    resolved = resolve_profile(project_config, project)
+    assert resolved.retrieval is not None and model.search is not None
+    alias = model.search.store or resolved.retrieval.default
+    store = create_store(
+        resolved.retrieval.stores[alias],
+        project_name=project_config.name,
+        target_name=resolved.target_name,
+        alias=alias,
+        role=StoreRole.PUBLISH,
+    )
+    entry = _ledger_status(project)
+    collection = entry.active_collection or store.physical_collection(
+        model.search.collection or model.name
+    )
+    return store, collection
+
+
+def _served_store_generation(project: Path) -> str:
+    """The physical generation of the collection readers resolve to now."""
+    store, collection = _open_served_store(project)
+    with store:
+        metadata = store.inspect_collection(collection)
+    assert metadata is not None
+    return metadata.physical_generation
+
+
+def _add_document(project: Path) -> None:
+    """A new document, so the next publish is an in-place insert on both stores."""
+    (project / "data" / "prices.json").write_text(
+        json.dumps(
+            {
+                "title": "Producer prices",
+                "body": "Producer price inflation eased across most categories.",
+                "category": "prices",
+                "tenant": "research",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("store_type", ["lancedb", "duckdb"])
+def test_a_failed_in_place_publish_after_a_landed_write_still_answers_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store_type: str
+) -> None:
+    """Issue #850. ADR-0016 said a clean in-place failure leaves the scope
+    `degraded`, still serving, and `serving status` said readers get the
+    generation published before it. They did not: the ledger kept the store's
+    physical generation as of the last activation, a write that landed before
+    the failure moved it, and the reader refused the mismatch -- so the scope
+    was reported as serving while every query raised. The collection is sound
+    (the store promises it) but it is no longer the old generation, so the
+    failure now re-pins the ledger to what the store holds, and status and
+    admission agree.
+    """
+
+    store_class = {"lancedb": LanceDBStore, "duckdb": DuckDBStore}[store_type]
+    project = _write_project(tmp_path)
+    if store_type == "duckdb":
+        _use_duckdb_store(project)
+    run_project(project)
+    before = _ledger_status(project)
+    assert before.status == STATUS_READY and before.active_generation is not None
+    _add_document(project)
+
+    def _fail_index(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise RetrievalError("store operation 'index' failed (code=test_outage)")
+
+    monkeypatch.setattr(store_class, "ensure_indexes", _fail_index)
+    with pytest.raises(RunError):
+        run_project(project)
+    monkeypatch.undo()
+
+    # The write landed: the collection is no longer the generation the ledger
+    # last activated. Without this the case would not be the one #850 reports.
+    assert _served_store_generation(project) != before.active_generation
+    entry = _ledger_status(project)
+    assert entry.status == STATUS_DEGRADED
+    assert entry.active_generation == _served_store_generation(project)
+
+    outcome = search(
+        project,
+        SearchRequest(model="release_search", query="inflation", mode=SearchMode.TEXT),
+    )
+    assert outcome.results
+    assert outcome.degraded
+    status = CliRunner().invoke(
+        cli, ["serving", "status", "release_search", "--project-dir", str(project)]
+    )
+    assert status.exit_code == 0, status.output
+    assert "status:            degraded" in status.output
+    assert "the collection as it left it" in status.output
+
+    # Heals on the next successful publish, and the new row is served.
+    run_project(project)
+    assert _ledger_status(project).status == STATUS_READY
+    assert search(
+        project,
+        SearchRequest(model="release_search", query="producer", mode=SearchMode.TEXT),
+    ).results
+
+
+@pytest.mark.parametrize("store_type", ["lancedb", "duckdb"])
+def test_recover_after_a_killed_in_place_publish_restores_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store_type: str
+) -> None:
+    """Issue #850, the crash half. A publisher killed after a write landed
+    never reaches the failure handler, so `recover` carried the pre-publish
+    generation forward, exited 0, and every query still raised a generation
+    mismatch. Recovery on a store that promises interrupted writes leave the
+    collection sound re-pins the ledger to what the store holds.
+    """
+
+    store_class = {"lancedb": LanceDBStore, "duckdb": DuckDBStore}[store_type]
+    project = _write_project(tmp_path)
+    if store_type == "duckdb":
+        _use_duckdb_store(project)
+    run_project(project)
+    before = _ledger_status(project)
+    assert before.active_generation is not None
+    _add_document(project)
+
+    def _killed(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise SystemExit(137)
+
+    monkeypatch.setattr(store_class, "ensure_indexes", _killed)
+    with pytest.raises(SystemExit):
+        run_project(project)
+    monkeypatch.undo()
+    assert _served_store_generation(project) != before.active_generation
+
+    recovered = CliRunner().invoke(
+        cli,
+        [
+            "serving",
+            "recover",
+            "release_search",
+            "--owner-terminated",
+            "--target",
+            "dev",
+            "--project-dir",
+            str(project),
+        ],
+    )
+    assert recovered.exit_code == 0, recovered.output
+    assert _ledger_status(project).status == STATUS_DEGRADED
+    assert search(
+        project,
+        SearchRequest(model="release_search", query="inflation", mode=SearchMode.TEXT),
+    ).results
+
+
+@pytest.mark.parametrize("store_type", ["lancedb", "duckdb"])
+@pytest.mark.parametrize("damage", ["missing_collection", "other_configuration"])
+def test_recover_does_not_advertise_a_collection_a_reader_would_refuse(
+    tmp_path: Path, store_type: str, damage: str
+) -> None:
+    """Issue #850 review. Recovery that cannot vouch for the collection (gone,
+    or stamped for another configuration) used to leave the carried-forward
+    generation on a `degraded` row, so status said serving while every query
+    failed. It now leaves the scope `failed`, and a query agrees.
+    """
+    project = _write_project(tmp_path)
+    if store_type == "duckdb":
+        _use_duckdb_store(project)
+    run_project(project)
+    if damage == "missing_collection":
+        store, collection = _open_served_store(project)
+        with store:
+            assert store.drop_collection(collection)
+    else:
+        resolved = resolve_profile(load_project(project)[0], project)
+        with create_adapter(resolved.warehouse, project_dir=project) as adapter:
+            coordinator = ServingCoordinator(adapter, ensure_schema=True)
+            adapter.execute(
+                f"UPDATE {coordinator._ref(LEDGER_TABLE)} "
+                "SET config_fingerprint = 'another-configuration'"
+            )
+
+    recovered = CliRunner().invoke(
+        cli,
+        [
+            "serving",
+            "recover",
+            "release_search",
+            "--owner-terminated",
+            "--target",
+            "dev",
+            "--project-dir",
+            str(project),
+        ],
+    )
+    assert recovered.exit_code == 0, recovered.output
+    entry = _ledger_status(project)
+    assert entry.status == STATUS_FAILED
+    assert entry.active_generation is None
+    assert "status=failed" in recovered.output
+    with pytest.raises(SearchError):
+        search(
+            project,
+            SearchRequest(model="release_search", query="inflation", mode=SearchMode.TEXT),
+        )
 
 
 def test_crashed_publisher_requires_explicit_recovery(tmp_path: Path) -> None:

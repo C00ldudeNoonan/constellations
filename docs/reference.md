@@ -7453,6 +7453,9 @@ run results under `target-path`:
 - **`sources.yml`** — only when you call `emit-dbt-sources`. dbt-shaped.
 - **`docs/`** — static HTML site (`stel docs generate`) with project overview,
   Mermaid DAG, per-model pages. Serve locally with `stel docs serve`.
+  `docs generate` re-validates `manifest.json` and `run_results.json` on read: a model
+  name that is not a valid model name, or any malformed entry, is an error and nothing
+  is written.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on

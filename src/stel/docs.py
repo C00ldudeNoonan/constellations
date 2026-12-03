@@ -9,6 +9,7 @@ from typing import Any, cast
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .config import load_project
+from .config.identifiers import validate_node_name
 from .manifest import (
     MANIFEST_FILENAME,
     RUN_RESULTS_FILENAME,
@@ -37,16 +38,19 @@ def generate_docs(
     project, _, _ = load_project(project_dir)
     target_dir = (project_dir / project.target_path).resolve()
     out_dir = output_dir or (target_dir / "docs")
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     manifest_path = target_dir / MANIFEST_FILENAME
     if not manifest_path.exists():
         # Generate the manifest on the fly if missing.
         write_manifest(project_dir, target=target, profiles_dir=profiles_dir)
 
-    manifest = json.loads((target_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
-    run_results = _read_run_results(target_dir)
-    last_run_by_model = {r["model_name"]: r for r in run_results}
+    # target/ artifacts are read back from disk and a repository can ship them, so
+    # every name that reaches a path is validated, and every page path is checked,
+    # before the first byte is written (ALE-885).
+    manifest = _read_manifest(target_dir / MANIFEST_FILENAME)
+    last_run_by_model = {r["model_name"]: r for r in _read_run_results(target_dir)}
+    model_pages = [_page_path(out_dir, model["name"]) for model in manifest["models"]]
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     env = _jinja_env()
     pages = 0
@@ -59,9 +63,9 @@ def generate_docs(
         **manifest,
         "generated_at": manifest["generated_at"],
     })
-    for model in manifest["models"]:
+    for model, page in zip(manifest["models"], model_pages, strict=True):
         pages += _write(
-            out_dir / f"model_{model['name']}.html",
+            page,
             env.get_template("model.html"),
             {
                 **manifest,
@@ -113,8 +117,51 @@ def _write(path: Path, template: Any, context: dict[str, Any]) -> int:
     return 1
 
 
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise DocsError(f"{path} is not readable JSON; run `stel compile` to rebuild it") from error
+
+
+def _read_manifest(path: Path) -> dict[str, Any]:
+    """Read target/manifest.json, refusing a shape or model name the pages cannot trust."""
+    data = _read_json(path)
+    if not (
+        isinstance(data, dict)
+        and isinstance(data.get("generated_at"), str)
+        and isinstance(data.get("models"), list)
+    ):
+        raise DocsError(f"{path} is malformed; run `stel compile` to rebuild it")
+    for model in data["models"]:
+        name = model.get("name") if isinstance(model, dict) else None
+        if not isinstance(name, str):
+            raise DocsError(f"{path} has a model entry without a name; rebuild it")
+        try:
+            validate_node_name(name, kind="Model", reserve_internal=True)
+        except ValueError as error:
+            # The message would echo the untrusted name, so say only where it was.
+            raise DocsError(f"{path} names a model that is not a valid model name") from error
+    return cast(dict[str, Any], data)
+
+
+def _page_path(out_dir: Path, name: str) -> Path:
+    """The model page for `name`, which must resolve directly inside `out_dir`."""
+    page = out_dir / f"model_{name}.html"
+    if page.parent.resolve() != out_dir.resolve() or page.is_symlink():
+        raise DocsError("a model page would be written outside the docs directory")
+    return page
+
+
 def _read_run_results(target_dir: Path) -> list[dict[str, Any]]:
     p = target_dir / RUN_RESULTS_FILENAME
     if not p.exists():
         return []
-    return cast(list[dict[str, Any]], json.loads(p.read_text(encoding="utf-8")).get("results", []))
+    data = _read_json(p)
+    results = data.get("results", []) if isinstance(data, dict) else None
+    if not (
+        isinstance(results, list)
+        and all(isinstance(r, dict) and isinstance(r.get("model_name"), str) for r in results)
+    ):
+        raise DocsError(f"{p} is malformed; run `stel run` to rebuild it")
+    return cast(list[dict[str, Any]], results)

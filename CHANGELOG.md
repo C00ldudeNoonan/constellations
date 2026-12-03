@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A code change in a `materialization: full` model now roots the reprocess
+  cascade. It used to plan as `full` whatever its code, so editing the SQL of a
+  full model above an embed or llm model under `on_code_change: fail` re-sent
+  every row to the provider with no refusal and the cost guard projected no
+  spend. `stel plan`, the reprocess guard and the cost guard now carry the
+  change to its descendants as `cascade`; the version it last ran under comes
+  from the identity record, which full models now write too. A first run, with
+  no record, is not a change (constellations#840, ALE-862, theme ALE-854).
+
 ## v0.28.0 - 2026-12-02
 
 - The reprocess guard now catches a re-key that an earlier job made. An embed

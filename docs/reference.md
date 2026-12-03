@@ -5001,15 +5001,30 @@ generation correct. An in-place publish writes into the collection the
 activation pointer names, and on a store whose writes are each one transaction
 over an immutable prior version -- LanceDB and DuckDB both declare this, as
 `interruption_safe_mutation` -- an interrupted write leaves that collection
-readable with every row either wholly old or wholly new, so the generation is
+readable with every row either wholly old or wholly new, so the collection is
 only staler than the publish meant it to be. In both cases the scope is left
-`degraded`: it keeps answering queries from that generation, and the recorded
+`degraded`: it keeps answering queries, and the recorded
 `safe_error_code` stays visible in `stel serving status` so a pipeline that
 has been broken for days does not hide behind a working endpoint. The next
 successful publish returns it to `ready` with no operator action. A failed
 republish is a staleness event, not an outage (issue #617: one failed
 incremental publish had refused every query for three weeks while the
 generation sat intact).
+
+What a reader gets differs by publish kind. After a failed *generation build*
+it is the generation published before it, unchanged. After a failed *in-place*
+publish it is the collection as the publish left it: rows whose write landed
+carry the new content and the rest the old, and the next successful publish
+reconciles the difference. The old generation itself cannot be handed back,
+because the write changed it. A reader pins the store's identity for the
+collection (LanceDB: table version and row count; DuckDB: row count and
+columns), so a failure that landed writes re-pins the ledger's
+`active_generation` to what the store now holds, and `stel serving recover`
+does the same for a publisher that was killed after a write landed (issue
+#850; before it, such a scope reported `degraded` and every query failed with
+"does not match its ready generation"). If the collection cannot be read, or
+is stamped for another configuration, the scope is left `failed` instead, so
+`stel serving status` never reports serving that admission would refuse.
 
 The exception is an in-place publish on a store that does not make that
 promise: a failure there may have corrupted what was live, so both pointers

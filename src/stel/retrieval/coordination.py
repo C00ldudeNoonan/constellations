@@ -1443,6 +1443,36 @@ class ServingCoordinator:
         )
         return self.status(scope)
 
+    def repin_active_generation(
+        self, scope: StateScope, *, fencing_token: int, generation: str
+    ) -> bool:
+        """Name the generation identity the store reports for the served collection.
+
+        For recovery after a publisher died mid-write on a store whose
+        interrupted writes leave the collection sound
+        (`INTERRUPTION_SAFE_MUTATION`): the writes that landed moved the
+        store's generation identity, readers pin the ledger's, and the two
+        never agree again without this (issue #850). Conditional on the fence
+        `recover` just wrote and on no claim being held, so a publisher that
+        claimed the scope in between is never overwritten. Returns whether the
+        row changed.
+        """
+        ledger = self._ref(LEDGER_TABLE)
+        self._adapter.execute(
+            f"""
+            UPDATE {ledger} SET active_generation = ?
+            WHERE model_name = ? AND stage = ? AND target_identity = ?
+              AND fencing_token = ? AND publication_id IS NULL
+              AND status = ?
+            """,
+            [generation, *self._scope_params(scope), fencing_token, STATUS_DEGRADED],
+        )
+        entry = self.status(scope)
+        return (
+            entry.fencing_token == fencing_token
+            and entry.active_generation == generation
+        )
+
     def _refuse_unless_owner_provably_dead(self, scope: StateScope) -> None:
         """Let recovery through without confirmation only for a dead local owner."""
         entry = self.status(scope)

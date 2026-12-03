@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A failed in-place search publish that had already landed writes no longer leaves the
+  scope reported as serving while every query is refused. The ledger pinned the store's
+  generation identity from the last activation (LanceDB: table version and rows; DuckDB: rows
+  and columns), a landed insert, delete or batch moved it, and the reader refused the mismatch
+  with "does not match its ready generation" -- and `stel serving recover` exited 0 without
+  fixing it. A clean failure now re-pins the ledger to the collection as the publish left it
+  (stale but row-consistent, which ADR-0016 already treats as sound), `stel serving recover`
+  does the same after a killed publisher, and an unreadable or reconfigured collection leaves
+  the scope `failed` rather than `degraded`. `stel serving status` now says readers get the
+  collection as the failed publish left it for an in-place publish (issue #850, ALE-868, theme
+  ALE-854).
 - `llm:` and field configuration is rejected at load when the executor could not
   run it, instead of failing or corrupting data later: `row_id_field` equal to
   `ordinal_field` (or `id_field`), which collapsed a fan-out's child key and let

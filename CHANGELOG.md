@@ -9,7 +9,11 @@
   spend. `stel plan`, the reprocess guard and the cost guard now carry the
   change to its descendants as `cascade`; the version it last ran under comes
   from the identity record, which full models now write too. A first run, with
-  no record, is not a change (constellations#840, ALE-862, theme ALE-854).
+  no record, is not a change. Adding `latest_code_identity` to the adapter base
+  moves the `llm` backend's implementation fingerprint without changing its
+  output: after upgrading, run `stel plan` and `stel adopt --select <model>` for
+  llm models rather than reprocessing (constellations#840, ALE-862, theme
+  ALE-854).
 
 ## v0.28.0 - 2026-12-02
 

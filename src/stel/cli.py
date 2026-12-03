@@ -313,7 +313,11 @@ def compile(ctx: click.Context) -> None:
     from .cli_services.context import (
         load_project_or_click as _load,
     )
-    from .compiler import validate_project_contract, validate_warehouse_capabilities
+    from .compiler import (
+        validate_project_contract,
+        validate_sql_model_statements,
+        validate_warehouse_capabilities,
+    )
     from .manifest import write_manifest
     from .profile import resolve_profile, validate_inference_dependencies
     project_dir: Path = ctx.obj["project_dir"]
@@ -328,6 +332,9 @@ def compile(ctx: click.Context) -> None:
         validate_inference_dependencies(models, project, resolved)
         adapter = create_adapter(resolved.warehouse, project_dir=project_dir)
         validate_warehouse_capabilities(models, adapter)
+        validate_sql_model_statements(
+            models, adapter, project_dir, resolved.target_name
+        )
         manifest_path = write_manifest(
             project_dir, target=target, profiles_dir=profiles_dir
         )

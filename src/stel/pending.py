@@ -39,7 +39,11 @@ import polars as pl
 from .adapters import AdapterError, StateScope, WarehouseAdapter, create_adapter
 from .adapters.base import PendingUpstreamRequest, ReadPredicate
 from .adapters.pending import estimate_table_read_bytes, pending_upstream
-from .compiler import validate_project_contract, validate_warehouse_capabilities
+from .compiler import (
+    validate_project_contract,
+    validate_sql_model_statements,
+    validate_warehouse_capabilities,
+)
 from .config.loader import load_project
 from .config.model import ModelConfig
 from .dag import parse_ref
@@ -431,6 +435,9 @@ def pending_project(
     planned = [models_by_name[name] for name in selected]
     validate_inference_dependencies(planned, project, resolved)
     validate_warehouse_capabilities(planned, adapter)
+    validate_sql_model_statements(
+        planned, adapter, project_dir, resolved.target_name
+    )
     resolve_warehouse_vocabularies(project, sources, models, project_dir, adapter)
     with adapter:
         results = pending_models(

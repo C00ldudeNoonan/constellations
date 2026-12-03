@@ -118,6 +118,7 @@ def run_sql_model(
     )
 
     try:
+        adapter.validate_select_statement(select_sql)
         if run_incremental:
             assert model.unique_key is not None  # enforced at compile time
             if (

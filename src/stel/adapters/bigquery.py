@@ -60,7 +60,12 @@ from ..hashing import canonical_fingerprint
 from ..interrupts import check_interruption, defer_interrupts, interruption_requested
 from ..logging_setup import REPORTER_ECHO_EXTRA
 from ..progress import get_reporter
-from ..sql_models import build_key_check_sql
+from ..sql_models import (
+    BIGQUERY_RULES,
+    SqlModelError,
+    build_key_check_sql,
+    validate_single_select,
+)
 from ..timing import PhaseTimings
 from .base import (
     LAYOUT_MEMBERSHIP_LIMIT,
@@ -3628,6 +3633,16 @@ class BigQueryAdapter(WarehouseAdapter):
             raise AdapterError(f"Query dry-run failed [{type(e).__name__}]") from e
         total = getattr(job, "total_bytes_processed", None)
         return None if total is None else int(total)
+
+    @classmethod
+    def validate_select_statement(cls, select_sql: str) -> None:
+        # No local BigQuery parser exists and a dry-run is a remote call, so
+        # preflight uses the lexer with BigQuery's quoting rules (backslash
+        # escapes, triple quotes, `#` comments).
+        try:
+            validate_single_select(select_sql, rules=BIGQUERY_RULES)
+        except SqlModelError as e:
+            raise AdapterError(str(e)) from None
 
     def dry_run_sql(self, select_sql: str) -> SqlRelationSchema:
         check_interruption()

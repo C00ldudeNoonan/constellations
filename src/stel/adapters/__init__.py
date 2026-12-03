@@ -44,6 +44,7 @@ from .registry import (
     parse_warehouse_config,
     prepare_warehouse_profile_input,
     register,
+    validate_adapter_select_statement,
 )
 
 __all__ = [
@@ -88,4 +89,5 @@ __all__ = [
     "plan_name_migration",
     "prepare_warehouse_profile_input",
     "register",
+    "validate_adapter_select_statement",
 ]

@@ -939,6 +939,29 @@ class DuckDBAdapter(WarehouseAdapter):
             relation=full, rows_written=int(row[0]) if row else 0
         )
 
+    @classmethod
+    def validate_select_statement(cls, select_sql: str) -> None:
+        # DuckDB's own parser, so a `;` inside a literal is not a boundary and a
+        # comment cannot hide a second statement (issue #866, ALE-884).
+        try:
+            statements = duckdb.extract_statements(select_sql)
+        except duckdb.Error as e:
+            raise AdapterError(
+                f"SQL model is not valid DuckDB SQL [{type(e).__name__}]"
+            ) from e
+        if not statements:
+            raise AdapterError("SQL model is empty")
+        if len(statements) > 1:
+            raise AdapterError(
+                "SQL model must be a single statement; DuckDB parsed "
+                f"{len(statements)}."
+            )
+        if statements[0].type != duckdb.StatementType.SELECT:
+            raise AdapterError(
+                "SQL model must be a single SELECT (or WITH … SELECT); DuckDB "
+                f"parsed a {statements[0].type.name} statement."
+            )
+
     def dry_run_sql(self, select_sql: str) -> SqlRelationSchema:
         try:
             self._abort_pending_result(self.connection)

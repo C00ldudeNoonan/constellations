@@ -377,6 +377,7 @@ def activate_search_generation(
                     "Retrieval collection failed post-publication row-count validation"
                 )
             active_generation = metadata.physical_generation
+        coordinator.begin_state_swap(lease)
         _activate_generation(
             adapter,
             serving_scope=state_scope,

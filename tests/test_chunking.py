@@ -1449,3 +1449,38 @@ def test_chunk_scan_names_its_phase_before_the_first_heartbeat(
     ]
     assert len(phase_lines) == 1
     assert "document_chunks" in phase_lines[0]
+
+
+def _subdir(root: Path, name: str) -> Path:
+    path = root / name
+    path.mkdir()
+    return path
+
+
+def test_reprocess_all_deletes_a_changed_documents_superseded_chunks(
+    tmp_path: Path,
+) -> None:
+    """Issue #841: `--reprocess-all` hands the stage an empty skip view, which
+    used to leave every document's old chunks behind (chunk_index [0, 0, 1, ...]
+    where a rebuild gives one row). The delete list comes from the full prior
+    state, so the table must equal a fresh build of the same documents."""
+    from stel.runner import run_project
+
+    long_body = ". ".join(f"sentence {i}" for i in range(30))
+    project = _chunk_project(_subdir(tmp_path, "incremental"))
+    _write_doc(project, "a.json", "Doc A", long_body)
+    run_project(project)
+    assert len(_chunks(project)) > 1
+
+    _write_doc(project, "a.json", "Doc A", "now just one short body")
+    run_project(project, reprocess_all=True)
+
+    fresh = _chunk_project(_subdir(tmp_path, "fresh"))
+    _write_doc(fresh, "a.json", "Doc A", "now just one short body")
+    run_project(fresh)
+    # source_uri differs by project directory; every other column must match.
+    def comparable(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        return [row[:6] + row[7:] for row in rows]
+
+    assert comparable(_chunks(project)) == comparable(_chunks(fresh))
+    assert len(_chunks(project)) == 1

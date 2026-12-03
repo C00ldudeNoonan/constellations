@@ -19,7 +19,7 @@ from ..config import ConfigError
 from ..cost_guard import CostConfirmation
 from ..execution import ModelRunResult
 from ..manifest import write_run_results
-from ..paths import resolve_within_project
+from ..paths import is_link, resolve_within_project
 from ..profile import apply_source_path_overrides, resolve_profile
 from ..runner import RunError, run_project
 from ..table_layout import RERUN_NAME_MINIMUM, column_width
@@ -35,16 +35,17 @@ Snapshot = dict[str, tuple[int, int]]
 def snapshot_paths(paths: Sequence[Path]) -> Snapshot:
     """Map every file under `paths` to its (mtime_ns, size).
 
-    Symlinks are neither followed nor recorded, matching the no-follow rule for
-    local source discovery in `sources/local.py`: a link inside a watched tree
-    must not make stel observe (or re-run for) files outside it.
+    Symlinks and Windows junctions are neither followed nor recorded, matching
+    the no-follow rule for local source discovery in `sources/local.py`: a link
+    inside a watched tree must not make stel observe (or re-run for) files
+    outside it.
     """
     state: Snapshot = {}
     pending = list(paths)
     while pending:
         current = pending.pop()
         try:
-            if current.is_symlink():
+            if is_link(current):
                 continue
             info = current.lstat()
             if not current.is_dir():

@@ -12,6 +12,7 @@ from .adapters import (
     WarehouseAdapter,
     WarehouseCapability,
     adapter_capabilities,
+    validate_adapter_select_statement,
 )
 from .backends import BackendOptionsError, list_backends, validate_backend_options
 from .config.loader import ConfigError
@@ -50,10 +51,11 @@ from .retrieval import (
 )
 from .search_groups import SearchGroupError, validate_search_groups
 from .sql_models import (
-    SqlModelError,
+    PREVIEW_RENDER_ERRORS,
     discover_refs,
+    preview_sql,
+    preview_variants,
     read_sql_source,
-    validate_single_select,
 )
 from .test_specs import (
     TestSpecError,
@@ -1048,10 +1050,12 @@ def _prepare_sql_transform(model: ModelConfig, project_dir: Path) -> None:
             transform.path, project_dir, surface=f"model '{model.name}' transform.path"
         )
         sql_text = read_sql_source(resolved, model_name=model.name)
-        validate_single_select(sql_text, model_name=model.name)
         refs = discover_refs(sql_text, model_name=model.name)
-    except (SqlModelError, ConfigError) as e:
-        raise _model_error(model, str(e), ("transform", "path")) from e
+        _preview_sql_model(model, sql_text, refs, target_type="duckdb")
+    except (*PREVIEW_RENDER_ERRORS, ConfigError) as e:
+        raise _model_error(
+            model, _sql_error_message(model, e), ("transform", "path")
+        ) from e
 
     if not refs:
         raise _model_error(
@@ -1073,6 +1077,67 @@ def _prepare_sql_transform(model: ModelConfig, project_dir: Path) -> None:
             )
     # Canonical ref() form so parse_ref and the DAG treat it uniformly.
     model.depends_on = [f"ref('{name}')" for name in refs]
+
+
+def _sql_error_message(model: ModelConfig, error: Exception) -> str:
+    # Some errors already name the model; others (Jinja, adapter) do not.
+    text = str(error)
+    return text if f"'{model.name}'" in text else f"SQL model '{model.name}': {text}"
+
+
+def _preview_sql_model(
+    model: ModelConfig,
+    sql_text: str,
+    refs: list[str],
+    *,
+    target_type: str,
+    adapter_type: str | None = None,
+) -> None:
+    """Render a SQL model against placeholder relations, so a name it cannot
+    resolve fails at preflight; given `adapter_type`, also have that adapter
+    check every rendering is exactly one SELECT (issue #866, ALE-884)."""
+    for incremental in preview_variants(model.materialization):
+        rendered = preview_sql(
+            sql_text,
+            model_name=model.name,
+            refs=refs,
+            target_type=target_type,
+            incremental=incremental,
+        )
+        if adapter_type is not None:
+            validate_adapter_select_statement(adapter_type, rendered)
+
+
+def validate_sql_model_statements(
+    models: list[ModelConfig], adapter: str | WarehouseAdapter, project_dir: Path
+) -> None:
+    """Preflight every SQL transform against the active adapter's parser,
+    before source discovery, credentials or any warehouse mutation. The
+    engine, not core, decides what is exactly one SELECT."""
+    adapter_type = adapter if isinstance(adapter, str) else adapter.adapter_type()
+    for model in models:
+        transform = model.transform
+        if transform is None or transform.type != "sql" or not transform.path:
+            continue
+        try:
+            resolved = resolve_within_project(
+                transform.path,
+                project_dir,
+                surface=f"model '{model.name}' transform.path",
+            )
+            sql_text = read_sql_source(resolved, model_name=model.name)
+            refs = discover_refs(sql_text, model_name=model.name)
+            _preview_sql_model(
+                model,
+                sql_text,
+                refs,
+                target_type=adapter_type,
+                adapter_type=adapter_type,
+            )
+        except (*PREVIEW_RENDER_ERRORS, AdapterError, ConfigError) as e:
+            raise _model_error(
+                model, _sql_error_message(model, e), ("transform", "path")
+            ) from e
 
 
 def _validate_transform(model: ModelConfig, project_dir: Path) -> None:

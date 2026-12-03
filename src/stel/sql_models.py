@@ -15,10 +15,11 @@ replacement via the adapter (never core-assembled CTAS).
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from jinja2 import StrictUndefined, nodes
+from jinja2 import StrictUndefined, TemplateError, UndefinedError, nodes
 from jinja2.sandbox import SandboxedEnvironment
 
 # Bump when the template contract or compiled-SQL shape changes in a way that
@@ -129,32 +130,115 @@ def read_sql_source(path: Path, *, model_name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-# Strip line (`-- …`) and block (`/* … */`) comments before the statement guard.
-_LINE_COMMENT = re.compile(r"--[^\n]*")
-_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+@dataclass(frozen=True)
+class LexicalRules:
+    """The lexical conventions the generic statement guard needs per dialect.
+
+    Where a lexer disagrees with the engine, the engine wins: an adapter whose
+    engine ships a parser (DuckDB) overrides `validate_select_statement` and
+    never reaches this scanner (issue #866, ALE-884).
+    """
+
+    backslash_escapes: bool
+    hash_comments: bool
+    triple_quotes: bool
 
 
-def validate_single_select(sql_text: str, *, model_name: str) -> None:
-    """Lightweight, dialect-agnostic guard: the (comment-stripped) statement must
-    be a single `SELECT`/`WITH … SELECT`, with no trailing second statement.
-    This is not a full parser — the adapter dry-run is authoritative — but it
-    cheaply rejects multi-statement scripts and leading DDL/DML before any
-    connection."""
-    stripped = _BLOCK_COMMENT.sub(" ", _LINE_COMMENT.sub(" ", sql_text)).strip()
-    if not stripped:
-        raise SqlModelError(f"SQL model '{model_name}' is empty")
-    # Allow exactly one optional trailing semicolon.
-    body = stripped[:-1] if stripped.endswith(";") else stripped
-    if ";" in body:
+STANDARD_RULES = LexicalRules(
+    backslash_escapes=False, hash_comments=False, triple_quotes=False
+)
+BIGQUERY_RULES = LexicalRules(
+    backslash_escapes=True, hash_comments=True, triple_quotes=True
+)
+
+_QUOTES = "'\"`"
+_LEADING_WORD = re.compile(r"[(\s]*([A-Za-z_]+)")
+
+
+def _skip_quoted(sql: str, start: int, rules: LexicalRules) -> int:
+    """Index just past the quoted run opening at `start`; raises if unterminated."""
+    quote = sql[start]
+    delimiter = quote
+    begin = start + 1
+    if rules.triple_quotes and quote != "`" and sql.startswith(quote * 3, start):
+        delimiter = quote * 3
+        begin = start + 3
+    i = begin
+    while i < len(sql):
+        ch = sql[i]
+        if rules.backslash_escapes and ch == "\\" and quote != "`":
+            i += 2
+        elif sql.startswith(delimiter, i):
+            if len(delimiter) == 1 and sql.startswith(quote, i + 1):
+                i += 2  # a doubled quote is an escaped quote
+            else:
+                return i + len(delimiter)
+        else:
+            i += 1
+    raise SqlModelError("unterminated quoted string or identifier")
+
+
+def _split_statements(sql_text: str, rules: LexicalRules) -> list[str]:
+    """Split on top-level `;`, ignoring those inside quotes and comments.
+    Comments are dropped and empty statements discarded."""
+    statements: list[str] = []
+    current: list[str] = []
+
+    def flush() -> None:
+        text = "".join(current).strip()
+        current.clear()
+        if text:
+            statements.append(text)
+
+    i = 0
+    while i < len(sql_text):
+        ch = sql_text[i]
+        if ch in _QUOTES:
+            end = _skip_quoted(sql_text, i, rules)
+            current.append(sql_text[i:end])
+            i = end
+        elif sql_text.startswith("--", i) or (rules.hash_comments and ch == "#"):
+            newline = sql_text.find(chr(10), i)
+            i = len(sql_text) if newline < 0 else newline
+            current.append(" ")
+        elif sql_text.startswith("/*", i):
+            close = sql_text.find("*/", i + 2)
+            if close < 0:
+                raise SqlModelError("unterminated block comment")
+            i = close + 2
+            current.append(" ")
+        elif ch == ";":
+            flush()
+            i += 1
+        else:
+            current.append(ch)
+            i += 1
+    flush()
+    return statements
+
+
+def validate_single_select(sql_text: str, *, rules: LexicalRules) -> None:
+    """Generic fallback guard: the text must hold exactly one statement and it
+    must start `SELECT` or `WITH`. Quotes and comments are tokenised, so a `;`
+    or `--` inside a string literal is not a statement boundary. This is a
+    lexer, not a parser: adapters with an engine parser use that instead."""
+    try:
+        statements = _split_statements(sql_text, rules)
+    except SqlModelError as e:
+        raise SqlModelError(f"SQL model is malformed: {e}") from e
+    if not statements:
+        raise SqlModelError("SQL model is empty")
+    if len(statements) > 1:
         raise SqlModelError(
-            f"SQL model '{model_name}' must be a single statement; multiple "
-            "';'-separated statements are unsupported."
+            "SQL model must be a single statement; found "
+            f"{len(statements)} ';'-separated statements."
         )
-    first = body.split(None, 1)[0].lower()
+    match = _LEADING_WORD.match(statements[0])
+    first = match.group(1).lower() if match else ""
     if first not in {"select", "with"}:
         raise SqlModelError(
-            f"SQL model '{model_name}' must be a single SELECT (or WITH … SELECT); "
-            f"found a statement starting with '{first.upper()}'."
+            "SQL model must be a single SELECT (or WITH … SELECT); "
+            f"found a statement starting with '{first.upper() or statements[0][:1]}'."
         )
 
 
@@ -170,7 +254,8 @@ def compile_sql(
 ) -> str:
     """Render the SQL with `ref('m')` → `relations['m']` (an adapter-quoted
     relation) and a read-only `target`. `relations` must cover every discovered
-    ref. Returns the compiled single-statement SELECT.
+    ref. Returns the compiled SELECT text; whether it is exactly one
+    SELECT is the adapter's call (`validate_select_statement`).
 
     `this` (the target's own quoted relation) and `is_incremental` are only
     meaningful for `materialization: incremental` SQL models — pass both or
@@ -195,8 +280,12 @@ def compile_sql(
         render_kwargs["this"] = this
     if is_incremental is not None:
         render_kwargs["is_incremental"] = lambda: is_incremental
-    compiled = template.render(**render_kwargs)
-    validate_single_select(compiled, model_name=model_name)
+    try:
+        compiled = template.render(**render_kwargs)
+    except UndefinedError as e:
+        raise SqlModelError(
+            f"SQL model '{model_name}' cannot be rendered: {e}"
+        ) from e
     return compiled.strip()
 
 
@@ -211,3 +300,35 @@ def build_key_check_sql(select_sql: str, key_column: str) -> str:
         f"count(*) - count(distinct {key_column}) as duplicate_count "
         f"from ({select_sql}) as _stel_key_check"
     )
+
+
+def preview_sql(
+    sql_text: str,
+    *,
+    model_name: str,
+    refs: list[str],
+    target_type: str,
+    incremental: bool | None,
+) -> str:
+    """Render the template with placeholder relations and no warehouse access,
+    so a name the template cannot resolve (`{{ target.nmae }}`, `{{ this }}` in
+    a full model) fails at preflight instead of mid-run. `incremental` is
+    `None` for a full model, else the value `is_incremental()` should return."""
+    return compile_sql(
+        sql_text,
+        model_name=model_name,
+        relations={name: f"_stel_preview_ref_{i}" for i, name in enumerate(refs)},
+        target_name="preview",
+        target_type=target_type,
+        this=None if incremental is None else "_stel_preview_this",
+        is_incremental=incremental,
+    )
+
+
+def preview_variants(materialization: str) -> tuple[bool | None, ...]:
+    """The `is_incremental()` values a model can compile under: an incremental
+    model renders both its first-run and its incremental branch."""
+    return (False, True) if materialization == "incremental" else (None,)
+
+
+PREVIEW_RENDER_ERRORS = (SqlModelError, TemplateError)

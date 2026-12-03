@@ -131,11 +131,20 @@ first slice.
 
 Validation is layered, cheapest first:
 
-1. **Structural pre-check (core, dialect-agnostic):** after compilation, verify
-   the statement is a single top-level statement and is a `SELECT`/`WITH … SELECT`
-   (no trailing `;`-delimited second statement, no leading DDL/DML keyword). This
-   is a lightweight lexical guard, not a full parser, and runs before any
-   connection.
+1. **Preflight statement check (adapter parser):** every SQL model is rendered
+   against placeholder relations at preflight, before source discovery,
+   credentials or any warehouse mutation, and the active adapter must confirm the
+   result is exactly one `SELECT`/`WITH … SELECT`
+   (`WarehouseAdapter.validate_select_statement`, issue #866). DuckDB asks its
+   own parser (`duckdb.extract_statements`), so a `;` inside a literal is not a
+   boundary and a comment cannot hide a second statement. BigQuery has no local
+   parser and a dry run is a remote call, so it uses a quote- and comment-aware
+   lexer with BigQuery's rules (backslash escapes, triple quotes, `#` comments);
+   so does any adapter that does not override the hook. An incremental model is
+   checked in both its first-run and its `is_incremental()` rendering. A
+   template that cannot render (an undefined name such as `{{ target.nmae }}`,
+   or `{{ this }}` in a `full` model) is a `ConfigError` naming the model at the
+   same point.
 2. **Adapter dry-run (authoritative):** the adapter validates the compiled
    `SELECT` against the real dialect without materializing rows — DuckDB via
    `PREPARE`/`EXPLAIN` or a `LIMIT 0` describe; BigQuery via a `dryRun` job. The

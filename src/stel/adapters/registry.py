@@ -234,6 +234,14 @@ def list_adapter_types() -> list[str]:
     return sorted({*_REGISTRY, *_BUILTIN_ADAPTERS})
 
 
+def validate_adapter_select_statement(adapter_type: str, select_sql: str) -> None:
+    """Run the adapter's own single-SELECT check without constructing it."""
+    cls = _adapter_class(adapter_type)
+    if cls is None:
+        raise UnknownAdapterError(_unknown_adapter_message(adapter_type))
+    cls.validate_select_statement(select_sql)
+
+
 def adapter_capabilities(adapter_type: str) -> frozenset[WarehouseCapability]:
     cls = _adapter_class(adapter_type)
     if cls is None:

@@ -30,6 +30,7 @@ from .checks import TestResult, run_model_tests, validate_test_requirements
 from .compiler import (
     validate_project_contract,
     validate_retrieval_capabilities,
+    validate_sql_model_statements,
     validate_warehouse_capabilities,
 )
 from .config import load_project
@@ -341,6 +342,11 @@ def run_project(
         [model for model in models if model.name in set(selected)],
         adapter,
     )
+    validate_sql_model_statements(
+        [model for model in models if model.name in set(selected)],
+        adapter,
+        project_dir,
+    )
     if source_filter:
         subset_run = _prepare_subset_run(
             source_filter,
@@ -580,6 +586,11 @@ def build_project(
     validate_warehouse_capabilities(
         [model for model in models if model.name in set(selected)],
         adapter,
+    )
+    validate_sql_model_statements(
+        [model for model in models if model.name in set(selected)],
+        adapter,
+        project_dir,
     )
     if source_filter:
         subset_run = _prepare_subset_run(

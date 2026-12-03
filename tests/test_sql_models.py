@@ -4,9 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from stel.adapters.base import AdapterError
 from stel.adapters.duckdb import DuckDBAdapter, DuckDBWarehouseConfig
 from stel.config.model import TransformConfig
 from stel.sql_models import (
+    BIGQUERY_RULES,
+    STANDARD_RULES,
     SqlModelError,
     compile_sql,
     discover_refs,
@@ -49,10 +52,14 @@ def test_discover_refs_rejects_unsupported_call() -> None:
         "  SELECT 1  ",
         "with c as (select 1) select * from c",
         "select 1;",
+        "select 1 -- a; b\n",
+        # The false reject in #866: a `;` inside a literal is not a boundary.
+        "select 1 as a, ';'",
+        "select '--' as a, \"b;c\" from t",
     ],
 )
 def test_validate_single_select_accepts(sql: str) -> None:
-    validate_single_select(sql, model_name="m")
+    validate_single_select(sql, rules=STANDARD_RULES)
 
 
 @pytest.mark.parametrize(
@@ -63,15 +70,80 @@ def test_validate_single_select_accepts(sql: str) -> None:
         "create table t as select 1",
         "   ",
         "-- just a comment\n",
+        # The `;`-only file raised IndexError before #866.
+        ";",
+        # A comment opener inside a literal must not swallow a statement
+        # boundary (the second false accept in #866).
+        "select '/*' as a; drop table t; select '*/'",
+        "select 1 as a/*--*/;drop table t",
+        "select 'unterminated",
     ],
 )
 def test_validate_single_select_rejects(sql: str) -> None:
     with pytest.raises(SqlModelError):
-        validate_single_select(sql, model_name="m")
+        validate_single_select(sql, rules=STANDARD_RULES)
 
 
-def test_validate_single_select_ignores_semicolons_in_comments() -> None:
-    validate_single_select("select 1 -- a; b\n", model_name="m")
+def test_bigquery_rules_follow_bigquery_quoting() -> None:
+    # A backslash escapes the quote and `#` opens a comment in BigQuery, so the
+    # same text is one statement there and several under standard rules.
+    validate_single_select("select 'a\\' ; b' as x", rules=BIGQUERY_RULES)
+    validate_single_select("select 1 # a; b\n", rules=BIGQUERY_RULES)
+    validate_single_select("select '''a; 'b''' as x", rules=BIGQUERY_RULES)
+    with pytest.raises(SqlModelError):
+        validate_single_select("select 'a\\' ; b' as x", rules=STANDARD_RULES)
+    with pytest.raises(SqlModelError):
+        validate_single_select("select 1; select 2", rules=BIGQUERY_RULES)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select 1 as a/*--*/;drop table t",
+        "select '/*' as a; drop table t; select '*/'",
+        ";",
+        "select 1; select 2",
+        "copy (select 1) to 'x.csv'",
+        "drop table t",
+        "",
+    ],
+)
+def test_duckdb_parser_rejects_what_is_not_one_select(sql: str) -> None:
+    # #866: the engine's own parser decides, so no comment or literal trick
+    # gets a second statement past the guard.
+    with pytest.raises(AdapterError):
+        DuckDBAdapter.validate_select_statement(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select 1 as a, ';'",
+        "select 1 as a;",
+        "with c as (select 1) select * from c",
+        "select 1 /* a /* nested */ ; */ as a",
+        "from range(3)",
+    ],
+)
+def test_duckdb_parser_accepts_one_select(sql: str) -> None:
+    DuckDBAdapter.validate_select_statement(sql)
+
+
+def test_duckdb_parser_error_omits_sql_text() -> None:
+    with pytest.raises(AdapterError) as excinfo:
+        DuckDBAdapter.validate_select_statement("select 'secret_literal' from (")
+    assert "secret_literal" not in str(excinfo.value)
+
+
+def test_compile_sql_names_an_undefined_template_variable() -> None:
+    with pytest.raises(SqlModelError, match="cannot be rendered"):
+        compile_sql(
+            "select {{ run_started_at }}",
+            model_name="m",
+            relations={},
+            target_name="dev",
+            target_type="duckdb",
+        )
 
 
 # ── compilation + sandbox ────────────────────────────────────────────────────

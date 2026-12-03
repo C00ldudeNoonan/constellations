@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
-from jinja2.exceptions import UndefinedError
 
 from stel.adapters.base import AdapterError
 from stel.adapters.duckdb import DuckDBAdapter, DuckDBWarehouseConfig
@@ -13,7 +12,7 @@ from stel.compiler import ConfigError, validate_project_contract
 from stel.config import load_project
 from stel.config.model import ModelConfig, TransformConfig
 from stel.runner import run_project
-from stel.sql_models import compile_sql, discover_refs
+from stel.sql_models import SqlModelError, compile_sql, discover_refs
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
@@ -64,7 +63,7 @@ def test_compile_sql_renders_incremental_branch_false() -> None:
 def test_compile_sql_this_undefined_for_full_model() -> None:
     # A full-type model has no incremental branch; referencing `this` without
     # is_incremental/this being supplied must fail, not silently render blank.
-    with pytest.raises(UndefinedError, match="'this' is undefined"):
+    with pytest.raises(SqlModelError, match="'this' is undefined"):
         compile_sql(
             "select * from {{ this }}",
             model_name="m",

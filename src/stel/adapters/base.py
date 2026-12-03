@@ -30,6 +30,7 @@ from pydantic import BaseModel, ValidationError
 from ..config.identifiers import DEFAULT_SCHEMA_NAME, LEGACY_SCHEMA_NAME
 from ..config.profile import WarehouseConfig
 from ..hashing import canonical_fingerprint
+from ..sql_models import STANDARD_RULES, SqlModelError, validate_single_select
 from ..timing import PhaseTimings
 
 if TYPE_CHECKING:
@@ -1772,6 +1773,20 @@ to see the plan first."""
             f"Adapter '{self.adapter_type()}' does not support SQL model "
             "materialization (SQL_MODEL_MATERIALIZATION)."
         )
+
+    @classmethod
+    def validate_select_statement(cls, select_sql: str) -> None:
+        """Raise AdapterError unless `select_sql` is exactly one SELECT.
+
+        Needs no connection and no catalog, so it runs at preflight against a
+        placeholder-rendered model. The default is a quote- and comment-aware
+        lexical guard; an adapter whose engine ships a parser overrides it,
+        because the engine, not a lexer, decides what is one statement
+        (issue #866, ALE-884)."""
+        try:
+            validate_single_select(select_sql, rules=STANDARD_RULES)
+        except SqlModelError as e:
+            raise AdapterError(str(e)) from None
 
     def dry_run_sql(self, select_sql: str) -> SqlRelationSchema:
         """Validate `select_sql` against the real dialect without materializing

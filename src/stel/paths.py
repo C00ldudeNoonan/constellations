@@ -12,9 +12,40 @@ could otherwise read, write, or delete anywhere the operator can. Policy:
 """
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 from .config.loader import ConfigError
+
+# A reparse tag with this bit set names another path (symlink, junction/mount
+# point, and any other redirecting tag). Tags without it -- OneDrive and other
+# cloud placeholders, dedup -- are ordinary files and directories.
+_REPARSE_NAME_SURROGATE = 0x20000000
+
+
+def is_link_stat(info: os.stat_result) -> bool:
+    """True when an lstat/`entry.stat(follow_symlinks=False)` result is a link.
+
+    `S_ISLNK` is False for a Windows directory junction, and `os.walk`-style
+    guards built on it (`is_symlink()`) descend through one to a folder outside
+    the tree (issue #851). A junction is a reparse point whose tag redirects, so
+    it is a link here, refused or skipped wherever a symlink is."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return bool(getattr(info, "st_reparse_tag", 0) & _REPARSE_NAME_SURROGATE)
+
+
+def is_link(path: Path) -> bool:
+    """`Path.is_symlink()` that also reports a Windows junction. False if absent."""
+    if not os.path.lexists(path):
+        return False
+    return is_link_stat(path.lstat())
+
+
+def entry_is_link(entry: os.DirEntry[str]) -> bool:
+    """`DirEntry.is_symlink()` that also reports a Windows junction."""
+    return entry.is_symlink() or is_link_stat(entry.stat(follow_symlinks=False))
 
 
 def resolve_within_project(

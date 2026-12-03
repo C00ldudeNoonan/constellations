@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- An extraction model with one `relationships` test to another model no longer
+  skips its source scan as `unchanged`. The unchanged-parent skip counted the test
+  target among the model's data parents, so while that target was unchanged new,
+  edited and deleted source documents were never picked up (and a guarded
+  deletion never surfaced). The skip now reads only declared inputs (`source:`,
+  `depends_on:`) and never applies to an extraction model or one reading a raw
+  source; test-only edges (relationship, drift, golden, canary) are ignored
+  (issue #848, ALE-856, theme ALE-854). A model affected by this should re-run;
+  the next run re-scans its source.
 - `llm:` and field configuration is rejected at load when the executor could not
   run it, instead of failing or corrupting data later: `row_id_field` equal to
   `ordinal_field` (or `id_field`), which collapsed a fan-out's child key and let

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Publication state can no longer describe a generation other than the one the ledger
+  serves (#856, ALE-869). A publisher killed after swapping a rebuild's state into the serving
+  scope and before activating the new generation left state for the new collection under a
+  pointer that still named the old one; `stel serving recover` restored the pointer and left the
+  state, so the next incremental run skipped every row the served collection never received and
+  reported `ready` over superseded text. The ledger now records the swap
+  (`state_swap_epoch`, a nullable column added in place like the earlier ones), `stel serving
+  recover` clears the serving scope's state when it finds that marker on an unfinished claim,
+  and a run that finds the ledger serving a populated index with no publication state at all
+  rebuilds a private generation instead of publishing incrementally. The other path in the
+  issue, restoring an older mirror under newer state after a failed in-place publish, is
+  already refused since #850 (the retained generation moves, so the mirror reads as older);
+  a test now pins it. No backend fingerprint moves.
 - `chunk: {strategy: tokens}` no longer writes U+FFFD into chunks (#858). Windows
   were cut at fixed token counts and each was decoded alone, so a character the
   tokenizer spells as several tokens (emoji, CJK, accented text) lost both

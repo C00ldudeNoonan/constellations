@@ -120,6 +120,12 @@ _LEDGER_COLUMNS_ADDED_LATER: tuple[tuple[str, str], ...] = (
     # fresh. Epoch seconds for the reason the publisher columns above are.
     ("activated_epoch", "BIGINT"),
     ("query_drain_until_epoch", "BIGINT"),
+    # Set by a publisher just before it swaps publication state into the
+    # serving scope, cleared by whatever finishes the claim (issue #856).
+    # Still set on a row whose claim was never finished means the publisher
+    # died between the swap and the activation, so the serving scope's state
+    # describes a generation the pointer does not name.
+    ("state_swap_epoch", "BIGINT"),
 )
 
 
@@ -299,7 +305,8 @@ class ServingCoordinator:
                 mirror_target STRING,
                 mirrored_epoch BIGINT,
                 activated_epoch BIGINT,
-                query_drain_until_epoch BIGINT
+                query_drain_until_epoch BIGINT,
+                state_swap_epoch BIGINT
             )
             """
         )
@@ -853,7 +860,7 @@ class ServingCoordinator:
                 safe_error_code = ?,
                 rows_inserted = ?, rows_updated = ?, rows_skipped = ?,
                 rows_deleted = ?, publication_id = NULL,
-                progress_note = NULL,
+                progress_note = NULL, state_swap_epoch = NULL,
                 completed_at = CURRENT_TIMESTAMP{restore_fingerprint}{stamp_activation},
                 publisher_host = NULL, publisher_pid = NULL,
                 publisher_started_epoch = NULL, publisher_label = NULL,
@@ -931,6 +938,34 @@ class ServingCoordinator:
                 "is unaffected",
                 type(error).__name__,
             )
+
+    def begin_state_swap(self, lease: PublishLease) -> None:
+        """Record that this claim is about to replace the serving scope's state.
+
+        The swap and the activation are two writes and cannot be one: the swap
+        is fenced on the claim, which activation releases. A publisher killed
+        between them leaves state describing the new generation under a pointer
+        that still names the old one, and the next incremental run would skip
+        every row the served collection never received (issue #856). This
+        marker is what lets `recover` see that window. Raises, unlike a
+        progress note, because a swap nothing recorded is a swap recovery
+        cannot undo.
+        """
+        self._adapter.execute(
+            f"""
+            UPDATE {self._ref(LEDGER_TABLE)}
+            SET state_swap_epoch = ?
+            WHERE model_name = ? AND stage = ? AND target_identity = ?
+              AND publication_id = ? AND fencing_token = ?
+            """,
+            [
+                int(time.time()),
+                *self._scope_params(lease.scope),
+                lease.publication_id,
+                lease.fencing_token,
+            ],
+        )
+        self.verify_publish(lease)
 
     def mark_ready(
         self,
@@ -1357,6 +1392,22 @@ class ServingCoordinator:
             """,
             self._scope_params(scope),
         )
+        # A claim that died between swapping state and activating left state
+        # describing a generation the pointer does not name (issue #856).
+        # Cleared before the row is rebuilt, so a failure here leaves the
+        # marker in place and the recovery can simply be run again. The next
+        # run then reconciles against nothing and republishes in full.
+        swapped = self._adapter.rows(
+            f"""
+            SELECT state_swap_epoch FROM {ledger}
+            WHERE model_name = ? AND stage = ? AND target_identity = ?
+              AND publication_id IS NOT NULL AND state_swap_epoch IS NOT NULL
+            LIMIT 1
+            """,
+            self._scope_params(scope),
+        )
+        if swapped:
+            self._adapter.clear_state(scope)
         # Both, or neither: a generation whose configuration fingerprint did
         # not survive cannot be admitted to a query anyway, so degrading on it
         # would advertise a scope that then refuses every read.

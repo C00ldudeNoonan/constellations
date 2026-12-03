@@ -4717,7 +4717,10 @@ turning any of them on:
 
 Recovery is safe across all of this: `stel serving recover` preserves the
 record of which generation is live, so recovering authority does not force a
-re-embed.
+re-embed. The one exception is a publisher killed between swapping a rebuild's
+publication state in and activating the new generation: recovery clears that
+state, and the next run rebuilds a private generation rather than publishing
+incrementally against state that describes a collection nothing serves.
 
 Changing `store` or `collection` is not an evolution at all — it selects a
 different physical collection, published independently under its own state.

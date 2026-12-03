@@ -966,7 +966,8 @@ Before the first model runs, `stel run` and `stel build` plan the whole
 selection exactly as `stel plan` does, and any embed or llm model under
 `on_code_change: fail` whose plan says more than `reprocess_limit` published
 rows would reprocess — its own configuration changed (`changed`), or a model
-above it did (`cascade`) — stops the run with every refused model and every
+above it did (`cascade`, including a `materialization: full` model whose code
+changed since it last ran) — stops the run with every refused model and every
 way forward named:
 
 ```

@@ -37,7 +37,10 @@ plan` uses (#529) and refuse the run if any guarded model's plan says more
 than its limit of published rows would reprocess, whether because its own
 configuration changed or because a model above it did. `--accept-reprocess`
 and `--full-refresh` are the operator saying so; `new` and `full` models never
-trip it. The policy fields are excluded from `code_version`.
+trip it. The policy fields are excluded from `code_version`. A `full` model
+keeps no state rows, so a change to its own code is read from the identity
+record of the version it last ran under and roots the same cascade (#840); a
+first run, with no record, is not a change.
 
 ## Alternatives considered
 

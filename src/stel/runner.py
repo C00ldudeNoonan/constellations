@@ -1332,12 +1332,17 @@ def _published_row_count_if_code_unchanged(
     `stel plan` runs (issue #611). None (never skip) on a model with no
     published state or with any stale row: a first run, or a real code
     change, always has to do the real work regardless of what its parent did.
+    The same goes for a model whose own table is gone: the scan this skip
+    stands in for rebuilds a missing target, so the skip may only engage while
+    there is one (issue #859).
 
     The count doubles as what a full scan would have reported as
     `documents_skipped`: with the watermark also matching (checked
     separately, by the caller), every one of this model's previously
     published rows is still exactly what the parent holds.
     """
+    if model.name not in adapter.list_tables():
+        return None
     counts = adapter.state_code_version_counts(StateScope(model.name))
     state_rows = sum(counts.values())
     if state_rows == 0:

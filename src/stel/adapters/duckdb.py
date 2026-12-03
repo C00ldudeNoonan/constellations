@@ -1399,20 +1399,26 @@ class DuckDBAdapter(WarehouseAdapter):
         options: BaseModel | None = None,
     ) -> int:
         validate_state_records(state_records)
-        has_rows = new_rows.height > 0 and new_rows.width > 0
+        # A zero-row frame that still carries columns is a schema: it creates
+        # a missing relation, as BigQuery's replace_children does, so state is
+        # never recorded for a table that does not exist (issue #859).
+        has_schema = new_rows.width > 0
+        has_rows = new_rows.height > 0 and has_schema
         if has_rows:
             validate_incremental_keys(new_rows, child_key)
+        if has_schema:
             self._register_frame("stel_staging", new_rows)
         try:
             with self._transaction():
                 full = self.table_ref(table)
                 existing = self._table_columns(table)
                 insert_cols: list[str] = []
-                if has_rows:
+                if has_schema:
                     self.connection.execute(
                         f"CREATE TABLE IF NOT EXISTS {full} AS "
                         "SELECT * FROM stel_staging LIMIT 0"
                     )
+                if has_rows:
                     # Before any row is deleted: DuckDB refuses to commit a
                     # table a transaction altered after it modified it, so
                     # `append_new_columns` while reprocessing an existing parent
@@ -1442,7 +1448,7 @@ class DuckDBAdapter(WarehouseAdapter):
                 if state_records:
                     self._upsert_state_rows(state_scope, state_records)
         finally:
-            if has_rows:
+            if has_schema:
                 self._unregister_frame("stel_staging")
         return new_rows.height
 

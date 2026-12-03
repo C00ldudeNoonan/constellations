@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A model whose own table is gone is rebuilt instead of reported as green (#859). `DROP TABLE` on a chunk, embed or `llm:` model's table then `stel run` used to report `unchanged` (the unchanged-parent skip never looked at the model's own table), and a chunk model that did scan did not recreate the table, so the next model down raised a raw `CatalogException`. The skip now engages only while the model's table exists, and a chunk model treats a missing target as a rebuild, as embed and `llm:` already did. An incremental Python transform that had nothing to publish (zero source documents, or documents that emit no children) recorded state but never created its table; it now creates an empty, typed one, and a transform whose table was dropped is rebuilt from its parents. No fingerprints move and no reprocessing is needed.
 - Publication state can no longer describe a generation other than the one the ledger
   serves (#856, ALE-869). A publisher killed after swapping a rebuild's state into the serving
   scope and before activating the new generation left state for the new collection under a

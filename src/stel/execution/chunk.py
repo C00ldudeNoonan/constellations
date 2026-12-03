@@ -125,6 +125,14 @@ def run_chunk_model(
     state_scope = StateScope(model.name)
     is_incremental = model.materialization == "incremental" and not full_refresh
     processed_state = adapter.fetch_state(state_scope) if is_incremental else {}
+    # State rows describing a table that is gone must not be trusted: they
+    # would skip every document and publish nothing. Rebuild, as embed and llm
+    # already do; the first window recreates the relation (issue #859).
+    rebuild_target = (
+        is_incremental and bool(processed_state) and model.name not in adapter.list_tables()
+    )
+    if rebuild_target:
+        processed_state = {}
     skip_state = state_for_skipping(processed_state, reprocess_all=reprocess_all)
 
     # Generated values are replaced on every chunk; all other upstream metadata
@@ -140,7 +148,7 @@ def run_chunk_model(
     processed = 0
     skipped = 0
     flush_every = chunk_config.flush_every
-    use_full = model.materialization == "full" or full_refresh
+    use_full = model.materialization == "full" or full_refresh or rebuild_target
     # An explicit dtype for the section column: a first window whose pattern
     # matched no headings supplies only nulls, which polars infers as `Null`
     # and DuckDB materializes as an integer column — so the next window that
@@ -343,7 +351,7 @@ def run_chunk_model(
     # --source-filter already makes for extraction (#266), extended one model
     # kind downstream (issue #417). Reconciliation is the job of the next
     # unfiltered run.
-    if is_incremental and not subset_run:
+    if is_incremental and not subset_run and not rebuild_target:
         for removed_page in _iter_removed_state_keys(
             adapter,
             state_scope,

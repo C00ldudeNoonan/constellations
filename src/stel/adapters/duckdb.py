@@ -124,6 +124,10 @@ def duckdb_types_compatible(staged_type: str, existing_type: str) -> bool:
     DuckDB performs silently under `INSERT ... BY NAME`."""
     staged = _duckdb_type_family(staged_type)
     existing = _duckdb_type_family(existing_type)
+    # DuckDB 2 types a column created from an all-null batch as NULL: no type
+    # was ever chosen, so there is nothing to drift from (or to).
+    if "NULL" in (staged, existing):
+        return True
     return staged == existing or existing in _DUCKDB_LOSSLESS_WIDENINGS.get(
         staged, frozenset()
     )
@@ -1072,7 +1076,7 @@ class DuckDBAdapter(WarehouseAdapter):
                 self._relation_types(self.table_ref(table)),
                 staging_types,
                 duckdb_types_compatible,
-                skip=(),
+                skip=self._all_null_columns(staging, staging_cols),
             ),
             key_col=unique_key,
         )
@@ -1249,6 +1253,16 @@ class DuckDBAdapter(WarehouseAdapter):
         if not rows:
             return None
         return [str(row[0]) for row in rows]
+
+    def _all_null_columns(self, relation: str, columns: list[str]) -> list[str]:
+        """Columns of `relation` with no non-null value. DuckDB describes an
+        untyped `NULL` as INTEGER, so its declared type says nothing."""
+        counts = self.connection.execute(
+            "SELECT "
+            + ", ".join(f"COUNT({self.quote_ident(c)})" for c in columns)
+            + f" FROM {relation}"
+        ).fetchone()
+        return [c for c, n in zip(columns, counts or (), strict=True) if not n]
 
     def _relation_types(self, relation: str) -> dict[str, str]:
         """Column name -> DuckDB type for a table reference or registered view,

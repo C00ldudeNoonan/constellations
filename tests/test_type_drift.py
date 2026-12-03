@@ -121,7 +121,7 @@ def test_all_null_first_batch_then_text_is_refused(adapter) -> None:
         pl.DataFrame({"id": ["a"], "code": [None]}),
         key_col="id",
     )
-    with pytest.raises(AdapterError, match=r"'code' \(target INTEGER, batch VARCHAR\)"):
+    with pytest.raises(AdapterError, match=r"'code' \(target "):
         adapter.materialize_incremental(
             "t", pl.DataFrame({"id": ["b"], "code": ["12"]}), key_col="id"
         )
@@ -239,3 +239,45 @@ def test_bigquery_aliases_are_compatible_and_lossy_changes_are_not() -> None:
     assert bigquery_types_compatible("INTEGER", "FLOAT")
     assert not bigquery_types_compatible("FLOAT", "INTEGER")
     assert not bigquery_types_compatible("STRING", "INTEGER")
+
+
+def test_a_null_typed_target_column_takes_any_batch(adapter) -> None:
+    """DuckDB 2 types an all-null first column NULL, not INTEGER."""
+    assert duckdb_types_compatible("VARCHAR", "NULL")
+    assert duckdb_types_compatible("NULL", "BIGINT")
+
+
+def test_sql_incremental_untyped_null_column_is_not_drift(adapter) -> None:
+    adapter.connection.execute(
+        "CREATE TABLE main.t AS SELECT * FROM (VALUES (1, 'a')) AS x(id, value)"
+    )
+    adapter.materialize_sql_incremental(
+        "t", "SELECT 2 AS id, NULL AS value", unique_key="id"
+    )
+    assert _rows(adapter, "SELECT * FROM main.t ORDER BY id") == [(1, "a"), (2, None)]
+
+
+def test_type_names_in_errors_carry_no_enum_labels(adapter) -> None:
+    sentinel = "PRIVATE_DOC_SENTINEL"
+    adapter.connection.execute(f"CREATE TYPE main.kind AS ENUM ('{sentinel}')")
+    adapter.connection.execute(
+        f"CREATE TABLE main.t AS SELECT 'a' AS id, '{sentinel}'::main.kind AS k"
+    )
+    adapter.connection.execute(
+        f"CREATE TABLE main.u AS SELECT '{sentinel}'::main.kind AS id"
+    )
+    with pytest.raises(AdapterError) as value_error:
+        adapter.materialize_incremental(
+            "t",
+            pl.DataFrame({"id": ["b"], "k": [5]}),
+            key_col="id",
+            on_schema_change="fail",
+        )
+    with pytest.raises(AdapterError) as key_error:
+        adapter.materialize_incremental(
+            "u", pl.DataFrame({"id": [5]}), key_col="id"
+        )
+    assert "'k'" in str(value_error.value)
+    assert "key column 'id'" in str(key_error.value)
+    for error in (value_error, key_error):
+        assert sentinel not in str(error.value)

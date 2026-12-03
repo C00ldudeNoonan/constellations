@@ -1319,6 +1319,27 @@ class TypeDrift:
     existing_type: str
     staged_type: str
 
+    @property
+    def existing_label(self) -> str:
+        return diagnostic_type_name(self.existing_type)
+
+    @property
+    def staged_label(self) -> str:
+        return diagnostic_type_name(self.staged_type)
+
+
+def diagnostic_type_name(type_name: str) -> str:
+    """The type with its parameters removed, safe to put in an error.
+
+    A parameterized type can carry values (`ENUM('label')`) or field names
+    (`STRUCT(a INTEGER)`), and errors reach `run_results.json`; only the leading
+    type name is kept (`ENUM`, `STRUCT`, `DECIMAL`)."""
+    head, paren, _ = type_name.partition("(")
+    if not paren:
+        return type_name
+    tail = "[]" if type_name.rstrip().endswith("]") else ""
+    return head.strip() + tail
+
 
 def find_type_drift(
     existing_types: Mapping[str, str],
@@ -1369,8 +1390,8 @@ def plan_schema_change(
         if drift.column == key_col:
             raise AdapterError(
                 f"Incremental key column '{drift.column}' of '{table}' changed "
-                f"type: the target has {drift.existing_type} but the batch has "
-                f"{drift.staged_type}. Run with --full-refresh to rebuild the "
+                f"type: the target has {drift.existing_label} but the batch has "
+                f"{drift.staged_label}. Run with --full-refresh to rebuild the "
                 "target under the new type."
             )
     new = [c for c in staging_cols if c not in existing_cols]
@@ -1386,7 +1407,7 @@ def plan_schema_change(
                 f"removed columns {removed}" if removed else "",
                 "type changes "
                 + ", ".join(
-                    f"'{d.column}' (target {d.existing_type}, batch {d.staged_type})"
+                    f"'{d.column}' (target {d.existing_label}, batch {d.staged_label})"
                     for d in type_drift
                 )
                 if type_drift

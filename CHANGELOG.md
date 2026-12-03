@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- On Windows, a directory junction is now treated as a link. The local source walk and the fetch fallback
+  guarded with `is_symlink()` and `S_ISLNK`, which are both False for a junction, so a junction inside a
+  source (`data/link` to a folder outside the project) was descended: files outside the source root were
+  discovered, hashed, copied and sent to providers without `external: true`, where the same layout with a
+  symlink is a configuration error. `stel run --watch` followed one too, recording outside files and, for a
+  junction to its own ancestor, walking 32 levels deep in one poll. A junction (any reparse point whose tag
+  redirects; OneDrive-style placeholders are unaffected) is now refused or skipped exactly like a symlink
+  (`paths.is_link_stat`, issue #851, ALE-883, theme ALE-854).
 - `llm:` and field configuration is rejected at load when the executor could not
   run it, instead of failing or corrupting data later: `row_id_field` equal to
   `ordinal_field` (or `id_field`), which collapsed a fan-out's child key and let

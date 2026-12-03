@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from ..config.loader import ConfigError
 from ..config.source import SourceConfig, validate_file_pattern
 from ..hashing import HASH_DIGEST_SIZE
-from ..paths import resolve_within_project
+from ..paths import entry_is_link, is_link_stat, resolve_within_project
 from ..versioning import compute_document_id
 from .base import DocumentRef, DocumentSource, SourceError, SourceScan
 
@@ -211,7 +211,7 @@ def _walk_fd(
 
 def _open_path_checked(path: Path) -> tuple[int, os.stat_result]:
     before = path.lstat()
-    if stat.S_ISLNK(before.st_mode):
+    if is_link_stat(before):
         raise OSError(f"refusing to follow symlink: {path}")
     if not stat.S_ISREG(before.st_mode):
         raise OSError(f"refusing to open non-regular file: {path}")
@@ -235,7 +235,7 @@ def _walk_path(
     include_hash: bool,
 ) -> Iterator[_MatchedFile]:
     before = directory.lstat()
-    if stat.S_ISLNK(before.st_mode) or not stat.S_ISDIR(before.st_mode):
+    if is_link_stat(before) or not stat.S_ISDIR(before.st_mode):
         raise ConfigError(
             f"Source '{source.name}' directory changed or became a symlink "
             f"during discovery: {directory}"
@@ -243,7 +243,7 @@ def _walk_path(
     with os.scandir(directory) as entries:
         after = directory.lstat()
         if (
-            stat.S_ISLNK(after.st_mode)
+            is_link_stat(after)
             or not stat.S_ISDIR(after.st_mode)
             or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
         ):
@@ -257,7 +257,7 @@ def _walk_path(
             matches = _matches(child_parts, pattern_parts)
             descend = _could_match_descendant(child_parts, pattern_parts)
 
-            if entry.is_symlink():
+            if entry_is_link(entry):
                 if matches or descend:
                     raise _symlink_error(
                         source,
@@ -405,7 +405,7 @@ def _open_ref_fd(ref: DocumentRef) -> int:
         for part in relative_parts[:-1]:
             current /= part
             current_stat = current.lstat()
-            if stat.S_ISLNK(current_stat.st_mode) or not stat.S_ISDIR(
+            if is_link_stat(current_stat) or not stat.S_ISDIR(
                 current_stat.st_mode
             ):
                 raise SourceError(

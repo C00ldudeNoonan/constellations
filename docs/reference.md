@@ -194,7 +194,7 @@ path, or a symlink) is a configuration error (exit 2):
 |---|---|---|
 | `source.path` | yes | `external: true` on the source |
 | `source.file_pattern` | relative only; absolute paths and `..` are rejected | none |
-| matched local source files | must stay below the resolved source root; symlinks are not followed | none |
+| matched local source files | must stay below the resolved source root; symlinks and Windows junctions are not followed | none |
 | `ml.artifact.path` | yes | `external: true` on the artifact block |
 | `source-paths` / `model-paths` / `transform-paths` / `target-path` | always | none |
 | model-level llm `cache_path` | always | put it in profiles.yml instead |
@@ -208,7 +208,9 @@ sources:
 ```
 
 `external: true` permits the declared source root outside the project. It does
-not permit pattern traversal or symlinked source files. Local discovery hashes
+not permit pattern traversal or symlinked source files. A Windows directory
+junction (any reparse point that redirects to another path) counts as a symlink:
+it is refused where a symlink is refused and skipped where one is skipped. Local discovery hashes
 through no-follow file descriptors where the platform supports them; fetches
 are verified snapshots in per-run scratch space, so a path swap after discovery
 does not change the bytes sent to a parser or remote model.
@@ -590,7 +592,8 @@ for recovery.
 
 - `--watch` on `run` polls the source paths once a second and re-runs when a
   file under them is created, modified or deleted, once the tree has been quiet
-  for one interval. Symlinks inside a watched path are not followed. Ctrl-C to
+  for one interval. Symlinks and Windows junctions inside a watched path are not
+  followed. Ctrl-C to
   stop.
 - `--threads N` parallelizes per-document extraction within an extraction
   model. Most useful for PDF / LLM / HTML (I/O- or API-bound). The LLM cache

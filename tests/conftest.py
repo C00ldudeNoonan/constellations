@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -114,3 +117,31 @@ def _restore_nlp_provider_registry() -> Iterator[None]:
         nlp_registry._INCOMPATIBLE_PLUGINS.clear()
         nlp_registry._INCOMPATIBLE_PLUGINS.update(incompatible)
         nlp_registry._DISCOVERY_COMPLETE = complete
+
+
+@pytest.fixture
+def make_junction() -> Iterator[Callable[[Path, Path], None]]:
+    """Create a Windows directory junction (no privilege needed); skip elsewhere.
+
+    A junction is a reparse point that `is_symlink()` and `S_ISLNK` both report
+    as False (issue #851). Each is removed with `os.rmdir`, which drops the link
+    without touching its target, never `rmtree` through it.
+    """
+    made: list[Path] = []
+
+    def make(link: Path, target: Path) -> None:
+        if sys.platform != "win32":
+            pytest.skip("directory junctions exist only on Windows")
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip("could not create a directory junction")
+        made.append(link)
+
+    yield make
+    for link in made:
+        if link.exists(follow_symlinks=False):
+            os.rmdir(link)

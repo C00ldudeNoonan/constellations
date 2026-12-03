@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `stel concept-cloud --serve` no longer runs a governed lookup for a cross-site request that carries no `Origin` (#868, ALE-886). A browser sends no `Origin` on a no-cors GET (`<img src>`) or a navigation, so another page open in the operator's browser could trigger a store read, a query embedding and a query-log row as the operator. The sentence endpoint now answers only a request labelled `Sec-Fetch-Site: same-origin` and refuses everything else, including a missing header, with 403 before any lookup runs; the artifact page and health probe are unchanged. A browser too old to send `Sec-Fetch-Site` can no longer use the viewer's "Show me a sentence" button. No backend fingerprint moves.
 - `stel docs generate` no longer trusts `target/manifest.json` (#865, ALE-885). It wrote one page per model to `model_<name>.html` with the name read straight from the file, so a manifest naming a model `x/../../../ESCAPED` (a repository can ship one) created an `.html` file outside `target/docs`. Every model name is now validated as a model name, and the resolved page path must sit directly inside the docs directory, before any page is written. A malformed manifest or `run_results.json` (wrong shape, entry without `model_name`, unreadable JSON) is a `DocsError` rather than a `KeyError` or traceback. No backend fingerprint moves.
 
 ## v0.29.0 - 2026-12-03

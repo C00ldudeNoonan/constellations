@@ -14,7 +14,8 @@ started the command is the principal, and `ContextService`'s default
 therefore a single-operator tool and not a multi-user server, and the
 boundary is enforced rather than documented: the bind address is loopback and
 cannot be configured, the `Host` header must name loopback, a cross-origin
-`Origin` is refused, and no CORS header is ever emitted.
+`Origin` is refused, the lookup answers only a request the browser labels
+`Sec-Fetch-Site: same-origin`, and no CORS header is ever emitted.
 """
 from __future__ import annotations
 
@@ -55,6 +56,14 @@ _ALLOWED_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
 
 _HEALTH_PATH = "/_stel/source/health"
 _SOURCE_PATH = "/_stel/source"
+
+# The one value of `Sec-Fetch-Site` the lookup answers. A browser sends no
+# `Origin` on a no-cors GET (`<img src>`, a navigation), so the `Origin` check
+# alone lets another page trigger a governed lookup as the operator; the
+# `Sec-Fetch-Site` header is set by the browser and cannot be forged by page
+# script. A missing header (a non-browser client, or a browser too old to send
+# it) is refused as well: the lookup fails closed (issue #868).
+_SAME_ORIGIN = "same-origin"
 
 # Preference order for the retrieval mode. Resolved once at startup against
 # what the model actually declares, rather than per request: a model that
@@ -220,6 +229,10 @@ def _handler_class(endpoint: _Endpoint, html: bytes) -> type[BaseHTTPRequestHand
                 )
                 return
             if parsed.path == _SOURCE_PATH:
+                if self.headers.get("Sec-Fetch-Site") != _SAME_ORIGIN:
+                    # The value is not echoed: it is untrusted request text.
+                    self._refuse(HTTPStatus.FORBIDDEN, "cross-site request")
+                    return
                 self._serve_sentence(parse_qs(parsed.query))
                 return
             self._refuse(HTTPStatus.NOT_FOUND, "no such path")

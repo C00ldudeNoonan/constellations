@@ -45,6 +45,12 @@ page as same-origin), and a cross-origin `Origin` is refused outright, because
 CORS stops another page *reading* the reply but the request would still have
 run — and running it means a warehouse read and a query-log row attributed to
 the operator.
+`Origin` alone is not enough: a browser sends none on a no-cors GET
+(`<img src>`) or a navigation, so the lookup endpoint additionally requires
+`Sec-Fetch-Site: same-origin`, a header page script cannot forge, and refuses a
+missing one (a per-session token in the page was the alternative; the header
+needs no state). The page and health probe stay open to `none`, since an
+operator types the address (#868).
 
 **The endpoint takes a concept id, not query text.** The search string is
 looked up in the bundle the server is serving, so the closed set of concepts

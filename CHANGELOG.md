@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- An extraction model with one `relationships` test to another model no longer
+  skips its source scan as `unchanged`. The unchanged-parent skip counted the test
+  target among the model's data parents, so while that target was unchanged new,
+  edited and deleted source documents were never picked up (and a guarded
+  deletion never surfaced). The skip now reads only declared inputs (`source:`,
+  `depends_on:`) and never applies to an extraction model or one reading a raw
+  source; test-only edges (relationship, drift, golden, canary) are ignored
+  (issue #848, ALE-856, theme ALE-854). A model affected by this should re-run;
+  the next run re-scans its source.
 - On Windows, a directory junction is now treated as a link. The local source walk and the fetch fallback
   guarded with `is_symlink()` and `S_ISLNK`, which are both False for a junction, so a junction inside a
   source (`data/link` to a folder outside the project) was descended: files outside the source root were

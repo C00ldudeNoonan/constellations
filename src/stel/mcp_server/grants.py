@@ -56,6 +56,10 @@ GRANT_COLUMNS = (SUBJECT_COLUMN, ATTRIBUTE_COLUMN, VALUE_COLUMN)
 # failing as drift. That is also why the read below asks for every column
 # instead of projecting `GRANT_COLUMNS`: a projection naming `operator` would
 # turn a three-column relation into a configuration error on upgrade.
+# The row columns the claims provider binds whether or not the context model
+# declares them (issue #857). Grants of the same name decide them here.
+TENANT_COLUMN = "tenant_id"
+ACCESS_GROUPS_COLUMN = "access_groups"
 OPERATOR_COLUMN = "operator"
 OPERATOR_EQUAL = "eq"
 OPERATOR_BETWEEN = "between"
@@ -491,7 +495,49 @@ class GrantAuthorizationProvider:
                 continue
             if not isinstance(value, str) or value not in allowed:
                 return False
-        return True
+        return _contract_columns_permit(granted, row, attributes)
+
+
+def _contract_columns_permit(
+    granted: Mapping[str, _AttributeGrant],
+    row: Mapping[str, Any],
+    attributes: Sequence[PolicyAttribute],
+) -> bool:
+    """Hold a row's own `tenant_id` and `access_groups` to the subject's grants.
+
+    A governed row carries those two columns whether or not the context model
+    declares them as policy attributes, and the claims provider binds them
+    unconditionally. Rechecking only the declared attributes let a model that
+    declared `access_groups` alone serve tenant B's rows to a subject granted
+    that group (issue #857). A column the model declares was already decided by
+    the loop in `can_read`, so only the undeclared ones are decided here, by
+    the grant of the same name. No such grant means no access: stel cannot
+    prove a restriction it holds no entitlement for, and an absent grant is
+    not a public one.
+
+    This is a recheck only. The search prefilter still compiles from the
+    declared attributes, so the store is not asked about a column it may not
+    carry; such a row is returned by the store and refused here.
+    """
+    declared = {attribute.name for attribute in attributes}
+    tenant_id = row.get(TENANT_COLUMN)
+    if TENANT_COLUMN not in declared and isinstance(tenant_id, str) and tenant_id:
+        held = granted.get(TENANT_COLUMN)
+        if held is None or held.interval is not None or tenant_id not in held.values:
+            return False
+    row_groups = row.get(ACCESS_GROUPS_COLUMN)
+    groups = (
+        {value for value in row_groups if isinstance(value, str) and value}
+        if isinstance(row_groups, list | tuple)
+        else set()
+    )
+    if ACCESS_GROUPS_COLUMN not in declared and groups:
+        held = granted.get(ACCESS_GROUPS_COLUMN)
+        if held is None or held.interval is not None:
+            return False
+        if not groups.intersection(held.values):
+            return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)

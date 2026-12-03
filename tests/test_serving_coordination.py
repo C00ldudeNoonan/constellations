@@ -9,9 +9,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
 from stel.adapters import StateScope, create_adapter, parse_warehouse_config
+from stel.cli import cli
+from stel.config import load_project
 from stel.config.profile import WarehouseConfig
+from stel.profile import resolve_profile
 from stel.retrieval import (
     PUBLISHER_FENCING_FEATURES,
     RetrievalError,
@@ -21,8 +25,10 @@ from stel.retrieval import (
     ServingNotReadyError,
     StaleServingLeaseError,
     StoreRole,
+    create_store,
 )
 from stel.retrieval.coordination import (
+    LEDGER_TABLE,
     RECOVERY_ERROR_CODE,
     STATUS_DEGRADED,
     STATUS_FAILED,
@@ -32,8 +38,11 @@ from stel.retrieval.coordination import (
     STATUS_UNPUBLISHED,
     validate_safe_error_code,
 )
+from stel.retrieval.duckdb import DuckDBStore
 from stel.retrieval.group_pins import GroupPinRequest, pin_group
 from stel.retrieval.lancedb import LanceDBStore
+from stel.runner import RunError, run_project
+from stel.search import SearchError, SearchMode, SearchRequest, search
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
@@ -1065,12 +1074,8 @@ def _use_duckdb_store(project: Path) -> None:
     )
 
 
-def _served_store_generation(project: Path) -> str:
-    """The physical generation of the collection readers resolve to now."""
-    from stel.config import load_project
-    from stel.profile import resolve_profile
-    from stel.retrieval import create_store
-
+def _open_served_store(project: Path) -> tuple[Any, str]:
+    """The project's retrieval store and the collection readers resolve to."""
     project_config, _sources, models = load_project(project)
     model = next(item for item in models if item.name == "release_search")
     resolved = resolve_profile(project_config, project)
@@ -1081,12 +1086,18 @@ def _served_store_generation(project: Path) -> str:
         project_name=project_config.name,
         target_name=resolved.target_name,
         alias=alias,
-        role=StoreRole.INSPECT,
+        role=StoreRole.PUBLISH,
     )
     entry = _ledger_status(project)
     collection = entry.active_collection or store.physical_collection(
         model.search.collection or model.name
     )
+    return store, collection
+
+
+def _served_store_generation(project: Path) -> str:
+    """The physical generation of the collection readers resolve to now."""
+    store, collection = _open_served_store(project)
     with store:
         metadata = store.inspect_collection(collection)
     assert metadata is not None
@@ -1103,7 +1114,8 @@ def _add_document(project: Path) -> None:
                 "category": "prices",
                 "tenant": "research",
             }
-        )
+        ),
+        encoding="utf-8",
     )
 
 
@@ -1121,12 +1133,6 @@ def test_a_failed_in_place_publish_after_a_landed_write_still_answers_queries(
     failure now re-pins the ledger to what the store holds, and status and
     admission agree.
     """
-    from click.testing import CliRunner
-
-    from stel.cli import cli
-    from stel.retrieval.duckdb import DuckDBStore
-    from stel.runner import RunError, run_project
-    from stel.search import SearchMode, SearchRequest, search
 
     store_class = {"lancedb": LanceDBStore, "duckdb": DuckDBStore}[store_type]
     project = _write_project(tmp_path)
@@ -1184,12 +1190,6 @@ def test_recover_after_a_killed_in_place_publish_restores_queries(
     mismatch. Recovery on a store that promises interrupted writes leave the
     collection sound re-pins the ledger to what the store holds.
     """
-    from click.testing import CliRunner
-
-    from stel.cli import cli
-    from stel.retrieval.duckdb import DuckDBStore
-    from stel.runner import run_project
-    from stel.search import SearchMode, SearchRequest, search
 
     store_class = {"lancedb": LanceDBStore, "duckdb": DuckDBStore}[store_type]
     project = _write_project(tmp_path)
@@ -1228,6 +1228,58 @@ def test_recover_after_a_killed_in_place_publish_restores_queries(
         project,
         SearchRequest(model="release_search", query="inflation", mode=SearchMode.TEXT),
     ).results
+
+
+@pytest.mark.parametrize("store_type", ["lancedb", "duckdb"])
+@pytest.mark.parametrize("damage", ["missing_collection", "other_configuration"])
+def test_recover_does_not_advertise_a_collection_a_reader_would_refuse(
+    tmp_path: Path, store_type: str, damage: str
+) -> None:
+    """Issue #850 review. Recovery that cannot vouch for the collection (gone,
+    or stamped for another configuration) used to leave the carried-forward
+    generation on a `degraded` row, so status said serving while every query
+    failed. It now leaves the scope `failed`, and a query agrees.
+    """
+    project = _write_project(tmp_path)
+    if store_type == "duckdb":
+        _use_duckdb_store(project)
+    run_project(project)
+    if damage == "missing_collection":
+        store, collection = _open_served_store(project)
+        with store:
+            assert store.drop_collection(collection)
+    else:
+        resolved = resolve_profile(load_project(project)[0], project)
+        with create_adapter(resolved.warehouse, project_dir=project) as adapter:
+            coordinator = ServingCoordinator(adapter, ensure_schema=True)
+            adapter.execute(
+                f"UPDATE {coordinator._ref(LEDGER_TABLE)} "
+                "SET config_fingerprint = 'another-configuration'"
+            )
+
+    recovered = CliRunner().invoke(
+        cli,
+        [
+            "serving",
+            "recover",
+            "release_search",
+            "--owner-terminated",
+            "--target",
+            "dev",
+            "--project-dir",
+            str(project),
+        ],
+    )
+    assert recovered.exit_code == 0, recovered.output
+    entry = _ledger_status(project)
+    assert entry.status == STATUS_FAILED
+    assert entry.active_generation is None
+    assert "status=failed" in recovered.output
+    with pytest.raises(SearchError):
+        search(
+            project,
+            SearchRequest(model="release_search", query="inflation", mode=SearchMode.TEXT),
+        )
 
 
 def test_crashed_publisher_requires_explicit_recovery(tmp_path: Path) -> None:

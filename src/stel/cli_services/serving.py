@@ -289,7 +289,8 @@ def _repin_recovered_generation(
     row whole, the collection is sound and only partly updated, so the ledger
     is re-pinned to what the store holds now. Never on a store without that
     promise, and never when the collection is unreadable or stamped for a
-    different configuration: those stay as recovery left them.
+    different configuration: those are left `failed`, so status never
+    advertises a generation admission would refuse.
     """
     from ..retrieval import RetrievalError, RetrievalFeature, StoreRole, create_store
 
@@ -311,12 +312,12 @@ def _repin_recovered_generation(
         with store:
             metadata = store.inspect_collection(collection)
     except RetrievalError:
-        return entry
-    if (
-        metadata is None
-        or metadata.config_fingerprint != entry.config_fingerprint
-        or metadata.physical_generation == entry.active_generation
-    ):
+        metadata = None
+    if metadata is None or metadata.config_fingerprint != entry.config_fingerprint:
+        # Nothing a reader would accept: say so rather than advertise it.
+        coordinator.fail_recovered_scope(resolution.scope, fencing_token=entry.fencing_token)
+        return coordinator.status(resolution.scope)
+    if metadata.physical_generation == entry.active_generation:
         return entry
     coordinator.repin_active_generation(
         resolution.scope,

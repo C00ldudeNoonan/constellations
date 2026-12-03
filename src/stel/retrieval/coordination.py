@@ -1473,6 +1473,27 @@ class ServingCoordinator:
             and entry.active_generation == generation
         )
 
+    def fail_recovered_scope(self, scope: StateScope, *, fencing_token: int) -> None:
+        """Withdraw the generation `recover` carried forward, leaving `failed`.
+
+        For a recovered scope whose collection cannot be vouched for (missing,
+        unreadable, or stamped for another configuration): a reader would
+        refuse it, so the ledger must not advertise it (issue #850). The
+        collection pointer stays, as it does for any failed scope, so a
+        republish and the retirement sweep still know what is out there.
+        Conditional on the fence `recover` wrote and on no claim being held.
+        """
+        self._adapter.execute(
+            f"""
+            UPDATE {self._ref(LEDGER_TABLE)}
+            SET active_generation = NULL, config_fingerprint = NULL,
+                activated_epoch = NULL, status = ?
+            WHERE model_name = ? AND stage = ? AND target_identity = ?
+              AND fencing_token = ? AND publication_id IS NULL
+            """,
+            [STATUS_FAILED, *self._scope_params(scope), fencing_token],
+        )
+
     def _refuse_unless_owner_provably_dead(self, scope: StateScope) -> None:
         """Let recovery through without confirmation only for a dead local owner."""
         entry = self.status(scope)

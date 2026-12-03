@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `--reprocess-all` no longer leaves superseded children behind in chunk
+  models and incremental Python transforms. Both stages found the parents whose
+  old children to delete by looking in the skip view, which the flag empties,
+  so a changed document or shrunk parent kept its stale rows (and the state
+  advanced past them). They now read the full prior state, so the table equals
+  a fresh build (issue #841).
+
 ## v0.28.0 - 2026-12-02
 
 - The reprocess guard now catches a re-key that an earlier job made. An embed

@@ -11,7 +11,7 @@ import duckdb
 import pytest
 
 from stel.backends import BaseBackend, ExtractionResult
-from stel.backends.base import BatchExtractionOutput
+from stel.backends.base import BatchExtractionOutput, FieldsValidator
 from stel.budget import BudgetGuard
 from stel.config.loader import ConfigError
 from stel.config.model import ExtractionConfig, ModelConfig
@@ -306,8 +306,9 @@ class _BatchBackend(BaseBackend):
         options: dict[str, Any],
         *,
         budget: BudgetGuard | None = None,
+        validate: FieldsValidator | None = None,
     ) -> BatchExtractionOutput:
-        del options, budget
+        del options, budget, validate
         self.output = BatchExtractionOutput(
             [ExtractionResult({"content": path.read_text()}) for path in paths],
             {"batch_submissions": 1},

@@ -697,6 +697,7 @@ def test_resolve_batch_item_synthesizes_failure_from_item_usage() -> None:
     resolved = cast(Any, LLMBackend)._resolve_batch_item(
         item,
         cache_path=None,
+        validate=None,
         cache_key="key",
         model="stub-small",
         content_hash="content",

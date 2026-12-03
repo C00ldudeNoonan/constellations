@@ -45,7 +45,7 @@ from ..providers import (
     sanitized_provider_error,
     validate_batch_job_id,
 )
-from .base import BaseBackend, BatchExtractionOutput, ExtractionResult
+from .base import BaseBackend, BatchExtractionOutput, ExtractionResult, FieldsValidator
 from .options import LLMBackendOptions, validate_llm_numeric_options
 from .registry import register
 
@@ -69,6 +69,18 @@ _POLL_BACKOFF_FACTOR = 1.5
 # Submitted-job records older than this are unrecoverable provider-side and
 # only accumulate; prune on the next job write.
 _STALE_JOB_DAYS = 30
+
+
+class ResponseRejectedError(Exception):
+    """A provider response failed the caller's validation (issue #849).
+
+    Carries the billed usage so the batch budget still accounts for the call.
+    The message is the validator's, which must not quote response values.
+    """
+
+    def __init__(self, message: str, failure: InferenceFailure) -> None:
+        super().__init__(message)
+        self.failure = failure
 
 
 class BatchCancelledError(RuntimeError):
@@ -192,6 +204,7 @@ class LLMBackend(BaseBackend):
         options: dict[str, Any],
         *,
         budget: BudgetGuard | None,
+        validate: FieldsValidator | None = None,
     ) -> ExtractionResult:
         options = self.parse_options(options)
         validate_llm_numeric_options(options)
@@ -237,6 +250,7 @@ class LLMBackend(BaseBackend):
             max_retries=int(options.get("max_retries", _DEFAULT_MAX_RETRIES)),
             max_concurrent=int(options.get("max_concurrent", _DEFAULT_MAX_CONCURRENT)),
             budget=budget,
+            validate=validate,
         )
         return ExtractionResult(fields=fields, metrics=usage)
 
@@ -261,6 +275,7 @@ class LLMBackend(BaseBackend):
         options: dict[str, Any],
         *,
         budget: BudgetGuard | None = None,
+        validate: FieldsValidator | None = None,
     ) -> BatchExtractionOutput:
         """Native batch extraction in deterministic bounded partitions.
 
@@ -388,6 +403,7 @@ class LLMBackend(BaseBackend):
                     resolved = self._resolve_batch_item(
                         items.get(f"req-{j}"),
                         cache_path=cache_path_obj,
+                        validate=validate,
                         cache_key=cache_key,
                         model=model,
                         content_hash=content_hash,
@@ -397,7 +413,10 @@ class LLMBackend(BaseBackend):
                     )
                     if isinstance(resolved, ExtractionResult):
                         partition_metrics.append(resolved.metrics)
-                    elif isinstance(resolved, ProviderError) and resolved.failure is not None:
+                    elif (
+                        isinstance(resolved, ProviderError | ResponseRejectedError)
+                        and resolved.failure is not None
+                    ):
                         # Billed failures consume budget and are reported like
                         # billed successes (issue #71).
                         failure = resolved.failure
@@ -442,7 +461,7 @@ class LLMBackend(BaseBackend):
                 options_fingerprint=options_fingerprint,
             )
             cached = (
-                _cache_get(cache_path_obj, cache_key)
+                _cache_get_valid(cache_path_obj, cache_key, validate)
                 if cache_path_obj is not None
                 else None
             )
@@ -469,6 +488,7 @@ class LLMBackend(BaseBackend):
         item: BatchInferenceItem | None,
         *,
         cache_path: Path | None,
+        validate: FieldsValidator | None,
         cache_key: str,
         model: str,
         content_hash: str,
@@ -498,6 +518,24 @@ class LLMBackend(BaseBackend):
             return RuntimeError("Provider batch returned an empty result")
         fields = dict(item.result.output)
         usage = item.result.usage.to_metrics()
+        if validate is not None:
+            # Before the cache write: a response the caller rejects must not be
+            # stored, or every later run replays it (issue #849). The batch is
+            # already billed, so the item fails with usage attached.
+            try:
+                validate(fields)
+            except Exception as error:
+                return ResponseRejectedError(
+                    str(error),
+                    InferenceFailure(
+                        error_code="invalid_response",
+                        usage=item.result.usage,
+                        billed_requests=1,
+                        provider=provider_name,
+                        model=model,
+                        implementation_identity=provider_identity,
+                    ),
+                )
         if cache_path is not None:
             _cache_put(
                 cache_path,
@@ -591,6 +629,7 @@ def extract_fields_with_usage(
     provider_options: Mapping[str, Any] | None = None,
     output_cardinality: str = "one",
     budget: BudgetGuard | None = None,
+    validate: FieldsValidator | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Like `extract_fields_from_text`, but also returns usage accounting
     (issue #75): api_calls, cache_hits, and token counts for the call. A cache
@@ -607,6 +646,12 @@ def extract_fields_with_usage(
     ``one`` returns a single object; ``many`` returns ``{"items": [...]}`` for
     the caller to unwrap. The default preserves the single-object extraction
     contract and its cache keys unchanged.
+
+    `validate` raises to reject a response (issue #849). It runs before the
+    cache write, so a rejected response is never stored and replayed, and on a
+    cache hit, where a failing entry (one an earlier release stored) is evicted
+    and the provider is called again. Its message must not quote response
+    values.
 
     When `budget` is present, a cache miss reserves the provider call before
     submitting it and settles measured usage before another response-capped
@@ -658,7 +703,7 @@ def extract_fields_with_usage(
 
     cache_path_obj = Path(cache_path) if cache_path is not None else None
     if cache_path_obj is not None:
-        cached = _cache_get(cache_path_obj, cache_key)
+        cached = _cache_get_valid(cache_path_obj, cache_key, validate)
         if cached is not None:
             return cached, {"api_calls": 0, "cache_hits": 1, **_ZERO_USAGE}
 
@@ -715,6 +760,10 @@ def extract_fields_with_usage(
         if reservation is not None:
             reservation.settle(usage)
 
+    if validate is not None:
+        # After settling (the call is billed whatever the verdict) and before
+        # the cache write, so a rejected response is never replayed.
+        validate(result_fields)
     if cache_path_obj is not None:
         _cache_put(
             cache_path_obj,
@@ -1307,6 +1356,38 @@ def _cache_get(path: Path, key: str) -> dict[str, Any] | None:
     finally:
         con.close()
     return json.loads(row[0]) if row else None
+
+
+def _cache_get_valid(
+    path: Path, key: str, validate: FieldsValidator | None
+) -> dict[str, Any] | None:
+    """A cached response, or None when absent or rejected by ``validate``.
+
+    A rejected entry is evicted: it would otherwise be replayed, identically
+    rejected, on every run until the cache file is deleted (issue #849).
+    """
+    cached = _cache_get(path, key)
+    if cached is None or validate is None:
+        return cached
+    try:
+        validate(cached)
+    except Exception:
+        _cache_delete(path, key)
+        return None
+    return cached
+
+
+def _cache_delete(path: Path, key: str) -> None:
+    if not path.exists():
+        return
+    with _CACHE_WRITE_LOCK:
+        con = duckdb.connect(str(path))
+        try:
+            con.execute("DELETE FROM llm_cache WHERE cache_key = ?", [key])
+        except duckdb.CatalogException:
+            pass
+        finally:
+            con.close()
 
 
 def _cache_put(

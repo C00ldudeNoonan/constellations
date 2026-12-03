@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- A provider response that fails a field's declared `data_type` no longer leaks
+  its values or poisons the response cache (#849). The cast error
+  from an `llm:` or `extraction:` model used to quote the offending values,
+  which are whatever the model wrote and can be lifted from a source document,
+  into `stel run`/`stel build` output and `target/run_results.json`; it now
+  names the model, the field, its declared type and a count of failing rows
+  (`field 'signed_on' (data_type date) in 1 of 1 row(s)`). The response was also
+  cached before it was type-checked, so with `llm.cache_path` set the next run
+  replayed the rejected response for free and failed identically until the cache
+  file was deleted. A response is now cached only after it passes the model's
+  shape and type check, on the interactive and native-batch paths; a cache entry
+  an earlier release stored that fails the check is evicted and re-requested.
+  A rejected `backend: llm` extraction document is a per-document error (it was
+  a model-level failure), and is retried on the next run. `BaseBackend` gains an
+  optional `validate` keyword on `extract_with_budget` and
+  `extract_batch_with_metrics`. Built-in backends' source fingerprints move for
+  that signature only and no output changes, so after upgrading run `stel plan`
+  and `stel adopt --select <model>` rather than reprocessing.
 - A failed in-place search publish that had already landed writes no longer leaves the
   scope reported as serving while every query is refused. The ledger pinned the store's
   generation identity from the last activation (LanceDB: table version and rows; DuckDB: rows

@@ -134,7 +134,7 @@ def _write_project(tmp_path: Path, *, retrieval_tests_yaml: str = "") -> Path:
             "      backend: json\n"
             "      options:\n"
             "        fields: [query_id, query_text, relevant_ids, required_ids, "
-            "excluded_ids]\n"
+            "excluded_ids, graded_relevance]\n"
             "    materialization: full\n"
             "    fields:\n"
             "      - {name: query_id, data_type: string}\n"
@@ -142,6 +142,7 @@ def _write_project(tmp_path: Path, *, retrieval_tests_yaml: str = "") -> Path:
             "      - {name: relevant_ids, data_type: json}\n"
             "      - {name: required_ids, data_type: json}\n"
             "      - {name: excluded_ids, data_type: json}\n"
+            "      - {name: graded_relevance, data_type: json}\n"
         )
     data = project / "data"
     data.mkdir()
@@ -538,6 +539,39 @@ def test_malformed_golden_json_field_raises_eval_error_with_context(
     )
     run_project(eval_project, select="search_golden")
     with pytest.raises(RetrievalEvalError, match=r"'q_broken'.*'relevant_ids'.*not valid JSON"):
+        run_retrieval_evaluation(eval_project)
+
+
+@pytest.mark.parametrize(
+    ("graded", "match"),
+    [
+        ('{"d_good": 1, "d_bad": -1}', r"'q_broken'.*'graded_relevance'.*'d_bad'.*non-negative"),
+        ('{"d_good": NaN}', r"'q_broken'.*'graded_relevance'.*'d_good'.*finite"),
+        ('{"d_good": 0}', r"'q_broken'.*'graded_relevance'.*no grade above 0"),
+    ],
+    ids=["negative", "nan", "all_zero"],
+)
+def test_unusable_grades_are_a_row_error_naming_the_row(
+    eval_project: Path, graded: str, match: str
+) -> None:
+    """A negative grade passed a failing gate, NaN wrote invalid JSON and
+    all-zero grades raised a bare ValueError (#876)."""
+    (eval_project / "golden").mkdir(exist_ok=True)
+    for f in (eval_project / "golden").glob("*.json"):
+        f.unlink()
+    (eval_project / "golden" / "q_broken.json").write_text(
+        json.dumps(
+            {
+                "query_id": "q_broken",
+                "query_text": "consumer prices",
+                "relevant_ids": '["d_good"]',
+                "graded_relevance": graded,
+            }
+        ),
+        encoding="utf-8",
+    )
+    run_project(eval_project, select="search_golden")
+    with pytest.raises(RetrievalEvalError, match=match):
         run_retrieval_evaluation(eval_project)
 
 

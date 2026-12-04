@@ -1604,7 +1604,7 @@ The referenced model's materialized rows carry:
 | `query_text` | for text/hybrid modes | query string |
 | `query_vector` | for vector/hybrid modes | precomputed vector (JSON array), bypassing the embedding provider so evaluation stays deterministic and offline-capable even for a real/hosted provider |
 | `relevant_ids` | no | JSON array of relevant IDs (binary relevance): record IDs, or document IDs when the test declares `granularity: document`. Absent/empty means "no ground truth for this query" — see below |
-| `graded_relevance` | no | JSON object mapping ID → non-negative grade, for NDCG. Defaults to grade 1 for each `relevant_ids` member when omitted |
+| `graded_relevance` | no | JSON object mapping ID → finite, non-negative grade, for NDCG; a negative or non-finite grade, or grades that are all zero beside non-empty `relevant_ids`, fails the evaluation naming the row. Defaults to grade 1 for each `relevant_ids` member when omitted |
 | `required_ids` | no | JSON array that must ALL appear in results — a hard policy assertion |
 | `excluded_ids` | no | JSON array that must NEVER appear — a hard policy assertion |
 | `filters` | no | JSON array of `{field, operator, value}`, composed as ordinary user filters |
@@ -1633,7 +1633,11 @@ granularity, since no request can fill them.
 
 `recall@k`, `precision@k`, `hit_rate@k`, `mrr@k`, and `ndcg@k` (graded, standard
 DCG/IDCG formulation) are pure functions over a ranked ID list and the golden
-row's relevance — no I/O. Two edge cases are explicit, not silently folded into
+row's relevance — no I/O. `precision@k` is the number of relevant results among
+the top k divided by **k**, not by the number of results returned (ADR-0072): a
+list shorter than k counts its missing slots as misses, so a query that returns
+one relevant row scores 0.1 at `precision@10`. `recall@k` divides by the number
+of relevant ids. Two edge cases are explicit, not silently folded into
 an ordinary score:
 
 - **No relevant labels** (`relevant_ids` empty): the query is diagnosed

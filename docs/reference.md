@@ -2662,6 +2662,9 @@ Every imported term, class and relation pairing keeps its source IRI as an
 `iri:` field, so a downstream graph can join on it. A hand-written term,
 class (`{name: ..., iri: ...}`) or relation may declare `iri:` too.
 
+A class expression with more than one `owl:unionOf` list, or a union list that loops, is a
+load error naming the file.
+
 `name:` on an `include:` entry overrides the derived name: a class or relation
 name otherwise comes from the IRI's local name, and a term label from its
 preferred label. Two IRIs that derive the same name, or a local name that is

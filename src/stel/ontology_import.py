@@ -357,7 +357,6 @@ class _Importer:
 
     def _class_members(self, nodes: Iterable[Node]) -> list[Node]:
         """Named classes, with an `owl:unionOf` blank node expanded to its members."""
-        from rdflib.collection import Collection
         from rdflib.term import BNode, URIRef
 
         members: list[Node] = []
@@ -365,10 +364,32 @@ class _Importer:
             if isinstance(node, URIRef):
                 members.append(node)
                 continue
-            union = self._graph.value(node, self._owl.unionOf) if isinstance(node, BNode) else None
-            if union is not None:
-                members.extend(m for m in Collection(self._graph, union) if isinstance(m, URIRef))
+            if isinstance(node, BNode):
+                members.extend(self._union_members(node))
         return members
+
+    def _union_members(self, node: Node) -> list[Node]:
+        """The named members of `node`'s one `owl:unionOf` list, else none."""
+        from rdflib.collection import Collection
+        from rdflib.term import URIRef
+
+        unions = sorted(self._graph.objects(node, self._owl.unionOf), key=str)
+        if not unions:
+            return []
+        if len(unions) > 1:
+            # Valid RDF, ill-formed OWL: `graph.value` would pick whichever list
+            # the store yields first, so the import would depend on file order.
+            raise self._error(
+                f"a class expression carries {len(unions)} `owl:unionOf` lists; "
+                "an expression takes exactly one"
+            )
+        try:
+            items = list(Collection(self._graph, unions[0]))
+        except ValueError:
+            # rdflib refuses a list whose `rdf:rest` chain loops; its text is
+            # not echoed, as for a parse error.
+            raise self._error("an `owl:unionOf` list is cyclic") from None
+        return [m for m in items if isinstance(m, URIRef)]
 
     # -- helpers ----------------------------------------------------------
 

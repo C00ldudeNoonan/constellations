@@ -567,7 +567,8 @@ def test_unusable_grades_are_a_row_error_naming_the_row(
                 "relevant_ids": '["d_good"]',
                 "graded_relevance": graded,
             }
-        )
+        ),
+        encoding="utf-8",
     )
     run_project(eval_project, select="search_golden")
     with pytest.raises(RetrievalEvalError, match=match):

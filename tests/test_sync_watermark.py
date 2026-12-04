@@ -138,6 +138,68 @@ def test_content_fingerprint_changes_on_a_direct_update_state_cannot_see(
         assert after_alter.fingerprint != after_delete.fingerprint
 
 
+def _fingerprint_after(
+    tmp_path: Path, rows_before: str, statement: str, *, columns: str = "a VARCHAR, b VARCHAR"
+) -> tuple[str, str]:
+    config = parse_warehouse_config(_duckdb_config(tmp_path))
+    with create_adapter(config, project_dir=tmp_path) as base_adapter:
+        adapter = cast(DuckDBAdapter, base_adapter)
+        docs = adapter.table_ref("docs")
+        adapter.connection.execute(f"CREATE TABLE {docs} ({columns})")
+        adapter.connection.execute(f"INSERT INTO {docs} VALUES {rows_before}")
+        before = adapter.table_content_fingerprint("docs")
+        adapter.connection.execute(statement.format(docs=docs))
+        after = adapter.table_content_fingerprint("docs")
+        assert before is not None and after is not None
+        return before.fingerprint, after.fingerprint
+
+
+def test_content_fingerprint_sees_last_column_values_swapped_between_rows(
+    tmp_path: Path,
+) -> None:
+    """Issue #882: `hash(t)` XORs the last column in independently of the
+    rest, so swapping it between two rows kept the fingerprint."""
+    before, after = _fingerprint_after(
+        tmp_path,
+        "('a.json', 'alpha one'), ('b.json', 'beta two')",
+        "UPDATE {docs} SET b = CASE a WHEN 'a.json' THEN 'beta two' ELSE 'alpha one' END",
+    )
+    assert before != after
+
+
+def test_content_fingerprint_sees_two_rows_moved_between_shared_values(
+    tmp_path: Path,
+) -> None:
+    """Issue #882: an even number of rows moved from one shared last-column
+    value to another cancelled out under XOR."""
+    before, after = _fingerprint_after(
+        tmp_path,
+        "('a', 'shared'), ('b', 'shared')",
+        "UPDATE {docs} SET b = 'final text'",
+    )
+    assert before != after
+
+
+def test_content_fingerprint_sees_a_column_rename(tmp_path: Path) -> None:
+    """Issue #882: the comment promised a schema change moves the fingerprint."""
+    before, after = _fingerprint_after(
+        tmp_path, "('a', 'x')", "ALTER TABLE {docs} RENAME COLUMN b TO c"
+    )
+    assert before != after
+
+
+def test_content_fingerprint_sees_a_column_retype(tmp_path: Path) -> None:
+    """Issue #882: INTEGER -> BIGINT renders identically, so only the declared
+    type can tell it happened."""
+    before, after = _fingerprint_after(
+        tmp_path,
+        "('a', 1)",
+        "ALTER TABLE {docs} ALTER COLUMN b SET DATA TYPE BIGINT",
+        columns="a VARCHAR, b INTEGER",
+    )
+    assert before != after
+
+
 # ─── the watermark table itself ──────────────────────────────────────────────
 
 

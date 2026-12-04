@@ -1068,10 +1068,12 @@ def _percentile(ordered: list[float], q: float) -> float:
     if lower == upper:
         return ordered[lower]
     fraction = position - lower
-    # a + (b - a) * f returns `a` exactly when a == b; `a*(1-f) + b*f` can land
-    # an ulp outside the data's own range on a constant column (#890).
+    # `a*(1-f) + b*f` cannot overflow for adjacent values of opposite sign
+    # (`b - a` can), but it can land an ulp outside [a, b] on a constant column;
+    # clamping into the neighbours keeps the quantile inside the data (#890).
     low = ordered[lower]
-    return low + (ordered[upper] - low) * fraction
+    high = ordered[upper]
+    return min(max(low * (1 - fraction) + high * fraction, low), high)
 
 
 def _stat_value(stat: str, values: list[Number], quantile: float | None) -> Number:

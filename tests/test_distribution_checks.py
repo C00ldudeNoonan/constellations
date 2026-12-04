@@ -77,6 +77,13 @@ def test_column_stat_quantile_of_a_constant_column_stays_in_range(tmp_path: Path
     assert _check(tmp_path, frame, spec).status == "pass"
 
 
+def test_column_stat_median_of_opposite_extremes_does_not_overflow(tmp_path: Path) -> None:
+    """#890 review: interpolating as `a + (b - a) * f` overflowed to inf here."""
+    frame = pl.DataFrame({"n": [-1e308, 1e308]})
+    spec = {"column_stat": {"column": "n", "stat": "median", "min": -1, "max": 1}}
+    assert _check(tmp_path, frame, spec).status == "pass"
+
+
 @pytest.mark.parametrize(
     ("bounds", "message_bounds"),
     [({"min": 0}, "[0, inf]"), ({"max": 10}, "[-inf, 10]"), ({"min": 0, "max": 10}, "[0, 10]")],

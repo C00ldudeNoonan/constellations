@@ -43,13 +43,15 @@ def recall_at_k(ranked_ids: Sequence[str], relevant_ids: set[str], k: int) -> fl
 
 
 def precision_at_k(ranked_ids: Sequence[str], relevant_ids: set[str], k: int) -> float:
+    """Relevant results in the top k, divided by k, not by how many came back.
+
+    A list shorter than k counts its missing slots as misses, so one relevant
+    result out of one returned is 1/10 at k=10, and a variant that returns less
+    cannot score higher for it (ADR-0072, #876)."""
     if k <= 0:
         raise ValueError("precision_at_k requires k > 0")
-    top_k = ranked_ids[:k]
-    if not top_k:
-        return 0.0
-    hits = sum(1 for rid in top_k if rid in relevant_ids)
-    return hits / len(top_k)
+    hits = sum(1 for rid in ranked_ids[:k] if rid in relevant_ids)
+    return hits / k
 
 
 def hit_rate_at_k(ranked_ids: Sequence[str], relevant_ids: set[str], k: int) -> float:

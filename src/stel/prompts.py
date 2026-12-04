@@ -44,7 +44,7 @@ PROMPT_SUFFIX = ".md"
 # Name and version are path segments, so they are restricted to a conservative
 # charset up front rather than sanitized later: a traversal or an absolute
 # path must fail at config load, not resolve to a file outside the project.
-_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 # The committed record of what each released version contained. Named `.lock`
@@ -85,7 +85,7 @@ class ResolvedPrompt:
 
 
 def validate_prompt_segment(value: str, *, label: str) -> str:
-    if not _SEGMENT.match(value):
+    if not _SEGMENT.fullmatch(value):
         raise ValueError(
             f"prompt {label} {value!r} is invalid: it becomes a path segment, "
             "so it must start with a letter or digit and contain only "

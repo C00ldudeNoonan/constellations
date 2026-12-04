@@ -81,6 +81,7 @@ history (issue #311).
 | [0069](0069-entity-neighborhoods-are-served-from-a-declared-edge-grain-authorized-per-context.md) | Entity neighborhoods are served from a declared `context_entity_edges` grain whose every edge names the context that asserts it, and an edge is returned and walked only when the caller may read that context | accepted |
 | [0070](0070-the-reprocess-guard-finds-a-cross-selection-rekey-by-comparing-ids-at-run-time.md) | The reprocess guard finds a cross-selection re-key by comparing an embed model's published ids with its upstream's at run time, not by a recorded fingerprint or a new-id threshold | accepted |
 | [0071](0071-grants-bind-a-rows-tenant-and-groups-whether-or-not-the-index-declares-them.md) | Under grants, a row's `tenant_id` and `access_groups` bind whether or not the index declares them | accepted |
+| [0072](0072-precision-at-k-divides-by-k-not-by-the-results-returned.md) | `precision@k` divides by k, not by the number of results returned | accepted |
 
 ## When to write one
 

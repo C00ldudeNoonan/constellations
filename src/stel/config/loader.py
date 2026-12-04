@@ -22,9 +22,11 @@ from .project import ProjectConfig
 from .source import SourceConfig, SourceFile
 from .vocabulary import VALUES_FROM_PATTERN, Vocabulary
 from .yaml_diagnostics import (
+    YAML_LOAD_FAILURES,
     ConfigPath,
     YamlDocument,
     YamlProvenance,
+    format_yaml_load_failure,
     format_yaml_parse_error,
     parse_yaml_document,
 )
@@ -165,7 +167,7 @@ class _RawModelFile(BaseModel):
     models: list[dict[str, Any]] = Field(default_factory=list)
 
 
-_AXIS_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_AXIS_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _expand_single_raw_model(
@@ -213,7 +215,7 @@ def _expand_single_raw_model(
         )
 
     for axis_name, values in for_each.items():
-        if not _AXIS_IDENT_RE.match(str(axis_name)):
+        if not _AXIS_IDENT_RE.fullmatch(str(axis_name)):
             raise ConfigError(
                 document.format_message(
                     path,
@@ -696,6 +698,8 @@ def _parse_yaml_with_document[T: BaseModel](
         load_error = ConfigError(
             f"Could not read YAML configuration file {path}: {e}"
         )
+    except YAML_LOAD_FAILURES as e:
+        load_error = ConfigError(format_yaml_load_failure(path, e))
     if load_error is not None:
         raise load_error
     assert document is not None

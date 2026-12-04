@@ -44,6 +44,13 @@ def test_precision_at_k_empty_top_k_is_zero_not_divide_by_zero() -> None:
     assert precision_at_k([], RELEVANT, 5) == 0.0
 
 
+def test_precision_at_k_divides_by_k_when_fewer_than_k_results() -> None:
+    """One relevant result out of one returned is 0.1 at k=10, not 1.0 (#876,
+    ADR-0072): returning less must not raise precision."""
+    assert precision_at_k(["b"], RELEVANT, 10) == pytest.approx(0.1)
+    assert precision_at_k(["b"], RELEVANT, 1) == 1.0
+
+
 def test_hit_rate_at_k() -> None:
     assert hit_rate_at_k(RANKED, RELEVANT, 1) == 0.0  # 'a' not relevant
     assert hit_rate_at_k(RANKED, RELEVANT, 2) == 1.0  # 'b' relevant

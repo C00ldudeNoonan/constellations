@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 # Tables stel manages internally (state, staging views, test-failure tables)
 # all live under these prefixes; user models must stay out of them.
@@ -64,7 +64,7 @@ LEGACY_GLOBAL_PROFILES_DIRNAME = ".dbt_ml"
 
 
 def validate_node_name(name: str, *, kind: str, reserve_internal: bool = False) -> str:
-    if not _IDENT_RE.match(name):
+    if not _IDENT_RE.fullmatch(name):
         raise ValueError(
             f"{kind} name {name!r} is invalid: names must start with a letter or "
             "underscore and contain only letters, digits, and underscores"

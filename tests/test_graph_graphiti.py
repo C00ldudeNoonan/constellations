@@ -94,7 +94,8 @@ def _records(out: Path, kind: str) -> list[dict[str, Any]]:
     return [
         json.loads(line)
         for shard in sorted((out / kind).rglob("*.graphiti.jsonl"))
-        for line in shard.read_text(encoding="utf-8").splitlines()
+        for line in shard.read_text(encoding="utf-8").split("\n")
+        if line
     ]
 
 
@@ -161,6 +162,76 @@ def test_loading_twice_leaves_one_copy(tmp_path: Path) -> None:
 
     assert len(_query(db, "MATCH (n:Entity) RETURN n.uuid AS u")) == 3
     assert len(_query(db, _FACT)) == 2
+
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+def test_a_line_separator_in_a_string_survives_the_round_trip(
+    tmp_path: Path, separator: str
+) -> None:
+    """ALE-889: the writer leaves U+0085, U+2028 and U+2029 raw in a string
+    (`ensure_ascii=False`) and the reader split on them with `splitlines()`, so
+    a validated export raised `JSONDecodeError` on load."""
+    out, db = tmp_path / "g", tmp_path / "store.kuzu"
+    links = _links(
+        [
+            {"document_id": f"d{separator}1", "mention_id": "m1", "canonical_id": f"A{separator}a"},
+            {"document_id": f"d{separator}1", "mention_id": "m2", "canonical_id": f"B{separator}b"},
+        ]
+    )
+    relations = _relations(
+        [
+            {
+                "relation_id": "r1", "document_id": f"d{separator}1",
+                "subject_mention_id": "m1", "object_mention_id": "m2",
+                "relation_type": f"rel{separator}x",
+            }
+        ]
+    )
+    _export(out, links, relations, graph_format="graphiti")
+
+    assert any(
+        separator in text
+        for shard in (out / NODES_DIRNAME).rglob("*.graphiti.jsonl")
+        for text in [shard.read_text(encoding="utf-8")]
+    )
+    result = _load(out, db)
+
+    assert (result.entities, result.edges) == (2, 1)
+    names = {row["n"] for row in _query(db, "MATCH (n:Entity) RETURN n.name AS n")}
+    assert names == {f"A{separator}a", f"B{separator}b"}
+
+
+def test_a_record_that_cannot_be_read_is_not_blamed_on_the_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ALE-889: a decode failure through `load_into_neo4j` was reported as "check
+    the URI, the credentials and that the server is reachable"."""
+    out = tmp_path / "g"
+    _two_documents(out)
+
+    class _Driver:
+        def __init__(self, *, uri: str, user: str, password: str, database: str) -> None:
+            pass
+
+        async def build_indices_and_constraints(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            pass
+
+    def broken(payload: bytes) -> Any:
+        raise json.JSONDecodeError("Unterminated string", "{secret record text", 3)
+        yield {}
+
+    monkeypatch.setattr("graphiti_core.driver.neo4j_driver.Neo4jDriver", _Driver)
+    monkeypatch.setattr("stel.graph_load.read_records", broken)
+
+    with pytest.raises(GraphLoadError) as raised:
+        load_into_neo4j(out, uri="bolt://x:7687", user="u", password="p", database=None)
+
+    message = str(raised.value)
+    assert "JSONDecodeError" in message and "0 complete document(s)" in message
+    assert "reachable" not in message and "secret record text" not in message
 
 
 def test_graphitis_temporal_fields_are_filled_as_documented(tmp_path: Path) -> None:

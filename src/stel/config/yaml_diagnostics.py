@@ -11,6 +11,13 @@ from yaml.nodes import MappingNode, Node, SequenceNode
 
 type ConfigPath = tuple[str | int, ...]
 
+# What PyYAML and the file decode raise that is not a `yaml.YAMLError`: a scalar
+# the resolver accepts but the constructor rejects (`0x_`, `2024-02-30`) is a
+# `ValueError`, undecodable bytes a `UnicodeDecodeError` (a `ValueError`), and
+# deeply nested flow collections a `RecursionError`. Callers turn these into
+# their own config error naming the file (issue #877).
+YAML_LOAD_FAILURES = (ValueError, RecursionError)
+
 
 @dataclass(frozen=True)
 class SourcePosition:
@@ -134,12 +141,12 @@ def parse_yaml_document(text: str) -> YamlDocument:
         root = loader.get_single_node()
         if root is None:
             return YamlDocument(data=None, _positions={})
-        _reject_duplicate_keys(loader, root, (), frozenset())
+        _reject_duplicate_keys(loader, root, (), set())
         data = loader.construct_document(root)  # type: ignore[no-untyped-call]
         positions: dict[ConfigPath, _PathPositions] = {}
         root_position = _source_position(root)
         positions[()] = _PathPositions(key=root_position, value=root_position)
-        _collect_positions(loader, root, (), positions, frozenset())
+        _collect_positions(loader, root, (), positions, set())
         return YamlDocument(data=data, _positions=positions)
     finally:
         loader.dispose()  # type: ignore[no-untyped-call]
@@ -161,16 +168,36 @@ def format_yaml_parse_error(path: Path, error: yaml.YAMLError) -> str:
     )
 
 
+def format_yaml_load_failure(path: Path, error: Exception) -> str:
+    """Name the file for a load failure that is not a `yaml.YAMLError`."""
+    if isinstance(error, UnicodeDecodeError):
+        return (
+            f"Could not decode {path} as UTF-8 (byte {error.start}): "
+            "configuration files must be saved as UTF-8 without a BOM"
+        )
+    if isinstance(error, RecursionError):
+        return f"Malformed YAML at {path}: nesting is too deep to parse"
+    # Never the exception text: a failed scalar construction quotes the scalar,
+    # and a tagged value (`api_key: !!int <secret>`) must not reach a diagnostic.
+    return (
+        f"Malformed YAML at {path}: a scalar could not be constructed "
+        f"({type(error).__name__}); check tagged values and dates"
+    )
+
+
 def _reject_duplicate_keys(
     loader: yaml.SafeLoader,
     node: Node,
     path: ConfigPath,
-    ancestors: frozenset[int],
+    visited: set[int],
 ) -> None:
+    # A visited set, not an ancestor set: an aliased node is one object reached
+    # by many paths, and re-walking it per path is exponential for nested
+    # aliases (issue #877). Its first path is the one reported.
     node_id = id(node)
-    if node_id in ancestors:
+    if node_id in visited:
         return
-    nested_ancestors = ancestors | {node_id}
+    visited.add(node_id)
 
     if isinstance(node, MappingNode):
         seen: set[Any] = set()
@@ -184,7 +211,7 @@ def _reject_duplicate_keys(
                     loader,
                     value_node,
                     path,
-                    nested_ancestors,
+                    visited,
                 )
                 continue
             key = loader.construct_object(key_node, deep=True)
@@ -204,7 +231,7 @@ def _reject_duplicate_keys(
                 loader,
                 value_node,
                 child_path,
-                nested_ancestors,
+                visited,
             )
         return
 
@@ -214,7 +241,7 @@ def _reject_duplicate_keys(
                 loader,
                 value_node,
                 (*path, index),
-                nested_ancestors,
+                visited,
             )
 
 
@@ -223,12 +250,12 @@ def _collect_positions(
     node: Node,
     path: ConfigPath,
     positions: dict[ConfigPath, _PathPositions],
-    ancestors: frozenset[int],
+    visited: set[int],
 ) -> None:
     node_id = id(node)
-    if node_id in ancestors:
+    if node_id in visited:
         return
-    nested_ancestors = ancestors | {node_id}
+    visited.add(node_id)
 
     if isinstance(node, MappingNode):
         for key_node, value_node in node.value:
@@ -245,7 +272,7 @@ def _collect_positions(
                 value_node,
                 child_path,
                 positions,
-                nested_ancestors,
+                visited,
             )
         return
 
@@ -259,7 +286,7 @@ def _collect_positions(
                 value_node,
                 child_path,
                 positions,
-                nested_ancestors,
+                visited,
             )
 
 

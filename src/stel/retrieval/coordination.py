@@ -1387,7 +1387,7 @@ class ServingCoordinator:
                    activated_epoch
             FROM {ledger}
             WHERE model_name = ? AND stage = ? AND target_identity = ?
-            ORDER BY fencing_token DESC
+            ORDER BY fencing_token DESC, row_id DESC
             LIMIT 1
             """,
             self._scope_params(scope),
@@ -1450,41 +1450,140 @@ class ServingCoordinator:
             """,
             self._scope_params(scope),
         )
-        # Rebuild the scope as exactly one row above every observed fence, so
-        # recovery also repairs a ledger corrupted by duplicate creation races.
+        self._rebuild_recovered_row(
+            scope,
+            status=STATUS_DEGRADED if active_generation else STATUS_FAILED,
+            active_generation=active_generation,
+            active_collection=active_collection,
+            config_fingerprint=config_fingerprint,
+            activated_epoch=activated_epoch,
+        )
+        return self.status(scope)
+
+    def _rebuild_recovered_row(
+        self,
+        scope: StateScope,
+        *,
+        status: str,
+        active_generation: str | None,
+        active_collection: str | None,
+        config_fingerprint: str | None,
+        activated_epoch: int | None,
+    ) -> None:
+        """Leave the scope as exactly one row above every observed fence.
+
+        The surviving row is rewritten in one UPDATE and only then are its
+        duplicates dropped (issue #884). Deleting the scope's rows and
+        inserting a rebuilt one were two autocommitted statements, so a
+        recovery stopped between them left the scope with no row, and the next
+        one found no pointers and failed the index, with the fence back at 1.
+        Now every interruption point leaves a row that carries the pointers
+        and a fence no lower than before, so running recovery again is always
+        safe. The same UPDATE leaves `mirror_generation`, `mirror_target` and
+        `mirrored_epoch` alone, so the record of which generation the mirror
+        holds survives, which `stel serving restore` needs.
+        """
+        ledger = self._ref(LEDGER_TABLE)
         rows = self._adapter.rows(
             f"""
-            SELECT COALESCE(MAX(fencing_token), 0) FROM {ledger}
+            SELECT row_id, fencing_token FROM {ledger}
             WHERE model_name = ? AND stage = ? AND target_identity = ?
+            ORDER BY fencing_token DESC, row_id DESC
             """,
             self._scope_params(scope),
         )
-        next_fence = int(rows[0][0]) + 1 if rows else 1
+        if not rows:
+            self._insert_recovered_row(
+                scope,
+                status=status,
+                active_generation=active_generation,
+                active_collection=active_collection,
+                config_fingerprint=config_fingerprint,
+                activated_epoch=activated_epoch,
+            )
+            return
+        keep_row_id, observed_fence = str(rows[0][0]), int(rows[0][1])
+        next_fence = observed_fence + 1
+        self._adapter.execute(
+            f"""
+            UPDATE {ledger}
+            SET fencing_token = ?, status = ?, safe_error_code = ?,
+                active_generation = ?, active_collection = ?,
+                config_fingerprint = ?, activated_epoch = ?,
+                publication_id = NULL, expected_code_version = NULL,
+                progress_note = NULL, state_swap_epoch = NULL,
+                query_drain_until_epoch = NULL, started_at = NULL,
+                rows_inserted = 0, rows_updated = 0, rows_skipped = 0,
+                rows_deleted = 0, completed_at = CURRENT_TIMESTAMP,
+                publisher_host = NULL, publisher_pid = NULL,
+                publisher_started_epoch = NULL, publisher_label = NULL,
+                publisher_heartbeat_epoch = NULL, publisher_namespace = NULL
+            WHERE model_name = ? AND stage = ? AND target_identity = ?
+              AND row_id = ? AND fencing_token = ?
+            """,
+            [
+                next_fence,
+                status,
+                RECOVERY_ERROR_CODE,
+                active_generation,
+                active_collection,
+                config_fingerprint,
+                activated_epoch,
+                *self._scope_params(scope),
+                keep_row_id,
+                observed_fence,
+            ],
+        )
+        landed = self._adapter.rows(
+            f"""
+            SELECT COUNT(*) FROM {ledger}
+            WHERE model_name = ? AND stage = ? AND target_identity = ?
+              AND row_id = ? AND fencing_token = ?
+            """,
+            [*self._scope_params(scope), keep_row_id, next_fence],
+        )
+        if not landed or int(landed[0][0]) != 1:
+            raise ServingBusyError(
+                "The serving ledger changed while it was being recovered; "
+                "run `stel serving recover` again"
+            )
         self._adapter.execute(
             f"""
             DELETE FROM {ledger}
             WHERE model_name = ? AND stage = ? AND target_identity = ?
+              AND row_id <> ?
             """,
-            self._scope_params(scope),
+            [*self._scope_params(scope), keep_row_id],
         )
+
+    def _insert_recovered_row(
+        self,
+        scope: StateScope,
+        *,
+        status: str,
+        active_generation: str | None,
+        active_collection: str | None,
+        config_fingerprint: str | None,
+        activated_epoch: int | None,
+    ) -> None:
+        """Recovery of a scope with no ledger row at all: a first row at fence 1."""
         self._adapter.execute(
             f"""
-            INSERT INTO {ledger} (
+            INSERT INTO {self._ref(LEDGER_TABLE)} (
                 model_name, stage, target_identity, row_id, fencing_token,
                 status, safe_error_code, active_generation, active_collection,
                 config_fingerprint, rows_inserted,
                 rows_updated, rows_skipped, rows_deleted, completed_at,
                 activated_epoch
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0,
+            SELECT ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 0, 0, 0, 0,
                    CURRENT_TIMESTAMP, ?
             FROM (SELECT 1) AS seed
             """,
             [
                 *self._scope_params(scope),
                 uuid4().hex,
-                next_fence,
-                STATUS_DEGRADED if active_generation else STATUS_FAILED,
+                status,
                 RECOVERY_ERROR_CODE,
                 active_generation,
                 active_collection,
@@ -1492,7 +1591,6 @@ class ServingCoordinator:
                 activated_epoch,
             ],
         )
-        return self.status(scope)
 
     def repin_active_generation(
         self, scope: StateScope, *, fencing_token: int, generation: str

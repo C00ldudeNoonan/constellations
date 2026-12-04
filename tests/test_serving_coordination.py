@@ -15,6 +15,7 @@ from stel.adapters import StateScope, create_adapter, parse_warehouse_config
 from stel.cli import cli
 from stel.config import load_project
 from stel.config.profile import WarehouseConfig
+from stel.execution.mirror import mirror_restore_refusal
 from stel.profile import resolve_profile
 from stel.retrieval import (
     PUBLISHER_FENCING_FEATURES,
@@ -2951,3 +2952,85 @@ def test_a_preserving_claim_keeps_the_generation_and_its_date(
     entry = coordinator.status(scope)
     assert entry.active_generation == "gen1"
     assert entry.activated_epoch == _ACTIVATED
+
+
+def _publish_and_mirror(coordinator: Any, scope: StateScope) -> None:
+    lease = coordinator.acquire_publish(
+        scope, expected_code_version="v1", config_fingerprint="cfg1"
+    )
+    coordinator.mark_ready(
+        lease,
+        active_generation="gen1",
+        config_fingerprint="cfg1",
+        counts=(2, 0, 0, 0),
+        active_collection="proj__dev__ctx__ga1b2",
+    )
+    query = coordinator.acquire_query(scope)
+    assert coordinator.record_mirror(query, mirror_target="s3://mirror/ctx")
+    coordinator.release_query(query)
+
+
+def test_recover_keeps_the_record_of_what_the_mirror_holds(coordinator: Any) -> None:
+    """`recover` then `restore` on a mirrored index (#884, COORD-03).
+
+    Recovery rebuilt the row from the pointers alone, so `mirror_generation`,
+    `mirror_target` and `mirrored_epoch` landed NULL and `stel serving
+    restore` refused with "no record of this mirror", although the mirror
+    holds the retained generation byte for byte.
+    """
+    scope = _scope()
+    _publish_and_mirror(coordinator, scope)
+    before = coordinator.status(scope)
+
+    entry = coordinator.recover(scope, owner_terminated=True)
+
+    assert entry.status == STATUS_DEGRADED
+    assert entry.active_generation == "gen1"
+    assert entry.mirror_generation == "gen1"
+    assert entry.mirror_target == "s3://mirror/ctx"
+    assert entry.mirrored_epoch == before.mirrored_epoch
+    assert mirror_restore_refusal(entry, mirror_target="s3://mirror/ctx") is None
+
+
+class _Interrupted(Exception):
+    pass
+
+
+@pytest.mark.parametrize("fail_on", [1, 2, 3])
+def test_a_recover_interrupted_at_any_statement_can_be_run_again(
+    coordinator: Any, monkeypatch: pytest.MonkeyPatch, fail_on: int
+) -> None:
+    """A stopped recovery never un-serves the index (#884, COORD-09).
+
+    It deleted the scope's row and inserted a rebuilt one as separate
+    statements, so stopping between them left no row: the second recovery
+    found no pointers, failed the index, and the fence went from 2 back to 1.
+    Every statement of a recovery is failed in turn here.
+    """
+    scope = _scope()
+    _publish_and_mirror(coordinator, scope)
+    fence_before = coordinator.status(scope).fencing_token
+
+    adapter = coordinator._adapter
+    real_execute = adapter.execute
+    calls: list[str] = []
+
+    def failing_execute(sql: str, *args: Any, **kwargs: Any) -> Any:
+        calls.append(sql)
+        if len(calls) == fail_on:
+            raise _Interrupted
+        return real_execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(adapter, "execute", failing_execute)
+    with pytest.raises(_Interrupted):
+        coordinator.recover(scope, owner_terminated=True)
+    monkeypatch.setattr(adapter, "execute", real_execute)
+
+    entry = coordinator.recover(scope, owner_terminated=True)
+
+    assert entry.status == STATUS_DEGRADED
+    assert entry.active_generation == "gen1"
+    assert entry.active_collection == "proj__dev__ctx__ga1b2"
+    assert entry.mirror_generation == "gen1"
+    assert entry.fencing_token > fence_before
+    assert entry.fencing_token <= fence_before + 2

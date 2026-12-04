@@ -291,6 +291,36 @@ def test_name_override_resolves_a_collision_and_names_a_relation(tmp_path: Path)
     ]
 
 
+def test_cyclic_union_list_is_a_config_error_naming_the_file(tmp_path: Path) -> None:
+    """ALE-890 (#891): rdflib raises a bare ValueError for a cyclic `rdf:rest`
+    chain, which escaped `load_project` as a traceback instead of a ConfigError."""
+    rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    turtle = (
+        "ex:A a owl:Class .\n"
+        "ex:r a owl:ObjectProperty ; rdfs:domain ex:A ; rdfs:range _:u .\n"
+        "_:u owl:unionOf _:l .\n"
+        f"_:l <{rdf}first> ex:A ; <{rdf}rest> _:l .\n"
+    )
+    _project(tmp_path, turtle, {"include": [f"{EX}A", f"{EX}r"]})
+    with pytest.raises(ConfigError, match=r"Ontology 'onto\.ttl': .*cyclic"):
+        load_project(tmp_path)
+
+
+def test_two_union_lists_on_one_node_are_refused_not_picked_by_store_order(
+    tmp_path: Path,
+) -> None:
+    """ALE-890 (#891): `graph.value` returned whichever list the store yielded
+    first, so the imported class depended on statement order."""
+    turtle = (
+        "ex:A a owl:Class .\nex:B a owl:Class .\nex:C a owl:Class .\n"
+        "ex:r a owl:ObjectProperty ; rdfs:domain ex:C ;"
+        " rdfs:range [ owl:unionOf ( ex:A ), ( ex:B ) ] .\n"
+    )
+    _project(tmp_path, turtle, {"include": [f"{EX}A", f"{EX}B", f"{EX}C", f"{EX}r"]})
+    with pytest.raises(ConfigError, match=r"Ontology 'onto\.ttl': .*2 `owl:unionOf` lists"):
+        load_project(tmp_path)
+
+
 def test_functional_property_imports_as_a_functional_relation(tmp_path: Path) -> None:
     """A hand-written pairing of an imported relation must agree on `functional`
     (ADR-0056), so the import has to read it rather than default it to false."""

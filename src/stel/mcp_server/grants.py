@@ -20,9 +20,11 @@ does that, and this composes with them rather than replacing them.
 """
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime
 from threading import Lock
 from typing import Any, Protocol
 
@@ -68,6 +70,19 @@ GRANT_OPERATORS = (OPERATOR_EQUAL, OPERATOR_BETWEEN)
 # ISO 8601 interval notation, and ISO 8601-2's open-ended marker.
 INTERVAL_SEPARATOR = "/"
 INTERVAL_OPEN = ".."
+
+# What a bound may look like: an ISO 8601 calendar date, or a date and a time
+# with an optional zone. Intervals compare as strings, which orders only these
+# shapes correctly, so anything else (`5`, `10`, `2024-1-5`, `20240101`) is
+# refused rather than compared in a way that over-grants (issue #885).
+_ISO_BOUND = re.compile(
+    r"\d{4}-\d{2}-\d{2}"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?"
+)
+
+# Declared types an interval can order: the ISO-shaped ones, plus a string
+# column that holds such values. A number or boolean has no ISO form.
+INTERVAL_DATA_TYPES = frozenset({"date", "timestamp", "string"})
 
 # Reserved: names the warehouse principal a subject's governed reads execute
 # as, rather than a value to filter rows by (issue #395, ADR-0010). It lives
@@ -132,7 +147,8 @@ class GrantInterval:
         ISO dates and timestamps sort lexicographically, and the filter the
         store receives compares the same strings the same way. A numeric
         policy attribute would not sort correctly here, which is why
-        `parse_interval` refuses anything that is not an ISO-shaped value.
+        `parse_interval` refuses anything that is not an ISO-shaped value, and
+        `row_value_text` hands this the row's value in ISO form.
         """
         if self.lower is not None and value < self.lower:
             return False
@@ -165,6 +181,17 @@ def parse_interval(value: str, *, attribute: str) -> GrantInterval:
             "every value. Bound at least one side, or grant the attribute "
             "without an interval if that is really the intent."
         )
+    for bound in (lower, upper):
+        if bound is not None and not _is_iso_bound(bound):
+            # Never advise a swap here: the order of a non-ISO pair is not the
+            # order the comparison uses, so a swap can turn a refusal into an
+            # over-grant (`5/10` refused, `10/5` accepted, issue #885).
+            raise GrantConfigurationError(
+                f"Grant for '{attribute}' has an interval bound {bound!r} that "
+                "is not an ISO 8601 date or timestamp. Bounds are compared as "
+                "strings, so only values like 2024-01-01 or "
+                "2024-01-01T00:00:00Z are supported; numeric intervals are not."
+            )
     if lower is not None and upper is not None and lower > upper:
         raise GrantConfigurationError(
             f"Grant for '{attribute}' has an interval whose lower bound "
@@ -172,6 +199,37 @@ def parse_interval(value: str, *, attribute: str) -> GrantInterval:
             "nothing. Swap them."
         )
     return GrantInterval(lower, upper)
+
+
+def _is_iso_bound(bound: str) -> bool:
+    """Shape and calendar validity: `2024-02-30` matches the shape and is not a date."""
+    if _ISO_BOUND.fullmatch(bound) is None:
+        return False
+    try:
+        datetime.fromisoformat(bound)
+    except ValueError:
+        return False
+    return True
+
+
+def row_value_text(value: object, data_type: str) -> str | None:
+    """A returned row's value as the text a grant is written in.
+
+    A DATE column arrives as `datetime.date`, a TIMESTAMP as `datetime`, and
+    numbers and booleans as themselves, while a grant is always text. Requiring
+    a `str` served nothing for any of them (issue #885). Only the Python type
+    the declared `data_type` names is accepted, so a value of the wrong type is
+    refused rather than coerced. `None` means "cannot compare": deny.
+    """
+    if data_type in {"date", "timestamp"} and isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, bool):
+        return str(value).lower() if data_type == "boolean" else None
+    if data_type == "integer" and isinstance(value, int):
+        return str(value)
+    if data_type == "float" and isinstance(value, float | int):
+        return str(value)
+    return value if isinstance(value, str) else None
 
 
 class GrantStore(Protocol):
@@ -411,11 +469,11 @@ class GrantAuthorizationProvider:
                     "The caller has no grant for every required policy attribute"
                 )
             if held.interval is not None:
-                if attribute.data_type == "array[string]":
+                if attribute.data_type not in INTERVAL_DATA_TYPES:
                     raise GrantConfigurationError(
                         f"Grant for '{attribute.name}' is an interval, but the "
-                        "context model declares it as array[string]. An "
-                        "interval orders values; a set of groups has no order."
+                        f"context model declares it as {attribute.data_type}. "
+                        "An interval orders ISO dates and timestamps only."
                     )
                 # Two filters that AND together, which is what a closed
                 # interval is. An unbounded side contributes no filter rather
@@ -483,9 +541,10 @@ class GrantAuthorizationProvider:
                 # otherwise a store that ignored a range filter would have its
                 # rows admitted by a recheck that only understood equality,
                 # which is the leak this second look exists to stop.
-                if attribute.data_type == "array[string]":
+                text = row_value_text(value, attribute.data_type)
+                if attribute.data_type not in INTERVAL_DATA_TYPES:
                     return False
-                if not isinstance(value, str) or not held.interval.contains(value):
+                if text is None or not held.interval.contains(text):
                     return False
                 continue
             allowed = held.values
@@ -493,7 +552,8 @@ class GrantAuthorizationProvider:
                 if not policy_values_overlap(value, allowed):
                     return False
                 continue
-            if not isinstance(value, str) or value not in allowed:
+            text = row_value_text(value, attribute.data_type)
+            if text is None or text not in allowed:
                 return False
         return _contract_columns_permit(granted, row, attributes)
 

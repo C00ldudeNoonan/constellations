@@ -20,6 +20,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 from click.testing import CliRunner
 
@@ -270,3 +271,77 @@ def _raise_cap(project: Path, model: str, limit: str, value: int) -> None:
     text = path.read_text()
     old = next(line for line in text.splitlines() if limit in line)
     path.write_text(text.replace(old, f"          {limit}: {value}", 1))
+
+
+def _add_descendant(project: Path) -> None:
+    """A `full` SQL model over the llm model: what a stopped parent would feed.
+
+    `full` is the damaging case -- it replaces its whole table with whatever
+    the parent published, so a partial corpus becomes the table.
+    """
+    (project / "sql").mkdir()
+    (project / "sql" / "invoice_copy.sql").write_text(
+        "SELECT * FROM {{ ref('raw_invoices_llm') }}\n", encoding="utf-8"
+    )
+    (project / "models" / "invoice_copy.yml").write_text(
+        "\n".join(
+            [
+                "version: 2",
+                "models:",
+                "  - name: invoice_copy",
+                "    depends_on: [ref('raw_invoices_llm')]",
+                "    transform:",
+                "      type: sql",
+                "      path: sql/invoice_copy.sql",
+                "    materialization: full",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+def _published_tables(project: Path) -> set[str]:
+    with duckdb.connect(str(project / "target" / "stel.duckdb"), read_only=True) as con:
+        rows = con.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'llm_invoices'"
+        ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
+@pytest.mark.parametrize("threads", ["1", "4"])
+def test_run_skips_the_descendants_of_a_budget_stopped_model(
+    budget_project: Path, threads: str
+) -> None:
+    """Issue #893 (ALE-863, audit RUN-06): `stel run` ran every selected model
+    whatever its parent returned, so the descendant of a model that ended
+    `budget_exceeded` published the parent's partial rows -- contradicting the
+    docs and `stel build`. Prevents: a descendant fed a partial corpus.
+
+    Asserts on the descendant, not on peers: the other tests here only look at
+    the model that tripped. Both thread counts, as they take different paths.
+    """
+    _add_descendant(budget_project)
+    _set_budget(budget_project, "raw_invoices_llm", "          max_api_calls: 2")
+
+    exit_code, _, payload = _run(budget_project, "--threads", threads)
+
+    assert exit_code == 1
+    assert _model_result(payload, "raw_invoices_llm")["status"] == "budget_exceeded"
+    ran = {r["model_name"] for r in payload["results"]}
+    assert "invoice_copy" not in ran
+    assert "invoice_copy" not in _published_tables(budget_project)
+
+
+def test_run_still_runs_the_descendant_when_the_parent_succeeds(
+    budget_project: Path,
+) -> None:
+    """The complement of the skip test, so a runner that skips every
+    descendant cannot pass it (issue #893)."""
+    _add_descendant(budget_project)
+
+    exit_code, _, payload = _run(budget_project, "--threads", "1")
+
+    assert exit_code == 0
+    assert _model_result(payload, "invoice_copy")["rows_written"] == _DOCUMENT_COUNT

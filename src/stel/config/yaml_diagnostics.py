@@ -177,7 +177,12 @@ def format_yaml_load_failure(path: Path, error: Exception) -> str:
         )
     if isinstance(error, RecursionError):
         return f"Malformed YAML at {path}: nesting is too deep to parse"
-    return f"Malformed YAML at {path}: {error}"
+    # Never the exception text: a failed scalar construction quotes the scalar,
+    # and a tagged value (`api_key: !!int <secret>`) must not reach a diagnostic.
+    return (
+        f"Malformed YAML at {path}: a scalar could not be constructed "
+        f"({type(error).__name__}); check tagged values and dates"
+    )
 
 
 def _reject_duplicate_keys(

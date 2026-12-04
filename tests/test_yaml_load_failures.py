@@ -51,6 +51,14 @@ def test_project_yaml_undecodable_bytes_is_a_config_error(tmp_path: Path, raw: b
         load_project(_project(tmp_path, raw))
 
 
+def test_scalar_construction_failure_does_not_echo_the_value(tmp_path: Path) -> None:
+    # A tagged scalar is quoted by PyYAML's ValueError; it may be a credential.
+    with pytest.raises(ConfigError) as excinfo:
+        load_project(_project(tmp_path, b"api_key: !!int SENSITIVEVALUE\n"))
+    assert "SENSITIVEVALUE" not in str(excinfo.value)
+    assert "stel_project.yml" in str(excinfo.value)
+
+
 @pytest.mark.parametrize("text", _BAD_TEXT)
 def test_profiles_yaml_value_failure_is_a_profile_error(tmp_path: Path, text: str) -> None:
     path = tmp_path / "profiles.yml"
@@ -97,3 +105,13 @@ def test_node_name_rejects_a_trailing_newline(name: str) -> None:
 def test_prompt_segment_rejects_a_trailing_newline() -> None:
     with pytest.raises(ValueError, match="is invalid"):
         validate_prompt_segment("v1\n", label="version")
+
+
+def test_profile_scalar_construction_failure_does_not_echo_the_value(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "profiles.yml"
+    path.write_text("p:\n  token: !!int SENSITIVEVALUE\n", encoding="utf-8")
+    with pytest.raises(ProfileError) as excinfo:
+        _load_profiles_file(path)
+    assert "SENSITIVEVALUE" not in str(excinfo.value)

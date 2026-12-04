@@ -802,10 +802,15 @@ invisibly. Pass `relation_types` and `term` to narrow a walk instead.
 **Bounded output.** `limit` caps the edges returned and `truncated` is `true`
 whenever authorized edges were withheld to honor it, so a short list is never
 mistaken for the whole neighborhood; the walk stops at the hop where the cap
-bites. Every read carries `max_scan_rows`, so a hub whose edges outnumber the
-scan budget fails with a `response_limit` error rather than a quietly partial
-graph. A start entity with no authorized edges returns an empty answer, which
-a caller cannot tell from an entity with none.
+bites. Every read carries `max_scan_rows`, so a hub whose *readable* edges
+outnumber the scan budget fails with a `response_limit` error rather than a
+quietly partial graph. The budget counts only edges the caller may read, never
+the ones it may not: a hidden hub, however large, answers exactly as an unknown
+entity does, so `response_limit` cannot be used to confirm that an entity or a
+document exists. A start entity with no authorized edges returns an empty
+answer, which a caller cannot tell from an entity with none. The same rule
+holds for `get_context_lineage`: a document or reference whose rows the caller
+cannot read answers `not_found_or_denied` however many rows there are.
 
 ### Publishing edges
 

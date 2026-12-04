@@ -75,3 +75,7 @@ an excluded entity shape the answer invisibly (ADR-0025). `term` and
   distinct answer would confirm the entity exists.
 - Belief time is not served. `observed_at` and `recorded_*` do not give
   bitemporal belief semantics, and the tool says so.
+
+## Addendum (issue #874)
+
+The scan limit counts only rows the caller may read (`ContextRepository.read_admitted_rows`). Counted before authorization, `response_limit` for a hidden hub against an empty answer for an unknown one was exactly the distinct answer this ADR rules out.

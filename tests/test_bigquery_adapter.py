@@ -5744,6 +5744,28 @@ def test_integration_a_caller_identity_is_actually_refused_by_bigquery() -> None
         operator_adapter._reset_storage_for_test()
 
 
+@pytest.mark.skipif(not _BQ_PROJECT, reason="live BigQuery test: set STEL_BQ_TEST_PROJECT")
+def test_integration_is_nan_sql_classifies_nan_on_bigquery() -> None:
+    """#890: the NaN predicate `accepted_range` appends must run on BigQuery and
+    say true only for NaN, not for NULL or a finite value."""
+    assert _BQ_PROJECT is not None
+    dataset = "stel_it_" + os.urandom(3).hex()
+    adapter = create_adapter(
+        parse_warehouse_config({"type": "bigquery", "project": _BQ_PROJECT, "dataset": dataset})
+    )
+    try:
+        with adapter:
+            predicate = adapter.is_nan_sql("x")
+            sql = (
+                "SELECT COUNT(*) FROM UNNEST([1.0, 2.5, CAST('NaN' AS FLOAT64), NULL]) AS x "
+                f"WHERE {predicate}"
+            )
+            assert adapter.scalar(sql) == 1
+    finally:
+        assert isinstance(adapter, BigQueryAdapter)
+        adapter._reset_storage_for_test()
+
+
 _UNCOVERED_BY_LIVE_TESTS = frozenset(
     {
         "clear_state",
@@ -5758,7 +5780,6 @@ _UNCOVERED_BY_LIVE_TESTS = frozenset(
         "quote_ident",
         "replace_children",
         "replace_state",
-        "scalar",
         "warehouse_option_defaults",
     }
 )
@@ -6780,3 +6801,9 @@ def test_integration_pending_upstream_counts_keys_without_state() -> None:
             assert scoped.partition_min == date_type(2026, 3, 1)
     finally:
         adapter._reset_storage_for_test()
+
+
+def test_bigquery_spells_nan_detection_as_is_nan() -> None:
+    """#890: `accepted_range` counts NaN as a violation on every warehouse, and
+    BigQuery has no `isnan`."""
+    assert object.__new__(BigQueryAdapter).is_nan_sql("x") == "IS_NAN(x)"

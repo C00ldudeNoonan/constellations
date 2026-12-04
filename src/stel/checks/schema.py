@@ -480,7 +480,12 @@ def _accepted_range(
     model_name: str, table_ref: str, adapter: WarehouseAdapter, arg: Any,
     store_failures: bool = False,
 ) -> TestResult:
-    """Numeric `column` within [min, max] (either bound optional). SQL aggregate."""
+    """Numeric `column` within [min, max] (either bound optional). SQL aggregate.
+
+    NULL is skipped (use `not_null`). NaN is outside every range: it counts as a
+    violation whichever bound is declared, because warehouses order NaN
+    differently (DuckDB sorts it above every number, BigQuery compares it
+    false) and a bound comparison would otherwise decide the verdict (#890)."""
     opts = _require_dict("accepted_range", arg)
     column = opts["column"]
     col = adapter.quote_ident(column)
@@ -494,6 +499,7 @@ def _accepted_range(
         params.append(opts["max"])
     if not conds:
         raise UnknownTestError("accepted_range requires at least one of: min, max")
+    conds.append(adapter.is_nan_sql(col))
     where = f'{col} IS NOT NULL AND ({" OR ".join(conds)})'
     bad = adapter.scalar(f"SELECT COUNT(*) FROM {table_ref} WHERE {where}", params) or 0
     bounds = f"[{opts.get('min', '-inf')}, {opts.get('max', 'inf')}]"
@@ -1062,7 +1068,12 @@ def _percentile(ordered: list[float], q: float) -> float:
     if lower == upper:
         return ordered[lower]
     fraction = position - lower
-    return ordered[lower] * (1 - fraction) + ordered[upper] * fraction
+    # `a*(1-f) + b*f` cannot overflow for adjacent values of opposite sign
+    # (`b - a` can), but it can land an ulp outside [a, b] on a constant column;
+    # clamping into the neighbours keeps the quantile inside the data (#890).
+    low = ordered[lower]
+    high = ordered[upper]
+    return min(max(low * (1 - fraction) + high * fraction, low), high)
 
 
 def _stat_value(stat: str, values: list[Number], quantile: float | None) -> Number:

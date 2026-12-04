@@ -3621,6 +3621,9 @@ class BigQueryAdapter(WarehouseAdapter):
     def cast_to_text(self, expression: str) -> str:
         return f"CAST({expression} AS STRING)"
 
+    def is_nan_sql(self, expression: str) -> str:
+        return f"IS_NAN({expression})"
+
     def estimate_query_bytes(self, sql: str, params: list[Any]) -> int | None:
         check_interruption()
         bigquery = _bigquery()

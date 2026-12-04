@@ -6188,6 +6188,11 @@ tests:
   - grounded_in: { value: title, source: abstract, method: exact }
 ```
 
+`accepted_range` skips NULL (use `not_null` for those) and treats NaN as outside
+every range: a NaN fails whether `min`, `max` or both are declared, on DuckDB and
+BigQuery alike. `column_stat`, by contrast, skips non-finite values before it
+computes its statistic.
+
 `grounded_in` also supports `method: fuzzy` with a `min_score`. These run as
 full-table aggregates, so they stay cheap and reproducible.
 

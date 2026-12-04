@@ -463,12 +463,18 @@ def run_project(
                 accept_cost=accept_cost,
                 confirm_cost=confirm_cost,
             )
-        if threads > 1 and len(selected) > 1:
-            results_by_name = _run_in_batches(dag, selected, adapter, _run, threads)
-        else:
-            results_by_name = {name: _run(name, adapter) for name in selected}
+        skipped_results: list[ModelRunResult] = []
 
-        results = [results_by_name[name] for name in selected]
+        def _skip(name: str) -> None:
+            skipped_results.append(_skipped_result(models_by_name[name]))
+            reporter.model_skipped(name, "upstream failed")
+
+        if threads > 1 and len(selected) > 1:
+            results_by_name = _run_in_batches(dag, selected, adapter, _run, threads, _skip)
+        else:
+            results_by_name = _run_sequentially(dag, selected, adapter, _run, _skip)
+
+        results = [results_by_name[name] for name in selected if name in results_by_name]
         # Written inside the adapter context, after the models it describes:
         # best-effort by contract, so a log failure never turns a successful
         # run into a failed one (issue #306).
@@ -476,7 +482,7 @@ def run_project(
             adapter,
             resolved.run_log,
             run_log_rows(
-                results,
+                [*results, *skipped_results],
                 invocation_id=uuid.uuid4().hex,
                 started_at=started_at,
                 completed_at=datetime.now(UTC).isoformat(),
@@ -489,7 +495,9 @@ def run_project(
         )
 
     errored = sum(1 for r in results if r.errors)
-    reporter.run_finished(ok=len(results) - errored, errored=errored, skipped=0)
+    reporter.run_finished(
+        ok=len(results) - errored, errored=errored, skipped=len(skipped_results)
+    )
     if manifest is not None:
         manifest.write()
     return results
@@ -698,14 +706,7 @@ def build_project(
                 # Only the log gets a row: `out.run_results` also feeds
                 # `run_results.json` and the error count, which a skip is
                 # not part of.
-                skipped_results.append(
-                    ModelRunResult(
-                        model_name=name,
-                        materialization=model.materialization,
-                        kind=_model_kind_label(model),
-                        status="skipped",
-                    )
-                )
+                skipped_results.append(_skipped_result(model))
                 continue
             # Taken here rather than inside `_run_model`, which cannot report
             # them once it has raised: the failure row below carries the
@@ -814,22 +815,69 @@ def build_project(
     return out
 
 
+def _skipped_result(model: ModelConfig) -> ModelRunResult:
+    """The run-log row for a model blocked by a failed upstream."""
+    return ModelRunResult(
+        model_name=model.name,
+        materialization=model.materialization,
+        kind=_model_kind_label(model),
+        status="skipped",
+    )
+
+
+def _run_sequentially(
+    dag: ProjectDAG,
+    selected: list[str],
+    adapter: WarehouseAdapter,
+    run_one: Callable[[str, WarehouseAdapter], ModelRunResult],
+    on_skip: Callable[[str], None],
+) -> dict[str, ModelRunResult]:
+    """Run models in order, skipping the descendants of any that returned errors.
+
+    A model can end `budget_exceeded`, `cancelled` or with per-document errors
+    without raising, having published only part of its corpus; a descendant
+    would read that partial table (and replace its own with it under
+    `materialization: full`). `build_project` blocks them; so does `run`.
+    """
+    results_by_name: dict[str, ModelRunResult] = {}
+    blocked: set[str] = set()
+    for name in selected:
+        if name in blocked:
+            on_skip(name)
+            continue
+        results_by_name[name] = run_one(name, adapter)
+        if results_by_name[name].errors:
+            blocked |= dag.descendants(name)
+    return results_by_name
+
+
 def _run_in_batches(
     dag: ProjectDAG,
     selected: list[str],
     adapter: WarehouseAdapter,
     run_one: Callable[[str, WarehouseAdapter], ModelRunResult],
     threads: int,
+    on_skip: Callable[[str], None],
 ) -> dict[str, ModelRunResult]:
     """Run topological generations: models within a batch are independent and
-    run concurrently; all warehouse access is serialized behind a lock."""
+    run concurrently; all warehouse access is serialized behind a lock. Like
+    `_run_sequentially`, a later batch skips the descendants of a model that
+    returned errors."""
     guarded = cast(WarehouseAdapter, SerializedAdapter(adapter, threading.Lock()))
     results_by_name: dict[str, ModelRunResult] = {}
-    for batch in dag.parallel_batches(selected):
+    blocked: set[str] = set()
+    for generation in dag.parallel_batches(selected):
+        batch = [name for name in generation if name not in blocked]
+        for name in generation:
+            if name in blocked:
+                on_skip(name)
         if len(batch) == 1:
             results_by_name[batch[0]] = run_one(batch[0], guarded)
-            continue
-        results_by_name.update(_run_parallel_batch(batch, guarded, run_one, threads))
+        elif batch:
+            results_by_name.update(_run_parallel_batch(batch, guarded, run_one, threads))
+        for name in batch:
+            if results_by_name[name].errors:
+                blocked |= dag.descendants(name)
     return results_by_name
 
 

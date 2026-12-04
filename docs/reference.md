@@ -6377,6 +6377,13 @@ in `stel ls` or `emit-dbt-sources`).
 model's descendants when it errors or fails a test — so a bad upstream extraction
 stops before it pollutes everything downstream.
 
+**`stel run`** skips a model's descendants too when it returns errors without
+raising: a `budget_exceeded` or `cancelled` stop, or per-document extraction
+errors (issue #893). A skipped model is reported `SKIPPED (upstream failed)`,
+is absent from `run_results.json`, and gets a `skipped` row in the run log; the
+run exits non-zero because of the model that errored. A model that raises
+`RunError` still aborts the run. `run` has no tests, so only errors block.
+
 ## Examples in this repo
 
 | Path                                | What it shows                                                          |

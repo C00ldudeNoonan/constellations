@@ -161,6 +161,11 @@ class JwksTokenVerifier:
             # caller could never be authorized. Refused here so the reason is
             # "no subject" rather than an anonymous-looking request.
             return None
+        expires_at = whole_seconds(claims["exp"])
+        if expires_at is None:
+            # PyJWT coerces a numeric-string `exp` for its own check but leaves
+            # the string in the claims; the SDK cannot carry it, so refuse.
+            return None
         scopes = claims.get("scope")
         return access_token(
             token=token,
@@ -168,7 +173,7 @@ class JwksTokenVerifier:
             scopes=scopes.split() if isinstance(scopes, str) else [],
             # The SDK takes whole seconds; RFC 7519 allows a fractional `exp`
             # and PyJWT has already checked it, so floor it (ALE-881, MCP-09).
-            expires_at=math.floor(claims["exp"]),
+            expires_at=expires_at,
             subject=subject,
             claims=claims,
         )
@@ -237,7 +242,27 @@ class JwksTokenVerifier:
     def _cached_key_set(self) -> Any | None:
         """PyJWT's cached key set, or None when cold or expired. Never fetches."""
         cache = self._keys.jwk_set_cache
-        return None if cache is None else cache.get()
+        cached = None if cache is None else cache.get()
+        if isinstance(cached, dict):
+            # Some PyJWT releases cache the raw payload rather than a parsed set.
+            return self._jwt.PyJWKSet.from_dict(cached)
+        return cached
+
+
+def is_finite_number(value: object) -> bool:
+    """A JSON number, not a bool (an `int` subclass), NaN or infinity."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def whole_seconds(expiry: Any) -> int | None:
+    """`exp` as the SDK's whole-second `expires_at`, or None if it is not a
+    finite number. RFC 7519 allows a fractional NumericDate; flooring never
+    extends a token's life (ALE-881, MCP-09)."""
+    return math.floor(expiry) if is_finite_number(expiry) else None
 
 
 def _find_key(key_set: Any | None, kid: object) -> Any | None:

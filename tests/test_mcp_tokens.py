@@ -12,6 +12,8 @@ part that is dangerous.
 """
 from __future__ import annotations
 
+import io
+import json
 import threading
 import time
 import urllib.request
@@ -51,8 +53,6 @@ PUBLISHED_KID = "k1"
 
 def _jwk(rsa_key: Any, kid: str) -> dict[str, Any]:
     """One entry of the issuer's JWKS document."""
-    import json
-
     from jwt.algorithms import RSAAlgorithm
 
     entry = json.loads(RSAAlgorithm.to_jwk(rsa_key.public_key()))
@@ -72,9 +72,6 @@ class _Issuer:
         self.fetches = 0
 
     def open(self, *_args: Any, **_kwargs: Any) -> Any:
-        import io
-        import json
-
         self.fetches += 1
         if self.keys is None:
             raise URLError("issuer unreachable")
@@ -506,3 +503,29 @@ def test_cli_refuses_a_plaintext_jwks_uri(tmp_path: Any) -> None:
     )
     assert result.exit_code != 0
     assert "https" in result.output
+
+
+@pytest.mark.anyio
+async def test_a_numeric_string_exp_is_refused_not_raised(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PyJWT coerces a numeric-string `exp` for its own check and leaves the
+    string in the claims; flooring it raised TypeError out of the verifier."""
+    verifier = _verifier(rsa_key, monkeypatch)
+    exp = str(int(time.time()) + 300)
+    assert await _verify(verifier, _token(rsa_key, exp=exp)) is None
+
+
+@pytest.mark.anyio
+async def test_a_cache_that_holds_the_raw_payload_still_serves_keys(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Some PyJWT releases cache the raw JWKS dict, not a parsed key set
+    (Codex review, #897); the verifier must read either without fetching."""
+    issuer = _issuer(monkeypatch, [_jwk(rsa_key, PUBLISHED_KID)])
+    verifier = JwksTokenVerifier(_config())
+    payload = {"keys": [_jwk(rsa_key, PUBLISHED_KID)]}
+    monkeypatch.setattr(verifier._keys.jwk_set_cache, "get", lambda: payload)
+
+    assert await _verify(verifier, _token(rsa_key)) is not None
+    assert issuer.fetches == 0

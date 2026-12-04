@@ -650,22 +650,50 @@ class DuckDBAdapter(WarehouseAdapter):
             )
 
     def table_content_fingerprint(self, table: str) -> TableContentFingerprint | None:
-        if self.table_column_names(table) is None:
+        schema = self._table_column_types(table)
+        if schema is None:
             return None
-        # `hash(t)` coerces the row alias into a STRUCT of every column, so
-        # this needs no column list and so no schema change invalidates it by
-        # construction -- an `ALTER TABLE ADD COLUMN` changes the hash too,
-        # exactly like a row edit would (issue #611, verified empirically:
-        # DuckDB has no documented guarantee here, only an observed one).
-        # `bit_xor` makes the aggregate order-independent, since no row order
-        # is guaranteed; `COUNT(*)` is a near-free belt-and-suspenders against
-        # the vanishing chance two different row sets XOR to the same value.
+        # Each row is hashed as its own text rendering (`CAST(t AS VARCHAR)`,
+        # `{'col': value, ...}`), not `hash(t)`: DuckDB's struct hash mixes the
+        # last column in by plain XOR, so across rows the last column and
+        # everything before it are XOR-ed independently and an edit that keeps
+        # both XORs -- swapping last-column values between two rows, or moving
+        # an even number of rows between two shared values -- goes unseen
+        # (issue #882). Hashing the rendered row binds every column, and its
+        # name, into one value before `bit_xor` combines rows, which keeps the
+        # aggregate order-independent (no row order is guaranteed). The column
+        # names and declared types are folded in separately because the text
+        # rendering shows neither a type change (INTEGER -> BIGINT) nor a
+        # column set with no rows. Detects: any row insert, delete or value
+        # edit, a column add, drop, rename or retype. Does not detect: a row
+        # reorder (by design), or a 64-bit hash collision between two
+        # different row multisets, which is a chance of roughly 2**-64 per
+        # edit once the structural XOR blindness is gone. `COUNT(*)` is kept
+        # beside it as a free cross-check.
         found = self.connection.execute(
-            f"SELECT COUNT(*), bit_xor(hash(t)) FROM {self.table_ref(table)} AS t"
+            "SELECT COUNT(*), bit_xor(hash(CAST(t AS VARCHAR))) "
+            f"FROM {self.table_ref(table)} AS t"
         ).fetchone()
         assert found is not None  # COUNT(*) always returns exactly one row
-        rows, fingerprint = found
-        return TableContentFingerprint(rows=int(rows), fingerprint=str(fingerprint))
+        rows, row_hash = found
+        schema_digest = blake2b(
+            "\x1f".join(f"{name}\x1e{type_}" for name, type_ in schema).encode("utf-8"),
+            digest_size=8,
+        ).hexdigest()
+        return TableContentFingerprint(
+            rows=int(rows), fingerprint=f"{schema_digest}:{row_hash}"
+        )
+
+    def _table_column_types(self, table: str) -> list[tuple[str, str]] | None:
+        rows = self.connection.execute(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_catalog = ? AND table_schema = ? AND table_name = ? "
+            "ORDER BY ordinal_position",
+            [self.catalog, self.schema, table],
+        ).fetchall()
+        if not rows:
+            return None
+        return [(str(name), str(type_)) for name, type_ in rows]
 
     def read_sync_watermark(
         self, child: StateScope, parent: StateScope

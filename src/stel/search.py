@@ -862,9 +862,9 @@ def _search_group(
                         models[selected[0]], context.models_by_name, request, resolved=resolved
                     )
                 outcomes = {
-                    members[index].model: _search(
+                    members[index].model: _member_outcome(
                         session, replace(request, model=members[index].model, vector=vector),
-                        policy_filters=policy_filters, timings=timings, started=perf_counter(),
+                        policy_filters=policy_filters, timings=timings,
                         pinned=(coordinator, leases[index]),
                     )
                     for index in selected
@@ -883,6 +883,52 @@ def _search_group(
                 )
     except (AdapterError, RetrievalError) as error:
         raise SearchError(str(error)) from None
+
+
+# A vector or text member ranks chunks, so its first `limit` rows can all
+# belong to one document and hide the member's second document from the
+# group's document-grain fusion (issue #883). Widen by the same factor the
+# retrieval evaluator uses until the member shows `limit` distinct documents.
+_GROUP_MEMBER_WIDEN = 4
+
+
+def _member_outcome(
+    session: SearchSession,
+    request: SearchRequest,
+    *,
+    policy_filters: Sequence[SearchFilter],
+    timings: PhaseTimings,
+    pinned: tuple[ServingCoordinator, QueryLease],
+) -> SearchOutcome:
+    """One group member's ranking, deep enough to hold `request.limit` documents.
+
+    Hybrid already returns a document-interleaved list, so it is queried once.
+    Otherwise the member is asked again, wider, until it holds `limit` distinct
+    documents, returned fewer rows than asked (nothing more matches), or the
+    request ceiling is reached."""
+    wanted = request.limit
+    current = request
+    while True:
+        outcome = _search(
+            session, current, policy_filters=policy_filters, timings=timings,
+            started=perf_counter(), pinned=pinned,
+        )
+        if request.mode == SearchMode.HYBRID:
+            return outcome
+        documents = {item.document_id for item in outcome.results}
+        if (
+            len(documents) >= wanted
+            or len(outcome.results) < current.limit
+            or current.limit >= SEARCH_LIMIT_CEILING
+        ):
+            return outcome
+        widened = min(current.limit * _GROUP_MEMBER_WIDEN, SEARCH_LIMIT_CEILING)
+        candidates = current.candidate_limit
+        current = replace(
+            current,
+            limit=widened,
+            candidate_limit=None if candidates is None else max(candidates, widened),
+        )
 
 
 def _search(
@@ -1339,11 +1385,11 @@ def _coerce_filter_value(
     attribute: SearchAttributeConfig,
 ) -> SearchScalar | tuple[SearchScalar, ...]:
     values = value if isinstance(value, tuple) else (value,)
-    converted = tuple(_coerce_scalar(item, attribute.data_type) for item in values)
+    converted = tuple(coerce_scalar(item, attribute.data_type) for item in values)
     return converted if isinstance(value, tuple) else converted[0]
 
 
-def _coerce_scalar(value: SearchScalar, data_type: str) -> SearchScalar:
+def coerce_scalar(value: SearchScalar, data_type: str) -> SearchScalar:
     try:
         if data_type in {"string", "array[string]"}:
             if not isinstance(value, str):

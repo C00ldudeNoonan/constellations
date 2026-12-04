@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from stel.config import ConfigError, load_project
 from stel.config.identifiers import validate_node_name
@@ -92,7 +93,7 @@ def test_nested_aliases_are_walked_once() -> None:
 
 def test_duplicate_key_inside_an_aliased_mapping_is_still_rejected() -> None:
     text = "a: &m\n  k: 1\n  k: 2\nb: *m\n"
-    with pytest.raises(Exception, match="k"):
+    with pytest.raises(yaml.MarkedYAMLError, match="k"):
         parse_yaml_document(text)
 
 

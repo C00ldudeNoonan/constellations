@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Malformed configuration is a `ConfigError` or `ProfileError` naming the file, parses in bounded time, and names reject a trailing newline (#877, ALE-887). `version: 0x_`, `2024-02-30`, a Latin-1 byte, a UTF-16 file with a BOM (what PowerShell 5.1's `>` writes) and 2,000 nested flow sequences escaped `stel_project.yml`, source/model YAML and `profiles.yml` as a raw `ValueError`, `UnicodeDecodeError` or `RecursionError` traceback; each is now an error naming the file. The duplicate-key and position walks visited an aliased node once per path, so a 487-byte file of nested aliases took about a second and each extra line multiplied it by ten; they now visit each node once (a validation error under a second alias of the same node reports no line). Node names, prompt names/versions and `for_each` axis names are matched with `fullmatch`, so `"raw_docs
-"` is rejected. **Upgrade:** a name that ended in a newline now fails validation; a UTF-16 config must be re-saved as UTF-8. No backend fingerprint moves.
+"` is rejected. **Upgrade:** a name that ended in a newline now fails validation; a UTF-16 config must be re-saved as UTF-8. The `llm` extraction backend's implementation digest moves because its import closure includes these modules, but its output does not: after upgrading, run `stel plan` and `stel adopt --select <model>` for `llm` models rather than reprocessing.
 
 ## v0.30.0 - 2026-12-04
 

@@ -2662,6 +2662,9 @@ Every imported term, class and relation pairing keeps its source IRI as an
 `iri:` field, so a downstream graph can join on it. A hand-written term,
 class (`{name: ..., iri: ...}`) or relation may declare `iri:` too.
 
+A class expression with more than one `owl:unionOf` list, or a union list that loops, is a
+load error naming the file.
+
 `name:` on an `include:` entry overrides the derived name: a class or relation
 name otherwise comes from the IRI's local name, and a term label from its
 preferred label. Two IRIs that derive the same name, or a local name that is
@@ -6185,6 +6188,11 @@ tests:
   - grounded_in: { value: title, source: abstract, method: exact }
 ```
 
+`accepted_range` skips NULL (use `not_null` for those) and treats NaN as outside
+every range: a NaN fails whether `min`, `max` or both are declared, on DuckDB and
+BigQuery alike. `column_stat`, by contrast, skips non-finite values before it
+computes its statistic.
+
 `grounded_in` also supports `method: fuzzy` with a `min_score`. These run as
 full-table aggregates, so they stay cheap and reproducible.
 
@@ -6376,6 +6384,13 @@ in `stel ls` or `emit-dbt-sources`).
 **`stel build`** runs and tests each model in dependency order, skipping a
 model's descendants when it errors or fails a test — so a bad upstream extraction
 stops before it pollutes everything downstream.
+
+**`stel run`** skips a model's descendants too when it returns errors without
+raising: a `budget_exceeded` or `cancelled` stop, or per-document extraction
+errors (issue #893). A skipped model is reported `SKIPPED (upstream failed)`,
+is absent from `run_results.json`, and gets a `skipped` row in the run log; the
+run exits non-zero because of the model that errored. A model that raises
+`RunError` still aborts the run. `run` has no tests, so only errors block.
 
 ## Examples in this repo
 

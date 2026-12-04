@@ -45,9 +45,16 @@ caught because the replacement is a write, which does move `last_run_at`.
 
 **`table_content_fingerprint`** — the authoritative confirmation: a
 warehouse-side aggregate hash over the parent's *actual current rows*
-(`bit_xor(hash(t))` on DuckDB, `BIT_XOR(FARM_FINGERPRINT(TO_JSON_STRING(t)))`
-on BigQuery, both verified empirically to change under `UPDATE`, `DELETE`, and
-`ALTER TABLE ADD COLUMN`). This is what closes the gap the first attempt
+(`bit_xor(hash(CAST(t AS VARCHAR)))` plus a digest of the column names and
+types on DuckDB, `BIT_XOR(FARM_FINGERPRINT(TO_JSON_STRING(t)))` on BigQuery,
+both verified empirically to change under `UPDATE`, `DELETE`, and
+`ALTER TABLE ADD COLUMN`). It detects any row insert, delete or value edit and
+a column add, drop, rename or retype; it does not detect a pure row reorder
+(by design) or a 64-bit hash collision. DuckDB originally hashed the row
+struct, `hash(t)`, which mixes the last column in by plain XOR, so a swap of
+last-column values between two rows or an even-count move between shared
+values kept the fingerprint (issue #882); the rendered-row hash binds every
+column before rows are combined. This is what closes the gap the first attempt
 could not: a write that never touched `stel_state` at all. Running this
 repo's own test suite against the wired-up skip surfaced that this is not a
 rare case — at least 19 existing tests across `test_chunking.py`,

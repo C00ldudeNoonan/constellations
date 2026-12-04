@@ -349,8 +349,8 @@ retrieval (ADR-0071).
 
 ### Ranges
 
-An ordered policy attribute — a `date`, `timestamp`, `integer` or `float` —
-can be granted as a closed interval instead of a literal, written
+An ordered policy attribute — a `date`, `timestamp`, or a `string` holding
+ISO dates — can be granted as a closed interval instead of a literal, written
 `<lower>/<upper>` with `..` for an open end:
 
 ```bash
@@ -374,10 +374,13 @@ narrowing — so the only range primitive is the closed interval, which cannot
 be written that way. [ADR-0011](adr/0011-an-entitlement-interval-is-one-row-and-one-attribute.md)
 records that, and what would have to change to support a union.
 
-Bounds are compared as strings, which is correct for ISO dates and timestamps.
-A numeric interval would compare lexicographically and is not yet supported —
-declare such an entitlement as a discretized attribute (a `filing_year` column
-granted with `IN`) instead. With this set, `STEL_MCP_TENANT_ID`, `STEL_MCP_ACCESS_GROUPS`, and
+Bounds are compared as strings, which is correct for ISO dates and timestamps,
+so each bound must be an ISO 8601 date (`2024-01-01`) or timestamp
+(`2024-01-01T00:00:00Z`); anything else is refused when granted and when served.
+A numeric interval would compare lexicographically and is not supported, and an
+interval on an `integer`, `float`, `boolean` or `array[string]` attribute is a
+configuration error — declare such an entitlement as a discretized attribute
+(a `filing_year` column granted with `IN`) instead. With this set, `STEL_MCP_TENANT_ID`, `STEL_MCP_ACCESS_GROUPS`, and
 `STEL_MCP_POLICY_CLAIMS` are **not consulted** — only `STEL_MCP_PRINCIPAL_ID`
 is, as the subject to look up. That is the point: the caller proves who they
 are, and you decide what that subject may read.

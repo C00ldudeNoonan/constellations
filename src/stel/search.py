@@ -1385,11 +1385,11 @@ def _coerce_filter_value(
     attribute: SearchAttributeConfig,
 ) -> SearchScalar | tuple[SearchScalar, ...]:
     values = value if isinstance(value, tuple) else (value,)
-    converted = tuple(_coerce_scalar(item, attribute.data_type) for item in values)
+    converted = tuple(coerce_scalar(item, attribute.data_type) for item in values)
     return converted if isinstance(value, tuple) else converted[0]
 
 
-def _coerce_scalar(value: SearchScalar, data_type: str) -> SearchScalar:
+def coerce_scalar(value: SearchScalar, data_type: str) -> SearchScalar:
     try:
         if data_type in {"string", "array[string]"}:
             if not isinstance(value, str):

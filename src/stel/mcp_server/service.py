@@ -878,10 +878,30 @@ class ContextService:
             error_row=lambda error: self._base_log_row("get_entity_neighbors", caller)
             | {
                 "model_name": request.model,
-                "target_id": request.entity_id or request.term,
+                **self._neighbor_target_columns(request),
                 "error_code": error.code.value,
             },
         )
+
+    def _neighbor_target_columns(
+        self, request: GetEntityNeighborsRequest
+    ) -> Mapping[str, Any]:
+        """The query-log columns naming what a neighbors call asked about.
+
+        An `entity_id` is a 32-hex hash, so it is safe in `target_id`. A `term`
+        is free text a caller typed, which the log holds only under
+        `capture_query_text` and otherwise as the same fingerprint a search
+        query gets (issue #874). It never goes in `target_id`.
+        """
+        if request.term is None:
+            return {"target_id": request.entity_id}
+        return {
+            "target_id": None,
+            "query_fingerprint": query_fingerprint(request.term),
+            "query_text": (
+                request.term if self._repository.query_log_captures_text() else None
+            ),
+        }
 
     def _respond(
         self,
@@ -1261,6 +1281,7 @@ class ContextService:
                 if isinstance(row.get("document_version_id"), str)
             },
             identity=authorized.warehouse_identity,
+            max_rows=self._settings.max_scan_rows,
         )
         readable: list[tuple[SearchResult, Mapping[str, Any], Mapping[str, Any]]] = []
         for hit in hits:
@@ -1538,11 +1559,14 @@ class ContextService:
                 MCPErrorCode.CAPABILITY_UNAVAILABLE,
                 "The search result ID cannot be resolved to an agent-context record",
             )
-        rows = self._repository.read_rows(
+        # The scan limit counts only rows the caller may read, so a hidden
+        # document that is merely large answers as "unknown" (issue #874).
+        rows = self._repository.read_admitted_rows(
             resource.context_relation,
             identity=authorized.warehouse_identity,
             predicates=(_eq(field, request.reference_id),),
             max_rows=self._settings.max_scan_rows,
+            admit=lambda batch: self._readable_chunks(resource, authorized, batch),
         )
         rows = tuple(sorted(rows, key=_lineage_sort_key, reverse=True))
         for row in rows:
@@ -1550,7 +1574,10 @@ class ContextService:
             if not isinstance(version_id, str):
                 continue
             registry = self._registry_by_versions(
-                resource, {version_id}, identity=authorized.warehouse_identity
+                resource,
+                {version_id},
+                identity=authorized.warehouse_identity,
+                max_rows=self._settings.max_scan_rows,
             ).get(version_id)
             if registry is None or not self._can_read_pair(
                 resource,
@@ -1622,9 +1649,8 @@ class ContextService:
                 "This context model publishes no context_entity_edges, so it has "
                 "no entity neighborhoods to walk",
             )
-        identity = authorized.warehouse_identity
         cap = min(request.limit, self._settings.max_neighbor_edges)
-        frontier = self._neighbor_start_ids(request, resource, identity)
+        frontier = self._neighbor_start_ids(request, resource, authorized)
         visited = set(frontier)
         taken: list[tuple[int, str, Mapping[str, Any], Mapping[str, Any]]] = []
         seen_edges: set[str] = set()
@@ -1635,12 +1661,15 @@ class ContextService:
             candidates = {
                 edge_id: row
                 for edge_id, row in self._edges_touching(
-                    resource, frontier, request, identity
+                    resource, frontier, request, authorized
                 ).items()
                 if edge_id not in seen_edges and edge_holds_at(row, request.as_of)
             }
             readable = self._readable_edge_contexts(
-                resource, authorized, {str(row["context_id"]) for row in candidates.values()}
+                resource,
+                authorized,
+                {str(row["context_id"]) for row in candidates.values()},
+                scan_rows=self._settings.max_scan_rows,
             )
             edges = sorted(
                 (row for row in candidates.values() if str(row["context_id"]) in readable),
@@ -1684,7 +1713,7 @@ class ContextService:
                     "principal_id": authorized.principal.subject_id,
                     "tenant_id": _authorizing_tenant(authorized.policy_filters),
                     "model_name": resource.name,
-                    "target_id": request.entity_id or request.term,
+                    **self._neighbor_target_columns(request),
                     "requested_limit": request.limit,
                     "result_count": len(response_edges),
                     "zero_results": not response_edges,
@@ -1706,7 +1735,7 @@ class ContextService:
         self,
         request: GetEntityNeighborsRequest,
         resource: ContextResource,
-        identity: WarehouseIdentity,
+        authorized: _AuthorizedResource,
     ) -> set[str]:
         """The entity ids a walk starts from.
 
@@ -1745,10 +1774,11 @@ class ContextService:
                 f"({', '.join(holders)}); pass entity_id to say which",
             )
         key = canonical_entity_key(term)
+        identity = authorized.warehouse_identity
         found: set[str] = set()
         for relation in resource.edge_relations:
             for side in ("subject", "object"):
-                rows = self._repository.read_rows(
+                rows = self._repository.read_admitted_rows(
                     relation,
                     identity=identity,
                     predicates=(
@@ -1757,6 +1787,7 @@ class ContextService:
                         _is_null("recorded_to"),
                     ),
                     max_rows=self._settings.max_scan_rows,
+                    admit=lambda batch: self._readable_edges(resource, authorized, batch),
                 )
                 found.update(
                     str(row[f"{side}_entity_id"])
@@ -1770,7 +1801,7 @@ class ContextService:
         resource: ContextResource,
         frontier: set[str],
         request: GetEntityNeighborsRequest,
-        identity: WarehouseIdentity,
+        authorized: _AuthorizedResource,
     ) -> dict[str, Mapping[str, Any]]:
         """Current edges with an endpoint in `frontier`, by edge id.
 
@@ -1778,6 +1809,7 @@ class ContextService:
         and `direction` is what tells the caller which way it points.
         """
         values = tuple(sorted(frontier))
+        identity = authorized.warehouse_identity
         rows: dict[str, Mapping[str, Any]] = {}
         for relation in resource.edge_relations:
             for side in ("subject", "object"):
@@ -1787,22 +1819,69 @@ class ContextService:
                 ]
                 if request.relation_types:
                     predicates.append(_in("relation_type", request.relation_types))
-                for row in self._repository.read_rows(
+                for row in self._repository.read_admitted_rows(
                     relation,
                     identity=identity,
                     predicates=tuple(predicates),
                     max_rows=self._settings.max_scan_rows,
+                    admit=lambda batch: self._readable_edges(resource, authorized, batch),
                 ):
                     edge_id = row.get("context_entity_edge_id")
                     if isinstance(edge_id, str):
                         rows[edge_id] = row
         return rows
 
+    def _readable_edges(
+        self,
+        resource: ContextResource,
+        authorized: _AuthorizedResource,
+        edges: Sequence[Mapping[str, Any]],
+    ) -> list[Mapping[str, Any]]:
+        """The edges whose asserting context the caller may read.
+
+        Used as a scan limit's admission test, so a hub the caller cannot read
+        is not counted against `max_scan_rows` (issue #874)."""
+        readable = self._readable_edge_contexts(
+            resource,
+            authorized,
+            {str(edge["context_id"]) for edge in edges if "context_id" in edge},
+            scan_rows=max(self._settings.max_scan_rows, _ADMISSION_SCAN_ROWS),
+        )
+        return [edge for edge in edges if str(edge.get("context_id")) in readable]
+
+    def _readable_chunks(
+        self,
+        resource: ContextResource,
+        authorized: _AuthorizedResource,
+        chunks: Sequence[Mapping[str, Any]],
+    ) -> list[Mapping[str, Any]]:
+        """The chunk rows whose registry row and chunk the caller may read, as
+        a scan limit's admission test (issue #874)."""
+        versions = {
+            str(chunk["document_version_id"])
+            for chunk in chunks
+            if isinstance(chunk.get("document_version_id"), str)
+        }
+        registry = self._registry_by_versions(
+            resource,
+            versions,
+            identity=authorized.warehouse_identity,
+            max_rows=max(self._settings.max_scan_rows, _ADMISSION_SCAN_ROWS),
+        )
+        return [
+            chunk
+            for chunk in chunks
+            if (document := registry.get(str(chunk.get("document_version_id")))) is not None
+            and self._can_read_pair(resource, authorized.principal, document, chunk)
+        ]
+
     def _readable_edge_contexts(
         self,
         resource: ContextResource,
         authorized: _AuthorizedResource,
         context_ids: set[str],
+        *,
+        scan_rows: int,
     ) -> dict[str, Mapping[str, Any]]:
         """The chunk row of each asserting context the caller may read.
 
@@ -1816,7 +1895,7 @@ class ContextService:
             resource.context_relation,
             identity=identity,
             predicates=(_in("context_id", tuple(sorted(context_ids))),),
-            max_rows=self._settings.max_scan_rows,
+            max_rows=scan_rows,
         ):
             if isinstance(row.get("context_id"), str):
                 chunks.setdefault(str(row["context_id"]), []).append(row)
@@ -1826,7 +1905,9 @@ class ContextService:
             for row in rows
             if isinstance(row.get("document_version_id"), str)
         }
-        registry = self._registry_by_versions(resource, versions, identity=identity)
+        registry = self._registry_by_versions(
+            resource, versions, identity=identity, max_rows=scan_rows
+        )
         readable: dict[str, Mapping[str, Any]] = {}
         for context_id, rows in chunks.items():
             if len(rows) != 1:
@@ -1926,6 +2007,7 @@ class ContextService:
         versions: set[str],
         *,
         identity: WarehouseIdentity,
+        max_rows: int,
     ) -> dict[str, Mapping[str, Any]]:
         if not versions:
             return {}
@@ -1933,7 +2015,7 @@ class ContextService:
             resource.registry_relation,
             identity=identity,
             predicates=(_in("document_version_id", tuple(sorted(versions))),),
-            max_rows=self._settings.max_scan_rows,
+            max_rows=max_rows,
         )
         return {
             str(row["document_version_id"]): row
@@ -2297,6 +2379,12 @@ class ContextService:
             chunk,
             attributes=resource.policy_attributes,
         )
+
+
+# Bound on the lookups that decide whether one batch of scanned rows is
+# readable. Those lookups must not hit the scan limit themselves, or a hidden
+# batch would reveal itself through them instead.
+_ADMISSION_SCAN_ROWS = 10_000
 
 
 def _not_found_or_denied() -> ContextServiceError:

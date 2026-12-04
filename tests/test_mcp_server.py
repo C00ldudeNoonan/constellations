@@ -5,7 +5,7 @@ import contextlib
 import json
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -172,6 +172,28 @@ class FakeRepository:
         if len(selected) > max_rows:
             raise AssertionError("fixture exceeded service scan limit")
         return selected
+
+    def read_admitted_rows(
+        self,
+        relation: str,
+        *,
+        identity: WarehouseIdentity,
+        predicates: Sequence[ReadPredicate],
+        max_rows: int,
+        admit: Callable[[Sequence[Mapping[str, Any]]], Sequence[Mapping[str, Any]]],
+    ) -> tuple[Mapping[str, Any], ...]:
+        self.calls.append((relation, tuple(predicates)))
+        self.identities.append(identity)
+        selected = tuple(
+            row
+            for row in self.rows.get(relation, ())
+            if all(_matches(row, predicate) for predicate in predicates)
+        )
+        # Whole result as one batch; the real repository admits per batch.
+        admitted = tuple(admit(selected))
+        if len(admitted) > max_rows:
+            raise ContextRepositoryLimitError("too many rows")
+        return admitted
 
 
 class FakeSearch(ContextSearch):
@@ -3592,9 +3614,12 @@ def test_a_cycle_ends_and_repeats_no_edge() -> None:
 def test_a_scan_limit_is_an_error_not_a_partial_graph() -> None:
     class Overflowing(FakeRepository):
         def read_rows(self, relation: str, **kwargs: Any) -> Any:
+            return super().read_rows(relation, **kwargs)
+
+        def read_admitted_rows(self, relation: str, **kwargs: Any) -> Any:
             if relation == "context_entity_edges":
                 raise ContextRepositoryLimitError("too many rows")
-            return super().read_rows(relation, **kwargs)
+            return super().read_admitted_rows(relation, **kwargs)
 
     response = _neighbors(
         _neighbor_service(repository=Overflowing(_fixture_rows())),
@@ -3675,3 +3700,157 @@ def test_a_request_names_exactly_one_start_and_a_timezone() -> None:
     for arguments in cases:
         with pytest.raises(ValueError):
             GetEntityNeighborsRequest.model_validate({"model": "context_search", **arguments})
+
+
+# ---- issue #874: scan limits and the query log must not disclose ----------
+
+
+def _hub_edges(context_id: str, count: int) -> tuple[Mapping[str, Any], ...]:
+    return tuple(
+        _edge_row(context_id, f"hub{i}", "x", "HubCo", f"Leaf{i}", valid_from=_JAN)
+        for i in range(count)
+    )
+
+
+def _limited_neighbors(edges: Sequence[Mapping[str, Any]], entity: str) -> Any:
+    service = _neighbor_service(
+        edges=edges, settings=ContextServerSettings(max_scan_rows=5)
+    )
+    return _neighbors(service, entity_id=_eid(entity))
+
+
+def test_a_hidden_hub_over_the_scan_limit_answers_as_an_unknown_entity() -> None:
+    """Issue #874 (MCP-06): `response_limit` for a hidden hub, against an empty
+    answer for an unknown one, confirmed that the hub exists."""
+    edges = (*_neighbor_edges(), *_hub_edges(CONTEXT_HIDDEN, 6))
+
+    hidden = _limited_neighbors(edges, "HubCo")
+    unknown = _limited_neighbors(edges, "NoSuchCo")
+
+    assert hidden.error is None
+    assert hidden.model_dump() == unknown.model_dump()
+
+
+def test_a_hidden_hub_term_over_the_scan_limit_answers_as_unknown() -> None:
+    """Issue #874: a `term` start scans the same unauthorized edges."""
+    vocab = {_NS: Vocabulary(terms=[VocabularyTerm(label="HubCo")])}
+    edges = (*_neighbor_edges(), *_hub_edges(CONTEXT_HIDDEN, 6))
+    service = _neighbor_service(
+        edges=edges,
+        vocabularies=vocab,
+        settings=ContextServerSettings(max_scan_rows=5),
+    )
+
+    response = _neighbors(service, term="HubCo")
+
+    assert response.error is None
+    assert response.edges == ()
+
+
+def test_a_readable_hub_over_the_scan_limit_still_reports_the_limit() -> None:
+    """The limit is unchanged for rows the caller can read."""
+    edges = (*_neighbor_edges(), *_hub_edges(CONTEXT_ALLOWED_1, 6))
+
+    response = _limited_neighbors(edges, "HubCo")
+
+    assert response.error is not None
+    assert response.error.code is MCPErrorCode.RESPONSE_LIMIT
+
+
+def _lineage_of_document(rows: Mapping[str, Any], document_id: str) -> Any:
+    service, _ = _service(
+        repository=FakeRepository(rows),
+        settings=ContextServerSettings(max_scan_rows=5),
+    )
+    try:
+        return service.get_context_lineage(
+            GetContextLineageRequest(
+                model="context_search",
+                reference_type=LineageReferenceType.DOCUMENT,
+                reference_id=document_id,
+            )
+        )
+    finally:
+        service.close()
+
+
+def _rows_with_big_document(tenant: str) -> dict[str, Any]:
+    rows = dict(_fixture_rows())
+    rows["document_registry"] = (
+        *rows["document_registry"],
+        _registry("d" * 32, "e" * 32, tenant=tenant, source_version="v1"),
+    )
+    rows["document_chunks"] = (
+        *rows["document_chunks"],
+        *(
+            _chunk(
+                "d" * 32,
+                "e" * 32,
+                f"{i:032x}",
+                f"{i + 100:032x}",
+                index=i,
+                tenant=tenant,
+                text="bulk",
+            )
+            for i in range(1, 7)
+        ),
+    )
+    return rows
+
+
+def test_a_hidden_document_over_the_scan_limit_answers_as_unknown() -> None:
+    """Issue #874 (MCP-06): lineage of a hidden 6-chunk document hit the scan
+    limit before any row was authorized."""
+    rows = _rows_with_big_document("restricted")
+
+    hidden = _lineage_of_document(rows, "d" * 32)
+    unknown = _lineage_of_document(rows, "f" * 32)
+
+    assert hidden.error is not None
+    assert hidden.error.code is MCPErrorCode.NOT_FOUND_OR_DENIED
+    assert hidden.model_dump() == unknown.model_dump()
+
+
+def test_a_readable_document_over_the_scan_limit_still_reports_the_limit() -> None:
+    rows = _rows_with_big_document("research")
+
+    response = _lineage_of_document(rows, "d" * 32)
+
+    assert response.error is not None
+    assert response.error.code is MCPErrorCode.RESPONSE_LIMIT
+
+
+_FREE_TEXT_TERM = "Tell-tale Free Text Term"
+
+
+def _logged_neighbors(*, capture: bool, hidden_term: bool) -> Mapping[str, Any]:
+    vocab = {_NS: Vocabulary(terms=[VocabularyTerm(label="Apple")])}
+    rows = dict(_fixture_rows())
+    rows["context_entity_edges"] = _neighbor_edges()
+    repository = FakeRepository(rows, capture_query_text=capture)
+    service, _ = _service(repository=repository, vocabularies=vocab)
+    term = _FREE_TEXT_TERM if hidden_term else "Apple"
+    _neighbors(service, term=term)
+    return repository.logged[-1]
+
+
+@pytest.mark.parametrize("hidden_term", [False, True], ids=["served", "refused"])
+def test_a_neighbors_term_is_not_logged_verbatim_when_capture_is_off(
+    hidden_term: bool,
+) -> None:
+    """Issue #874 (MCP-10): `target_id` held the caller's free text."""
+    row = _logged_neighbors(capture=False, hidden_term=hidden_term)
+    term = _FREE_TEXT_TERM if hidden_term else "Apple"
+
+    assert term not in json.dumps(row, default=str)
+    assert row["query_text"] is None
+    from stel.append_log import query_fingerprint
+
+    assert row["query_fingerprint"] == query_fingerprint(term)
+
+
+def test_a_neighbors_term_is_logged_under_capture_query_text() -> None:
+    row = _logged_neighbors(capture=True, hidden_term=False)
+
+    assert row["query_text"] == "Apple"
+    assert row["target_id"] is None

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from threading import Lock
 from typing import Any, Protocol
 
@@ -45,6 +45,26 @@ class ContextRepository(Protocol):
         `OPERATOR_IDENTITY` explicitly. A default would make the operator's
         credentials the answer for any call site that forgot to think about
         it, which is the silent downgrade this seam exists to prevent.
+        """
+        ...
+
+    def read_admitted_rows(
+        self,
+        relation: str,
+        *,
+        identity: WarehouseIdentity,
+        predicates: Sequence[ReadPredicate],
+        max_rows: int,
+        admit: Callable[[Sequence[Mapping[str, Any]]], Sequence[Mapping[str, Any]]],
+    ) -> tuple[Mapping[str, Any], ...]:
+        """`read_rows`, but `max_rows` counts only rows `admit` lets through.
+
+        `admit` receives each batch as it arrives and returns the rows the
+        caller may read. A scan limit that counted rows before authorization
+        would answer "too many" for a hidden entity and "nothing" for an unknown
+        one, which tells a caller the hidden one exists (issue #874). Counting
+        only what the caller can read makes a hidden row cost nothing and
+        reveal nothing.
         """
         ...
 
@@ -231,6 +251,43 @@ class WarehouseContextRepository:
         max_rows: int,
         columns: Sequence[str] | None = None,
     ) -> tuple[Mapping[str, Any], ...]:
+        return self._read(
+            relation,
+            identity=identity,
+            predicates=predicates,
+            max_rows=max_rows,
+            columns=columns,
+            admit=None,
+        )
+
+    def read_admitted_rows(
+        self,
+        relation: str,
+        *,
+        identity: WarehouseIdentity,
+        predicates: Sequence[ReadPredicate],
+        max_rows: int,
+        admit: Callable[[Sequence[Mapping[str, Any]]], Sequence[Mapping[str, Any]]],
+    ) -> tuple[Mapping[str, Any], ...]:
+        return self._read(
+            relation,
+            identity=identity,
+            predicates=predicates,
+            max_rows=max_rows,
+            columns=None,
+            admit=admit,
+        )
+
+    def _read(
+        self,
+        relation: str,
+        *,
+        identity: WarehouseIdentity,
+        predicates: Sequence[ReadPredicate],
+        max_rows: int,
+        columns: Sequence[str] | None,
+        admit: Callable[[Sequence[Mapping[str, Any]]], Sequence[Mapping[str, Any]]] | None,
+    ) -> tuple[Mapping[str, Any], ...]:
         if max_rows < 1:
             raise ValueError("max_rows must be positive")
         rows: list[Mapping[str, Any]] = []
@@ -245,12 +302,13 @@ class WarehouseContextRepository:
                     predicate=predicates,
                 ) as snapshot:
                     for batch in snapshot:
-                        for row in batch.to_pylist():
-                            rows.append(row)
-                            if len(rows) > max_rows:
-                                raise ContextRepositoryLimitError(
-                                    "The governed context read exceeded its scan limit"
-                                )
+                        batch_rows = batch.to_pylist()
+                        admitted = batch_rows if admit is None else admit(batch_rows)
+                        rows.extend(admitted)
+                        if len(rows) > max_rows:
+                            raise ContextRepositoryLimitError(
+                                "The governed context read exceeded its scan limit"
+                            )
         except ContextRepositoryLimitError:
             raise
         except AdapterError:

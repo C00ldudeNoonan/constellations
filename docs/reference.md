@@ -7092,8 +7092,11 @@ or `get_context_lineage` served the call. The schema is search-shaped because
 that is where it started, so the columns a tool has no answer for are **null
 rather than zero**: a listing has no mode, no generation and no phases and
 does not claim any. `target_id` is what a call asked for when that is one
-thing — a document id, or a lineage reference — and is null for a search,
-whose subject is the query. Every row carries the whole column set, so a
+thing — a document id, a lineage reference, or an entity id — and is null for
+a search, whose subject is the query. A `get_entity_neighbors` call started
+from a `term` is the same: `target_id` is null and the term is recorded as
+`query_fingerprint`, with its text in `query_text` only under
+`capture_query_text`. Every row carries the whole column set, so a
 reader never has to know which release added which column.
 
 `client_name` and `client_version` come from the MCP `initialize` handshake,

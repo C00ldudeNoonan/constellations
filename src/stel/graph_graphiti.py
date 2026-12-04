@@ -277,6 +277,9 @@ def serialize_document(
 
 
 def read_records(payload: bytes) -> Iterator[dict[str, Any]]:
-    for line in payload.decode("utf-8").splitlines():
+    # Split on "\n" only: `str.splitlines()` also breaks on U+0085, U+2028 and
+    # U+2029, which `_line` leaves raw inside strings (`ensure_ascii=False`), so
+    # it cut a record in half (ALE-889).
+    for line in payload.decode("utf-8").split("\n"):
         if line:
             yield json.loads(line)

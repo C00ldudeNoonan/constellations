@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import os
 from dataclasses import dataclass
 from threading import Lock
@@ -148,6 +149,21 @@ class _CacheEntry:
     expires_at: float
 
 
+def _is_finite_number(value: object) -> bool:
+    """A JSON number, not a bool (an `int` subclass), NaN or infinity."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _whole_seconds(expiry: Any) -> int | None:
+    """`exp` as the SDK's whole-second `expires_at`. RFC 7519 allows a
+    fractional NumericDate; flooring never extends a token's life."""
+    return math.floor(expiry) if _is_finite_number(expiry) else None
+
+
 class IntrospectionTokenVerifier:
     """Verify bearer tokens by asking the issuer about them (RFC 7662).
 
@@ -189,7 +205,7 @@ class IntrospectionTokenVerifier:
             token=token,
             client_id=str(claims.get("client_id") or subject),
             scopes=scopes.split() if isinstance(scopes, str) else [],
-            expires_at=claims.get("exp"),
+            expires_at=_whole_seconds(claims.get("exp")),
             subject=subject,
             claims=claims,
         )
@@ -283,7 +299,13 @@ class IntrospectionTokenVerifier:
         if issuer is not None and str(issuer) != self._config.issuer:
             return None
         expires_at = body.get("exp")
-        if isinstance(expires_at, int | float) and expires_at <= time():
+        if expires_at is not None and not _is_finite_number(expires_at):
+            # The SDK's AccessToken cannot carry it, and a server that sends a
+            # non-numeric `exp` is not one to guess the meaning of. Refused
+            # before the answer is cached, so a retry cannot raise (ALE-881,
+            # MCP-09).
+            return None
+        if expires_at is not None and expires_at <= time():
             # `active` should already have covered this; a server that says
             # both is not one to take the generous reading from.
             return None
@@ -327,7 +349,7 @@ class IntrospectionTokenVerifier:
         comes first. A token must never outlive its `exp` here."""
         expires_at = time() + _CACHE_TTL_SECONDS
         token_expiry = claims.get("exp")
-        if isinstance(token_expiry, int | float):
+        if isinstance(token_expiry, int | float) and _is_finite_number(token_expiry):
             expires_at = min(expires_at, float(token_expiry))
         if expires_at <= time():
             return

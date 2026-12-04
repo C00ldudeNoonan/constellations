@@ -111,9 +111,9 @@ def _publish_local_jwks(path: Path) -> None:
     """Make the verifier's key fetch return the keys in `path`, never the network."""
     import jwt
 
-    keys = jwt.PyJWKSet.from_dict(json.loads(path.read_text(encoding="utf-8"))).keys
-    jwt.PyJWKClient.get_signing_keys = (  # type: ignore[method-assign]
-        lambda self, refresh=False: keys
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    jwt.PyJWKClient.fetch_data = (  # type: ignore[method-assign]
+        lambda self: payload
     )
 
 

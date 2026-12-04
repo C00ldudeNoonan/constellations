@@ -51,6 +51,7 @@ lapses, never accepted wrongly.
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
@@ -165,7 +166,9 @@ class JwksTokenVerifier:
             token=token,
             client_id=str(claims.get("client_id") or subject),
             scopes=scopes.split() if isinstance(scopes, str) else [],
-            expires_at=claims.get("exp"),
+            # The SDK takes whole seconds; RFC 7519 allows a fractional `exp`
+            # and PyJWT has already checked it, so floor it (ALE-881, MCP-09).
+            expires_at=math.floor(claims["exp"]),
             subject=subject,
             claims=claims,
         )
@@ -206,15 +209,19 @@ class JwksTokenVerifier:
     def _signing_key(self, token: str) -> Any | None:
         """The published key this token names, or None.
 
-        The same lookup PyJWT's `get_signing_key_from_jwt` performs — cached
-        set first, refetch on a miss — except that the refetch is rate-bounded
-        and shared: under the lock, only the first miss per interval fetches,
-        and the rest read whatever it brought back. The stamp is taken before
-        the fetch so that a slow or failing issuer counts against the interval
-        too, rather than inviting a retry storm while it is down.
+        The same lookup PyJWT's `get_signing_key_from_jwt` performs, except
+        that *every* fetch is rate-bounded and shared. PyJWT fetches not only
+        on an unknown key id but whenever its own key-set cache is cold or past
+        its lifespan, so the cache is read here without letting PyJWT fetch:
+        a hit is answered locally, and a miss goes under the lock, where only
+        the first per interval fetches and the rest are refused. The stamp is
+        taken before the fetch so that a slow or failing issuer counts against
+        the interval too, rather than inviting a retry storm while it is down
+        (ALE-881, MCP-07: with the issuer down and the cache expired, fifty
+        invented key ids used to cost fifty fetches).
         """
         kid = self._jwt.get_unverified_header(token).get("kid")
-        key = self._keys.match_kid(self._keys.get_signing_keys(), kid)
+        key = _find_key(self._cached_key_set(), kid)
         if key is not None:
             return key
         with self._refresh_lock:
@@ -222,7 +229,22 @@ class JwksTokenVerifier:
             last = self._last_refresh_at
             if last is None or now - last >= _JWKS_REFRESH_MIN_INTERVAL_SECONDS:
                 self._last_refresh_at = now
-                keys = self._keys.get_signing_keys(refresh=True)
+                key_set = self._keys.get_jwk_set(refresh=True)
             else:
-                keys = self._keys.get_signing_keys()
-        return self._keys.match_kid(keys, kid)
+                key_set = self._cached_key_set()
+        return _find_key(key_set, kid)
+
+    def _cached_key_set(self) -> Any | None:
+        """PyJWT's cached key set, or None when cold or expired. Never fetches."""
+        cache = self._keys.jwk_set_cache
+        return None if cache is None else cache.get()
+
+
+def _find_key(key_set: Any | None, kid: object) -> Any | None:
+    """The signing key named `kid` in `key_set`, matching PyJWT's own filter."""
+    if key_set is None or not isinstance(kid, str):
+        return None
+    for key in key_set.keys:
+        if key.key_id == kid and key.public_key_use in ("sig", None):
+            return key
+    return None

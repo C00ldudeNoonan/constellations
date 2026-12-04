@@ -191,8 +191,9 @@ signature" from "wrong audience" would be a probing oracle:
 **Key fetches are bounded.** A token naming a key id the cached JWKS lacks
 triggers a refetch — that is how a key rotation works without a restart, and it
 is also the one network call an unauthenticated caller can provoke before any
-rate limit applies. So the refetch happens at most once a minute, concurrent
-misses share it, each fetch times out after five seconds, and verification runs
+rate limit applies. So every JWKS fetch happens at most once a minute, whether it was provoked by an
+unknown key id or by an empty or expired key cache, and a failing issuer counts
+too: concurrent misses share it, each fetch times out after five seconds, and verification runs
 off the event loop. A token signed with a key rotated in *during* that minute,
 after someone's probe, is refused until the minute lapses — never accepted
 wrongly. The JWT flags are refused on `--transport stdio`, where they would be

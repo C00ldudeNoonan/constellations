@@ -12,7 +12,7 @@ would read them as, which is why they are refused rather than resolved.
 from __future__ import annotations
 
 import shutil
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -477,3 +477,47 @@ def test_an_equality_grant_compares_the_row_value_in_its_declared_type(
     row = {"authorization_resolved": True, "attr": value}
     can = provider.can_read(Principal(subject_id=SUBJECT), row, attributes=[attribute])
     assert can is expected
+
+
+# ─── issue #885 review: the recheck must agree with the prefilter ───────────
+
+
+def test_a_float_grant_matches_the_same_number_written_differently() -> None:
+    """Grant `1` is the float 1.0 to the filter; the recheck must say so too."""
+    attribute = PolicyAttribute("score", "float")
+    provider = _provider(Grant(SUBJECT, "score", "1"))
+    row = {"authorization_resolved": True, "score": 1.0}
+    assert provider.can_read(Principal(subject_id=SUBJECT), row, attributes=[attribute])
+
+
+def test_a_timestamp_interval_includes_its_own_lower_bound() -> None:
+    """`...Z` and `...+00:00` are one instant; as text the second sorts lower."""
+    attribute = PolicyAttribute("seen_at", "timestamp")
+    provider = _provider(_between("2024-01-01T00:00:00Z/..", attribute="seen_at"))
+    principal = Principal(subject_id=SUBJECT)
+    at_bound = {"authorization_resolved": True, "seen_at": datetime(2024, 1, 1, tzinfo=UTC)}
+    before = {
+        "authorization_resolved": True,
+        "seen_at": datetime(2024, 1, 1, tzinfo=UTC) - timedelta(seconds=1),
+    }
+    assert provider.can_read(principal, at_bound, attributes=[attribute]) is True
+    assert provider.can_read(principal, before, attributes=[attribute]) is False
+
+
+def test_a_timestamp_is_compared_as_an_instant_across_offsets() -> None:
+    attribute = PolicyAttribute("seen_at", "timestamp")
+    provider = _provider(_between("2024-01-01T00:00:00Z/2024-01-01T12:00:00Z", attribute="seen_at"))
+    plus_two = timezone(timedelta(hours=2))
+    # 13:00+02:00 is 11:00Z, inside; 15:00+02:00 is 13:00Z, outside.
+    inside = {"authorization_resolved": True, "seen_at": datetime(2024, 1, 1, 13, tzinfo=plus_two)}
+    outside = {"authorization_resolved": True, "seen_at": datetime(2024, 1, 1, 15, tzinfo=plus_two)}
+    principal = Principal(subject_id=SUBJECT)
+    assert provider.can_read(principal, inside, attributes=[attribute]) is True
+    assert provider.can_read(principal, outside, attributes=[attribute]) is False
+
+
+def test_a_timestamp_equality_grant_matches_the_returned_instant() -> None:
+    attribute = PolicyAttribute("seen_at", "timestamp")
+    provider = _provider(Grant(SUBJECT, "seen_at", "2024-01-01T00:00:00Z"))
+    row = {"authorization_resolved": True, "seen_at": datetime(2024, 1, 1, tzinfo=UTC)}
+    assert provider.can_read(Principal(subject_id=SUBJECT), row, attributes=[attribute])

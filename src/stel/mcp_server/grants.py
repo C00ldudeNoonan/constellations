@@ -24,7 +24,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from threading import Lock
 from typing import Any, Protocol
 
@@ -35,7 +35,7 @@ from ..adapters.base import (
     WarehouseIdentity,
 )
 from ..config.identifiers import validate_node_name
-from ..search import SearchFilter, SearchFilterOperator
+from ..search import SearchError, SearchFilter, SearchFilterOperator, coerce_scalar
 from .authorization import (
     AuthorizationError,
     PolicyAttribute,
@@ -140,19 +140,29 @@ class GrantInterval:
     lower: str | None
     upper: str | None
 
-    def contains(self, value: str) -> bool:
-        """Whether a row's value falls inside.
+    def contains(self, value: object, data_type: str) -> bool:
+        """Whether a row's value falls inside, compared in the declared type.
 
-        String comparison, which is correct for the types this can be used on:
-        ISO dates and timestamps sort lexicographically, and the filter the
-        store receives compares the same strings the same way. A numeric
-        policy attribute would not sort correctly here, which is why
-        `parse_interval` refuses anything that is not an ISO-shaped value, and
-        `row_value_text` hands this the row's value in ISO form.
+        Dates and timestamps are parsed, not compared as text: a timestamp
+        returned as `...+00:00` sorts below its own bound `...Z` as a string,
+        which excluded the inclusive endpoint (issue #885). This is the
+        comparison the store's filter makes, since both go through
+        `coerce_scalar`. `parse_interval` refuses anything that is not an
+        ISO-shaped bound. A value or bound that does not parse in the type
+        is not inside.
         """
-        if self.lower is not None and value < self.lower:
+        typed = typed_value(value, data_type)
+        if typed is None:
             return False
-        return not (self.upper is not None and value > self.upper)
+        for bound, below in ((self.lower, True), (self.upper, False)):
+            if bound is None:
+                continue
+            limit = typed_value(bound, data_type)
+            if limit is None:
+                return False
+            if (typed < limit) if below else (typed > limit):
+                return False
+        return True
 
 
 def parse_interval(value: str, *, attribute: str) -> GrantInterval:
@@ -212,24 +222,25 @@ def _is_iso_bound(bound: str) -> bool:
     return True
 
 
-def row_value_text(value: object, data_type: str) -> str | None:
-    """A returned row's value as the text a grant is written in.
+def typed_value(value: object, data_type: str) -> Any | None:
+    """A grant or a returned row's value in the attribute's declared type.
 
-    A DATE column arrives as `datetime.date`, a TIMESTAMP as `datetime`, and
-    numbers and booleans as themselves, while a grant is always text. Requiring
-    a `str` served nothing for any of them (issue #885). Only the Python type
-    the declared `data_type` names is accepted, so a value of the wrong type is
-    refused rather than coerced. `None` means "cannot compare": deny.
+    A grant is always text while a DATE column arrives as `datetime.date`, a
+    TIMESTAMP as `datetime`, and numbers and booleans as themselves, so a
+    `str` test served nothing for any of them (issue #885). Coercion is the
+    search filter's own (`coerce_scalar`), so the recheck cannot disagree with
+    the prefilter: grant `1` matches a float `1.0`. Timestamps are normalized
+    to UTC, a naive one read as UTC. `None` means "cannot compare": deny.
     """
-    if data_type in {"date", "timestamp"} and isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, bool):
-        return str(value).lower() if data_type == "boolean" else None
-    if data_type == "integer" and isinstance(value, int):
-        return str(value)
-    if data_type == "float" and isinstance(value, float | int):
-        return str(value)
-    return value if isinstance(value, str) else None
+    if not isinstance(value, str | int | float | date):
+        return None
+    try:
+        coerced = coerce_scalar(value, data_type)
+    except SearchError:
+        return None
+    if isinstance(coerced, datetime):
+        return coerced.replace(tzinfo=UTC) if coerced.tzinfo is None else coerced.astimezone(UTC)
+    return coerced
 
 
 class GrantStore(Protocol):
@@ -541,10 +552,9 @@ class GrantAuthorizationProvider:
                 # otherwise a store that ignored a range filter would have its
                 # rows admitted by a recheck that only understood equality,
                 # which is the leak this second look exists to stop.
-                text = row_value_text(value, attribute.data_type)
                 if attribute.data_type not in INTERVAL_DATA_TYPES:
                     return False
-                if text is None or not held.interval.contains(text):
+                if not held.interval.contains(value, attribute.data_type):
                     return False
                 continue
             allowed = held.values
@@ -552,8 +562,10 @@ class GrantAuthorizationProvider:
                 if not policy_values_overlap(value, allowed):
                     return False
                 continue
-            text = row_value_text(value, attribute.data_type)
-            if text is None or text not in allowed:
+            typed = typed_value(value, attribute.data_type)
+            if typed is None or typed not in {
+                typed_value(item, attribute.data_type) for item in allowed
+            }:
                 return False
         return _contract_columns_permit(granted, row, attributes)
 

@@ -2511,6 +2511,12 @@ to see the plan first."""
         """`expression` as the text type state keys are stored in."""
         return f"CAST({expression} AS VARCHAR)"
 
+    def is_nan_sql(self, expression: str) -> str:
+        """A boolean SQL expression that is true when the numeric `expression`
+        is NaN. NaN is not ordered the same way on every warehouse, so a bound
+        comparison cannot be trusted to classify it."""
+        return f"isnan({expression})"
+
     def estimate_query_bytes(self, sql: str, params: list[Any]) -> int | None:
         """Bytes `sql` would bill, or None where the warehouse does not bill by
         bytes scanned. Reads nothing."""

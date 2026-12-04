@@ -115,7 +115,9 @@ def _read_shard(export_dir: Path, kind: str, entry: dict[str, Any]) -> bytes:
     return path.read_bytes()
 
 
-def _shards(export_dir: Path, manifest: dict[str, Any]) -> Iterator[tuple[bytes, bytes]]:
+def _shards(
+    export_dir: Path, manifest: dict[str, Any]
+) -> Iterator[tuple[str, bytes, bytes]]:
     for document_id, entry in manifest["documents"].items():
         nodes = _read_shard(export_dir, NODES_DIRNAME, entry)
         edges = _read_shard(export_dir, EDGES_DIRNAME, entry)
@@ -124,7 +126,7 @@ def _shards(export_dir: Path, manifest: dict[str, Any]) -> Iterator[tuple[bytes,
                 f"the shard for document {document_id!r} no longer matches the manifest's "
                 "fingerprint; export again before loading"
             )
-        yield nodes, edges
+        yield document_id, nodes, edges
 
 
 async def load_graphiti_export(
@@ -144,11 +146,21 @@ async def load_graphiti_export(
     await driver.build_indices_and_constraints()
     counts = {"entity_node": 0, "episodic_node": 0, "mentions": 0, "entity_edge": 0}
     documents = 0
-    for nodes, edges in _shards(export_dir, manifest):
+    for document_id, nodes, edges in _shards(export_dir, manifest):
         for payload in (nodes, edges):
-            for record in read_records(payload):
-                await to_model(record, stamp).save(driver)
-                counts[record["record"]] += 1
+            try:
+                for record in read_records(payload):
+                    await to_model(record, stamp).save(driver)
+                    counts[record["record"]] += 1
+            except ValueError as error:
+                # A decode or validation failure is a bad export, not a bad store
+                # connection; the type only, as the text can quote the record.
+                raise GraphLoadError(
+                    f"a record in document {document_id!r} could not be read "
+                    f"({type(error).__name__}); the store holds {documents} complete "
+                    "document(s) and part of this one. Loading is idempotent, so "
+                    "export again and rerun the load"
+                ) from None
         documents += 1
     return GraphLoadResult(
         documents=documents,

@@ -6586,7 +6586,8 @@ NEO4J_USER=neo4j NEO4J_PASSWORD=... stel graph-load target/graphiti   --neo4j-ur
 `graph-load` reads the manifest's shard list (a stray file is not loaded),
 checks each document's fingerprint before saving it, refuses symlinks, and holds
 one shard at a time. The Neo4j credentials come from the environment, never a
-flag, and a connection failure is reported by exception type alone. Use a
+flag, and a connection failure is reported by exception type alone. A record that cannot be
+read fails the load naming its document and how many were saved; rerunning is safe because a load is idempotent. Use a
 scratch database: the load writes Graphiti nodes and edges and nothing removes
 them. Only Neo4j is wired into the command; the library function
 `stel.graph_load.load_graphiti_export(export_dir, driver)` takes any

@@ -129,6 +129,29 @@ def _shards(
         yield document_id, nodes, edges
 
 
+async def _save_payload(
+    payload: bytes,
+    driver: Any,
+    stamp: datetime,
+    counts: dict[str, int],
+    document_id: str,
+    documents_saved: int,
+) -> None:
+    try:
+        for record in read_records(payload):
+            await to_model(record, stamp).save(driver)
+            counts[record["record"]] += 1
+    except ValueError as error:
+        # A decode or validation failure is a bad export, not a bad store
+        # connection; the type only, as the text can quote the record.
+        raise GraphLoadError(
+            f"a record in document {document_id!r} could not be read "
+            f"({type(error).__name__}); the store holds {documents_saved} complete "
+            "document(s) and part of this one. Loading is idempotent, so "
+            "export again and rerun the load"
+        ) from None
+
+
 async def load_graphiti_export(
     export_dir: Path,
     driver: Any,
@@ -148,19 +171,7 @@ async def load_graphiti_export(
     documents = 0
     for document_id, nodes, edges in _shards(export_dir, manifest):
         for payload in (nodes, edges):
-            try:
-                for record in read_records(payload):
-                    await to_model(record, stamp).save(driver)
-                    counts[record["record"]] += 1
-            except ValueError as error:
-                # A decode or validation failure is a bad export, not a bad store
-                # connection; the type only, as the text can quote the record.
-                raise GraphLoadError(
-                    f"a record in document {document_id!r} could not be read "
-                    f"({type(error).__name__}); the store holds {documents} complete "
-                    "document(s) and part of this one. Loading is idempotent, so "
-                    "export again and rerun the load"
-                ) from None
+            await _save_payload(payload, driver, stamp, counts, document_id, documents)
         documents += 1
     return GraphLoadResult(
         documents=documents,

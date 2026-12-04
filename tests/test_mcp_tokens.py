@@ -12,9 +12,13 @@ part that is dangerous.
 """
 from __future__ import annotations
 
+import io
+import json
 import threading
 import time
+import urllib.request
 from typing import Any
+from urllib.error import URLError
 
 import pytest
 
@@ -44,33 +48,65 @@ def _config(**overrides: Any) -> JwtVerifierConfig:
     )
 
 
-def _published_key(rsa_key: Any, kid: str | None = None) -> Any:
-    """What one entry of the issuer's JWKS looks like to the verifier."""
+PUBLISHED_KID = "k1"
 
-    class _Key:
-        key = rsa_key.public_key()
-        key_id = kid
 
-    return _Key()
+def _jwk(rsa_key: Any, kid: str) -> dict[str, Any]:
+    """One entry of the issuer's JWKS document."""
+    from jwt.algorithms import RSAAlgorithm
+
+    entry = json.loads(RSAAlgorithm.to_jwk(rsa_key.public_key()))
+    return {**entry, "kid": kid, "use": "sig"}
+
+
+class _Issuer:
+    """The issuer's JWKS endpoint, stubbed at the HTTP boundary.
+
+    PyJWT's own client runs: its key-set cache, its expiry and its decision to
+    fetch are all real, so a test can only count the fetches that really would
+    have gone to the network. `keys=None` is an issuer that is down.
+    """
+
+    def __init__(self, keys: list[dict[str, Any]] | None) -> None:
+        self.keys = keys
+        self.fetches = 0
+
+    def open(self, *_args: Any, **_kwargs: Any) -> Any:
+        self.fetches += 1
+        if self.keys is None:
+            raise URLError("issuer unreachable")
+        return io.BytesIO(json.dumps({"keys": self.keys}).encode("utf-8"))
+
+
+def _issuer(
+    monkeypatch: pytest.MonkeyPatch, keys: list[dict[str, Any]] | None
+) -> _Issuer:
+    issuer = _Issuer(keys)
+    monkeypatch.setattr(
+        urllib.request.OpenerDirector,
+        "open",
+        lambda _self, *args, **kwargs: issuer.open(*args, **kwargs),
+    )
+    return issuer
 
 
 def _verifier(rsa_key: Any, monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> Any:
     """A verifier whose published key set is `rsa_key`'s public half.
 
-    Only the network fetch is stubbed — at the key *set*, so the verifier's own
-    lookup by key id runs. Signature, issuer, audience, expiry and algorithm
-    checks all run for real.
+    Only the HTTP fetch is stubbed, so the key cache and lookup by key id run
+    for real, as do the signature, issuer, audience, expiry and algorithm
+    checks.
     """
-    verifier = JwksTokenVerifier(_config(**overrides))
-    published = [_published_key(rsa_key)]
-    monkeypatch.setattr(
-        verifier._keys, "get_signing_keys", lambda refresh=False: published
-    )
-    return verifier
+    _issuer(monkeypatch, [_jwk(rsa_key, PUBLISHED_KID)])
+    return JwksTokenVerifier(_config(**overrides))
 
 
 def _token(
-    rsa_key: Any, *, algorithm: str = "RS256", kid: str | None = None, **claims: Any
+    rsa_key: Any,
+    *,
+    algorithm: str = "RS256",
+    kid: str | None = PUBLISHED_KID,
+    **claims: Any,
 ) -> str:
     import jwt
 
@@ -239,19 +275,16 @@ def test_no_verified_token_resolves_to_no_principal(
 # ─── key fetches are bounded, because they sit on the unauthenticated path ──
 
 
-def _recording_key_set(
-    verifier: Any, monkeypatch: pytest.MonkeyPatch, *, on_refresh: list[Any]
-) -> list[bool]:
-    """Stub the JWKS so each call's `refresh` flag is recorded; a refresh
-    returns `on_refresh`, a cache read returns nothing."""
-    calls: list[bool] = []
+@pytest.mark.anyio
+async def test_a_warm_cache_serves_every_valid_token_with_one_fetch(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issuer = _issuer(monkeypatch, [_jwk(rsa_key, PUBLISHED_KID)])
+    verifier = JwksTokenVerifier(_config())
 
-    def get_signing_keys(refresh: bool = False) -> list[Any]:
-        calls.append(refresh)
-        return on_refresh if refresh else []
-
-    monkeypatch.setattr(verifier._keys, "get_signing_keys", get_signing_keys)
-    return calls
+    for _ in range(5):
+        assert await _verify(verifier, _token(rsa_key)) is not None
+    assert issuer.fetches == 1
 
 
 @pytest.mark.anyio
@@ -261,18 +294,18 @@ async def test_unknown_key_ids_refresh_the_jwks_at_most_once_per_interval(
     """The attack: syntactically valid tokens with invented key ids, each of
     which would otherwise cost the issuer a fetch and this server a blocked
     worker — before any rate limit applies. Five probes, one fetch."""
+    issuer = _issuer(monkeypatch, [_jwk(rsa_key, PUBLISHED_KID)])
     verifier = JwksTokenVerifier(_config())
-    calls = _recording_key_set(verifier, monkeypatch, on_refresh=[])
     clock = {"now": 1000.0}
     monkeypatch.setattr(tokens_module, "monotonic", lambda: clock["now"])
 
     for i in range(5):
         assert await _verify(verifier, _token(rsa_key, kid=f"probe-{i}")) is None
-    assert calls.count(True) == 1
+    assert issuer.fetches == 1
 
     clock["now"] += tokens_module._JWKS_REFRESH_MIN_INTERVAL_SECONDS + 1
     assert await _verify(verifier, _token(rsa_key, kid="probe-later")) is None
-    assert calls.count(True) == 2, "the interval lapsing permits exactly one more"
+    assert issuer.fetches == 2, "the interval lapsing permits exactly one more"
 
 
 @pytest.mark.anyio
@@ -281,34 +314,45 @@ async def test_a_rotated_key_is_found_by_the_one_refresh(
 ) -> None:
     """The legitimate case the refetch exists for: the issuer rotated, the
     cached set is stale, and the token still verifies without a restart."""
+    issuer = _issuer(monkeypatch, [_jwk(rsa_key, PUBLISHED_KID)])
     verifier = JwksTokenVerifier(_config())
-    calls = _recording_key_set(
-        verifier, monkeypatch, on_refresh=[_published_key(rsa_key, kid="rotated")]
-    )
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tokens_module, "monotonic", lambda: clock["now"])
+    assert await _verify(verifier, _token(rsa_key)) is not None
+
+    issuer.keys = [_jwk(rsa_key, "rotated")]
+    clock["now"] += tokens_module._JWKS_REFRESH_MIN_INTERVAL_SECONDS + 1
     token = await _verify(verifier, _token(rsa_key, kid="rotated"))
     assert token is not None and token.subject == "svc-analytics"
-    assert calls.count(True) == 1
+    assert issuer.fetches == 2
 
 
 @pytest.mark.anyio
-async def test_a_slow_or_failing_issuer_still_counts_against_the_interval(
-    rsa_key: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("cache_state", ["cold", "expired"])
+async def test_a_failing_issuer_is_fetched_at_most_once_per_interval(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch, cache_state: str
 ) -> None:
-    """The stamp is taken before the fetch, so an issuer that is down does not
-    invite a retry storm from every probe while it is down."""
+    """ALE-881, MCP-07. PyJWT fetches on its own whenever its key-set cache is
+    empty or past its lifespan, and the verifier used to ask it for the cached
+    keys before taking the bounded path, so with the issuer down fifty invented
+    key ids cost fifty fetches (each holding a worker for the fetch timeout).
+    The real PyJWT client runs here; only the HTTP call is stubbed."""
+    issuer = _issuer(monkeypatch, [_jwk(rsa_key, PUBLISHED_KID)])
     verifier = JwksTokenVerifier(_config())
-    calls: list[bool] = []
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(tokens_module, "monotonic", lambda: clock["now"])
+    if cache_state == "expired":
+        assert await _verify(verifier, _token(rsa_key)) is not None
+        cache = verifier._keys.jwk_set_cache
+        cache.lifespan = 0.0
+        time.sleep(0.01)
+        clock["now"] += tokens_module._JWKS_REFRESH_MIN_INTERVAL_SECONDS + 1
+    issuer.keys = None
+    fetches_before = issuer.fetches
 
-    def failing(refresh: bool = False) -> list[Any]:
-        calls.append(refresh)
-        if refresh:
-            raise OSError("issuer unreachable")
-        return []
-
-    monkeypatch.setattr(verifier._keys, "get_signing_keys", failing)
-    for i in range(3):
+    for i in range(50):
         assert await _verify(verifier, _token(rsa_key, kid=f"probe-{i}")) is None
-    assert calls.count(True) == 1
+    assert issuer.fetches - fetches_before == 1
 
 
 @pytest.mark.anyio
@@ -317,16 +361,32 @@ async def test_verification_runs_off_the_event_loop(
 ) -> None:
     """A signature check is CPU and a cache miss is a network fetch; neither
     may run on the loop thread, where it would stall every other request."""
-    verifier = JwksTokenVerifier(_config())
     seen: list[int] = []
+    issuer = _issuer(monkeypatch, [_jwk(rsa_key, PUBLISHED_KID)])
+    original = issuer.open
 
-    def get_signing_keys(refresh: bool = False) -> list[Any]:
+    def recording_open(*args: Any, **kwargs: Any) -> Any:
         seen.append(threading.get_ident())
-        return [_published_key(rsa_key)]
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(verifier._keys, "get_signing_keys", get_signing_keys)
+    monkeypatch.setattr(issuer, "open", recording_open)
+    verifier = JwksTokenVerifier(_config())
     assert await _verify(verifier, _token(rsa_key)) is not None
     assert seen and all(ident != threading.get_ident() for ident in seen)
+
+
+@pytest.mark.anyio
+async def test_a_fractional_exp_yields_a_token_not_an_exception(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ALE-881, MCP-09. RFC 7519 allows a fractional `exp`; the SDK's
+    `AccessToken.expires_at` is whole seconds and used to raise a Pydantic
+    ValidationError out of the verifier."""
+    verifier = _verifier(rsa_key, monkeypatch)
+    exp = int(time.time()) + 300
+    token = await _verify(verifier, _token(rsa_key, exp=exp + 0.75))
+    assert token is not None
+    assert token.expires_at == exp
 
 
 # ─── the transport refuses a half-configured identity plane ────────────────
@@ -443,3 +503,29 @@ def test_cli_refuses_a_plaintext_jwks_uri(tmp_path: Any) -> None:
     )
     assert result.exit_code != 0
     assert "https" in result.output
+
+
+@pytest.mark.anyio
+async def test_a_numeric_string_exp_is_refused_not_raised(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PyJWT coerces a numeric-string `exp` for its own check and leaves the
+    string in the claims; flooring it raised TypeError out of the verifier."""
+    verifier = _verifier(rsa_key, monkeypatch)
+    exp = str(int(time.time()) + 300)
+    assert await _verify(verifier, _token(rsa_key, exp=exp)) is None
+
+
+@pytest.mark.anyio
+async def test_a_cache_that_holds_the_raw_payload_still_serves_keys(
+    rsa_key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Some PyJWT releases cache the raw JWKS dict, not a parsed key set
+    (Codex review, #897); the verifier must read either without fetching."""
+    issuer = _issuer(monkeypatch, [_jwk(rsa_key, PUBLISHED_KID)])
+    verifier = JwksTokenVerifier(_config())
+    payload = {"keys": [_jwk(rsa_key, PUBLISHED_KID)]}
+    monkeypatch.setattr(verifier._keys.jwk_set_cache, "get", lambda: payload)
+
+    assert await _verify(verifier, _token(rsa_key)) is not None
+    assert issuer.fetches == 0

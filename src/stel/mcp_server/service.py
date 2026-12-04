@@ -2658,7 +2658,11 @@ def _decode_cursor(value: str) -> Mapping[str, Any]:
     try:
         padded = value + "=" * (-len(value) % 4)
         decoded = json.loads(base64.urlsafe_b64decode(padded).decode())
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+    except Exception:
+        # Any failure to decode caller-supplied text is an invalid cursor, not
+        # an internal error: a 4,000-character run of `[` raises RecursionError
+        # from the JSON parser, which no tuple of "expected" types lists
+        # (ALE-881, MCP-17). Raised `from None` so no parser text escapes.
         raise ContextServiceError(
             MCPErrorCode.INVALID_REQUEST,
             "The pagination cursor is invalid",

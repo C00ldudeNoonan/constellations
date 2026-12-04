@@ -64,7 +64,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from ..optional_dependencies import import_optional_dependency
-from .tokens import TokenVerificationError
+from .tokens import TokenVerificationError, is_finite_number, whole_seconds
 
 # How long one introspection call may take. The request sits on the path of
 # every unverified caller, so a slow issuer must not become this server's
@@ -189,7 +189,7 @@ class IntrospectionTokenVerifier:
             token=token,
             client_id=str(claims.get("client_id") or subject),
             scopes=scopes.split() if isinstance(scopes, str) else [],
-            expires_at=claims.get("exp"),
+            expires_at=whole_seconds(claims.get("exp")),
             subject=subject,
             claims=claims,
         )
@@ -283,7 +283,13 @@ class IntrospectionTokenVerifier:
         if issuer is not None and str(issuer) != self._config.issuer:
             return None
         expires_at = body.get("exp")
-        if isinstance(expires_at, int | float) and expires_at <= time():
+        if expires_at is not None and not is_finite_number(expires_at):
+            # The SDK's AccessToken cannot carry it, and a server that sends a
+            # non-numeric `exp` is not one to guess the meaning of. Refused
+            # before the answer is cached, so a retry cannot raise (ALE-881,
+            # MCP-09).
+            return None
+        if expires_at is not None and expires_at <= time():
             # `active` should already have covered this; a server that says
             # both is not one to take the generous reading from.
             return None
@@ -327,7 +333,7 @@ class IntrospectionTokenVerifier:
         comes first. A token must never outlive its `exp` here."""
         expires_at = time() + _CACHE_TTL_SECONDS
         token_expiry = claims.get("exp")
-        if isinstance(token_expiry, int | float):
+        if isinstance(token_expiry, int | float) and is_finite_number(token_expiry):
             expires_at = min(expires_at, float(token_expiry))
         if expires_at <= time():
             return

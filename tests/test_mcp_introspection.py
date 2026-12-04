@@ -607,3 +607,27 @@ def test_cli_still_refuses_a_network_transport_with_no_identity(tmp_path: Any) -
     assert "--introspection-" in result.output
     assert "--jwt-issuer" in result.output
     assert "--trust-proxy-principal-headers" in result.output
+
+
+@pytest.mark.anyio
+async def test_a_fractional_exp_yields_a_token_on_every_retry() -> None:
+    """ALE-881, MCP-09. The SDK's `expires_at` is whole seconds; a fractional
+    `exp` raised a ValidationError, and because the answer was cached first
+    every retry raised again for up to a minute."""
+    exp = int(time.time()) + 300
+    script = _Script(body=_body(exp=exp + 0.75))
+    verifier = _verifier(script)
+
+    for _ in range(2):
+        token = await verifier.verify_token("opaque-token")
+        assert token is not None
+        assert token.expires_at == exp
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("exp", ["soon", True, float("nan"), float("inf")])
+async def test_a_non_numeric_exp_is_refused_not_raised(exp: Any) -> None:
+    """ALE-881, MCP-09: an `exp` the SDK cannot carry is a refusal."""
+    script = _Script(body=_body(exp=exp))
+
+    assert await _verifier(script).verify_token("opaque-token") is None

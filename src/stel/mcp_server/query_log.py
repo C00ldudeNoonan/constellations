@@ -77,22 +77,31 @@ class BufferedQueryLog:
 
     def submit(self, row: Mapping[str, Any]) -> None:
         """Queue one row. Never blocks, never raises."""
+        # The enqueue happens under the lock, the same one `close` holds while
+        # it flips `_closed` and enqueues its sentinel. Outside it, a row that
+        # passed the closed check could land behind the sentinel: never
+        # written and not counted as dropped (ALE-881, MCP-20). `put_nowait`
+        # never blocks, so holding the lock across it costs nothing.
         with self._lock:
             if self._closed:
                 return
             self._ensure_worker()
-        try:
-            self._queue.put_nowait(row)
-        except queue.Full:
-            # Counted rather than logged per row: a full queue means many
-            # rows in a row, and a warning each would be its own load problem.
-            self._dropped += 1
-            if self._dropped == 1 or self._dropped % 1000 == 0:
-                log.warning(
-                    "MCP query log is falling behind; %d row(s) dropped. "
-                    "Responses are unaffected",
-                    self._dropped,
-                )
+            try:
+                self._queue.put_nowait(row)
+            except queue.Full:
+                self._count_dropped()
+
+    def _count_dropped(self) -> None:
+        """Caller holds the lock. Counted rather than logged per row: a full
+        queue means many rows in a row, and a warning each would be its own
+        load problem."""
+        self._dropped += 1
+        if self._dropped == 1 or self._dropped % 1000 == 0:
+            log.warning(
+                "MCP query log is falling behind; %d row(s) dropped. "
+                "Responses are unaffected",
+                self._dropped,
+            )
 
     def close(self, *, timeout_seconds: float = 5.0) -> None:
         """Stop accepting rows and flush what is queued.
@@ -106,14 +115,10 @@ class BufferedQueryLog:
                 return
             self._closed = True
             worker = self._worker
+            if worker is not None:
+                self._enqueue_sentinel()
         if worker is None:
             return
-        try:
-            self._queue.put_nowait(None)
-        except queue.Full:
-            # The sentinel cannot get in, so the worker is already saturated;
-            # it exits on the closed flag once it drains.
-            pass
         worker.join(timeout=timeout_seconds)
         if worker.is_alive():
             log.warning(
@@ -121,6 +126,13 @@ class BufferedQueryLog:
                 "queued rows are discarded",
                 timeout_seconds,
             )
+
+    def _enqueue_sentinel(self) -> None:
+        """Caller holds the lock, so no accepted row can follow the sentinel."""
+        if not self._queue.full():
+            self._queue.put_nowait(None)
+        # Otherwise the worker is already saturated; it exits on the closed
+        # flag once it drains.
 
     def _ensure_worker(self) -> None:
         """Start the drain thread. Caller holds the lock."""

@@ -12,6 +12,7 @@ would read them as, which is why they are refused rather than resolved.
 from __future__ import annotations
 
 import shutil
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -153,7 +154,7 @@ def test_an_interval_on_an_array_attribute_is_refused() -> None:
     # A set of groups has no order for an interval to cut.
     with pytest.raises(GrantConfigurationError, match="array"):
         _filters(
-            _between("a/b", attribute="access_groups"),
+            _between("2024-01-01/2024-12-31", attribute="access_groups"),
             attribute=PolicyAttribute("access_groups", "array[string]"),
         )
 
@@ -322,7 +323,7 @@ def test_an_interval_and_a_literal_of_the_same_text_are_distinct_rows(
         target=TARGET,
         subject=SUBJECT,
         attribute="tenant_id",
-        value="a/b",
+        value="2024-01-01/2024-12-31",
     )
     grant(
         project,
@@ -330,7 +331,7 @@ def test_an_interval_and_a_literal_of_the_same_text_are_distinct_rows(
         target=TARGET,
         subject=SUBJECT,
         attribute="tenant_id",
-        interval="a/b",
+        interval="2024-01-01/2024-12-31",
     )
     assert len(list_grants(project, profiles_dir=None, target=TARGET).rows) == 2
 
@@ -397,3 +398,126 @@ def test_a_three_column_relation_is_widened_and_its_rows_still_read(
     # And the widened relation now takes an interval.
     _grant_interval(project, "2024-01-01/..")
     assert len(list_grants(project, profiles_dir=None, target=TARGET).rows) == 2
+
+
+# ─── issue #885: ISO-only bounds, and typed row values ──────────────────────
+
+
+@pytest.mark.parametrize("value", ["5/10", "10/5", "5/..", "../10", "2024-1-5/2024-2-1"])
+def test_a_non_iso_bound_is_refused_in_either_order(value: str) -> None:
+    """`5/10` was refused with "Swap them", and the swapped `10/5` was accepted.
+
+    String order made `10/5` admit 11 to 20 and 100 while denying 6 to 9 (issue
+    #885, MCP-13). The refusal now names the bound, and never advises a swap.
+    """
+    with pytest.raises(GrantConfigurationError, match="not an ISO") as caught:
+        parse_interval(value, attribute="level")
+    assert "Swap" not in str(caught.value)
+
+
+def test_an_impossible_calendar_date_is_refused() -> None:
+    with pytest.raises(GrantConfigurationError, match="not an ISO"):
+        parse_interval("2024-02-30/2024-03-01", attribute="filing_date")
+
+
+def test_a_timestamp_bound_is_accepted() -> None:
+    interval = parse_interval("2024-01-01T00:00:00Z/..", attribute="seen_at")
+    assert interval.lower == "2024-01-01T00:00:00Z"
+
+
+def test_a_non_iso_interval_is_refused_at_write_time(project: Path) -> None:
+    with pytest.raises(ConfigClickError, match="not an ISO"):
+        _grant_interval(project, "10/5")
+
+
+def test_an_interval_on_a_numeric_attribute_is_refused_when_served() -> None:
+    with pytest.raises(GrantConfigurationError, match="integer"):
+        _filters(
+            _between("2024-01-01/2024-12-31", attribute="level"),
+            attribute=PolicyAttribute("level", "integer"),
+        )
+
+
+def test_a_date_valued_row_is_served_by_an_interval_on_a_date_attribute() -> None:
+    """A DATE column arrives as `datetime.date`; only a `str` used to pass (#885)."""
+    row = {"authorization_resolved": True, "filing_date": date(2025, 6, 1)}
+    outside = {"authorization_resolved": True, "filing_date": date(2026, 1, 1)}
+    provider = _provider(_between("2024-01-01/2025-12-31"))
+    principal = Principal(subject_id=SUBJECT)
+    assert provider.can_read(principal, row, attributes=[DATE]) is True
+    assert provider.can_read(principal, outside, attributes=[DATE]) is False
+
+
+def test_a_datetime_valued_row_is_served_by_a_timestamp_interval() -> None:
+    attribute = PolicyAttribute("seen_at", "timestamp")
+    provider = _provider(_between("2024-01-01/..", attribute="seen_at"))
+    row = {"authorization_resolved": True, "seen_at": datetime(2025, 6, 1, 12, 0)}
+    assert provider.can_read(Principal(subject_id=SUBJECT), row, attributes=[attribute])
+
+
+@pytest.mark.parametrize(
+    ("data_type", "granted", "value", "expected"),
+    [
+        ("integer", "7", 7, True),
+        ("integer", "7", 8, False),
+        ("integer", "1", True, False),  # a bool is not an integer
+        ("boolean", "true", True, True),
+        ("boolean", "true", False, False),
+        ("float", "1.5", 1.5, True),
+        ("date", "2024-01-01", date(2024, 1, 1), True),
+        ("date", "2024-01-01", "2024-01-01", True),
+        ("integer", "7", "7", True),
+    ],
+)
+def test_an_equality_grant_compares_the_row_value_in_its_declared_type(
+    data_type: str, granted: str, value: object, expected: bool
+) -> None:
+    attribute = PolicyAttribute("attr", data_type)
+    provider = _provider(Grant(SUBJECT, "attr", granted))
+    row = {"authorization_resolved": True, "attr": value}
+    can = provider.can_read(Principal(subject_id=SUBJECT), row, attributes=[attribute])
+    assert can is expected
+
+
+# ─── issue #885 review: the recheck must agree with the prefilter ───────────
+
+
+def test_a_float_grant_matches_the_same_number_written_differently() -> None:
+    """Grant `1` is the float 1.0 to the filter; the recheck must say so too."""
+    attribute = PolicyAttribute("score", "float")
+    provider = _provider(Grant(SUBJECT, "score", "1"))
+    row = {"authorization_resolved": True, "score": 1.0}
+    assert provider.can_read(Principal(subject_id=SUBJECT), row, attributes=[attribute])
+
+
+def test_a_timestamp_interval_includes_its_own_lower_bound() -> None:
+    """`...Z` and `...+00:00` are one instant; as text the second sorts lower."""
+    attribute = PolicyAttribute("seen_at", "timestamp")
+    provider = _provider(_between("2024-01-01T00:00:00Z/..", attribute="seen_at"))
+    principal = Principal(subject_id=SUBJECT)
+    at_bound = {"authorization_resolved": True, "seen_at": datetime(2024, 1, 1, tzinfo=UTC)}
+    before = {
+        "authorization_resolved": True,
+        "seen_at": datetime(2024, 1, 1, tzinfo=UTC) - timedelta(seconds=1),
+    }
+    assert provider.can_read(principal, at_bound, attributes=[attribute]) is True
+    assert provider.can_read(principal, before, attributes=[attribute]) is False
+
+
+def test_a_timestamp_is_compared_as_an_instant_across_offsets() -> None:
+    attribute = PolicyAttribute("seen_at", "timestamp")
+    provider = _provider(_between("2024-01-01T00:00:00Z/2024-01-01T12:00:00Z", attribute="seen_at"))
+    plus_two = timezone(timedelta(hours=2))
+    # 13:00+02:00 is 11:00Z, inside; 15:00+02:00 is 13:00Z, outside.
+    inside = {"authorization_resolved": True, "seen_at": datetime(2024, 1, 1, 13, tzinfo=plus_two)}
+    outside = {"authorization_resolved": True, "seen_at": datetime(2024, 1, 1, 15, tzinfo=plus_two)}
+    principal = Principal(subject_id=SUBJECT)
+    assert provider.can_read(principal, inside, attributes=[attribute]) is True
+    assert provider.can_read(principal, outside, attributes=[attribute]) is False
+
+
+def test_a_timestamp_equality_grant_matches_the_returned_instant() -> None:
+    attribute = PolicyAttribute("seen_at", "timestamp")
+    provider = _provider(Grant(SUBJECT, "seen_at", "2024-01-01T00:00:00Z"))
+    row = {"authorization_resolved": True, "seen_at": datetime(2024, 1, 1, tzinfo=UTC)}
+    assert provider.can_read(Principal(subject_id=SUBJECT), row, attributes=[attribute])

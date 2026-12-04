@@ -20,9 +20,11 @@ does that, and this composes with them rather than replacing them.
 """
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from threading import Lock
 from typing import Any, Protocol
 
@@ -33,7 +35,7 @@ from ..adapters.base import (
     WarehouseIdentity,
 )
 from ..config.identifiers import validate_node_name
-from ..search import SearchFilter, SearchFilterOperator
+from ..search import SearchError, SearchFilter, SearchFilterOperator, coerce_scalar
 from .authorization import (
     AuthorizationError,
     PolicyAttribute,
@@ -68,6 +70,19 @@ GRANT_OPERATORS = (OPERATOR_EQUAL, OPERATOR_BETWEEN)
 # ISO 8601 interval notation, and ISO 8601-2's open-ended marker.
 INTERVAL_SEPARATOR = "/"
 INTERVAL_OPEN = ".."
+
+# What a bound may look like: an ISO 8601 calendar date, or a date and a time
+# with an optional zone. Intervals compare as strings, which orders only these
+# shapes correctly, so anything else (`5`, `10`, `2024-1-5`, `20240101`) is
+# refused rather than compared in a way that over-grants (issue #885).
+_ISO_BOUND = re.compile(
+    r"\d{4}-\d{2}-\d{2}"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?"
+)
+
+# Declared types an interval can order: the ISO-shaped ones, plus a string
+# column that holds such values. A number or boolean has no ISO form.
+INTERVAL_DATA_TYPES = frozenset({"date", "timestamp", "string"})
 
 # Reserved: names the warehouse principal a subject's governed reads execute
 # as, rather than a value to filter rows by (issue #395, ADR-0010). It lives
@@ -125,18 +140,29 @@ class GrantInterval:
     lower: str | None
     upper: str | None
 
-    def contains(self, value: str) -> bool:
-        """Whether a row's value falls inside.
+    def contains(self, value: object, data_type: str) -> bool:
+        """Whether a row's value falls inside, compared in the declared type.
 
-        String comparison, which is correct for the types this can be used on:
-        ISO dates and timestamps sort lexicographically, and the filter the
-        store receives compares the same strings the same way. A numeric
-        policy attribute would not sort correctly here, which is why
-        `parse_interval` refuses anything that is not an ISO-shaped value.
+        Dates and timestamps are parsed, not compared as text: a timestamp
+        returned as `...+00:00` sorts below its own bound `...Z` as a string,
+        which excluded the inclusive endpoint (issue #885). This is the
+        comparison the store's filter makes, since both go through
+        `coerce_scalar`. `parse_interval` refuses anything that is not an
+        ISO-shaped bound. A value or bound that does not parse in the type
+        is not inside.
         """
-        if self.lower is not None and value < self.lower:
+        typed = typed_value(value, data_type)
+        if typed is None:
             return False
-        return not (self.upper is not None and value > self.upper)
+        for bound, below in ((self.lower, True), (self.upper, False)):
+            if bound is None:
+                continue
+            limit = typed_value(bound, data_type)
+            if limit is None:
+                return False
+            if (typed < limit) if below else (typed > limit):
+                return False
+        return True
 
 
 def parse_interval(value: str, *, attribute: str) -> GrantInterval:
@@ -165,6 +191,17 @@ def parse_interval(value: str, *, attribute: str) -> GrantInterval:
             "every value. Bound at least one side, or grant the attribute "
             "without an interval if that is really the intent."
         )
+    for bound in (lower, upper):
+        if bound is not None and not _is_iso_bound(bound):
+            # Never advise a swap here: the order of a non-ISO pair is not the
+            # order the comparison uses, so a swap can turn a refusal into an
+            # over-grant (`5/10` refused, `10/5` accepted, issue #885).
+            raise GrantConfigurationError(
+                f"Grant for '{attribute}' has an interval bound {bound!r} that "
+                "is not an ISO 8601 date or timestamp. Bounds are compared as "
+                "strings, so only values like 2024-01-01 or "
+                "2024-01-01T00:00:00Z are supported; numeric intervals are not."
+            )
     if lower is not None and upper is not None and lower > upper:
         raise GrantConfigurationError(
             f"Grant for '{attribute}' has an interval whose lower bound "
@@ -172,6 +209,38 @@ def parse_interval(value: str, *, attribute: str) -> GrantInterval:
             "nothing. Swap them."
         )
     return GrantInterval(lower, upper)
+
+
+def _is_iso_bound(bound: str) -> bool:
+    """Shape and calendar validity: `2024-02-30` matches the shape and is not a date."""
+    if _ISO_BOUND.fullmatch(bound) is None:
+        return False
+    try:
+        datetime.fromisoformat(bound)
+    except ValueError:
+        return False
+    return True
+
+
+def typed_value(value: object, data_type: str) -> Any | None:
+    """A grant or a returned row's value in the attribute's declared type.
+
+    A grant is always text while a DATE column arrives as `datetime.date`, a
+    TIMESTAMP as `datetime`, and numbers and booleans as themselves, so a
+    `str` test served nothing for any of them (issue #885). Coercion is the
+    search filter's own (`coerce_scalar`), so the recheck cannot disagree with
+    the prefilter: grant `1` matches a float `1.0`. Timestamps are normalized
+    to UTC, a naive one read as UTC. `None` means "cannot compare": deny.
+    """
+    if not isinstance(value, str | int | float | date):
+        return None
+    try:
+        coerced = coerce_scalar(value, data_type)
+    except SearchError:
+        return None
+    if isinstance(coerced, datetime):
+        return coerced.replace(tzinfo=UTC) if coerced.tzinfo is None else coerced.astimezone(UTC)
+    return coerced
 
 
 class GrantStore(Protocol):
@@ -411,11 +480,11 @@ class GrantAuthorizationProvider:
                     "The caller has no grant for every required policy attribute"
                 )
             if held.interval is not None:
-                if attribute.data_type == "array[string]":
+                if attribute.data_type not in INTERVAL_DATA_TYPES:
                     raise GrantConfigurationError(
                         f"Grant for '{attribute.name}' is an interval, but the "
-                        "context model declares it as array[string]. An "
-                        "interval orders values; a set of groups has no order."
+                        f"context model declares it as {attribute.data_type}. "
+                        "An interval orders ISO dates and timestamps only."
                     )
                 # Two filters that AND together, which is what a closed
                 # interval is. An unbounded side contributes no filter rather
@@ -483,9 +552,9 @@ class GrantAuthorizationProvider:
                 # otherwise a store that ignored a range filter would have its
                 # rows admitted by a recheck that only understood equality,
                 # which is the leak this second look exists to stop.
-                if attribute.data_type == "array[string]":
+                if attribute.data_type not in INTERVAL_DATA_TYPES:
                     return False
-                if not isinstance(value, str) or not held.interval.contains(value):
+                if not held.interval.contains(value, attribute.data_type):
                     return False
                 continue
             allowed = held.values
@@ -493,7 +562,10 @@ class GrantAuthorizationProvider:
                 if not policy_values_overlap(value, allowed):
                     return False
                 continue
-            if not isinstance(value, str) or value not in allowed:
+            typed = typed_value(value, attribute.data_type)
+            if typed is None or typed not in {
+                typed_value(item, attribute.data_type) for item in allowed
+            }:
                 return False
         return _contract_columns_permit(granted, row, attributes)
 

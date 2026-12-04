@@ -13,6 +13,7 @@ golden-set row contract and design decisions this module implements.
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -249,6 +250,7 @@ def _run_one(
         graded = _parse_graded_relevance(
             row.get("graded_relevance"), context=_ctx("graded_relevance")
         )
+        _require_a_positive_grade(graded, relevant_ids, context=_ctx("graded_relevance"))
         per_query.append(
             evaluate_query(
                 query_id,
@@ -442,11 +444,33 @@ def _parse_graded_relevance(value: Any, *, context: str) -> dict[str, float] | N
     if not parsed:
         return None
     try:
-        return {str(k): float(v) for k, v in parsed.items()}
+        grades = {str(k): float(v) for k, v in parsed.items()}
     except (TypeError, ValueError, AttributeError) as e:
         raise RetrievalEvalError(
             f"{context} must be a JSON object mapping id to a numeric grade"
         ) from e
+    # NDCG is only bounded by 1 for non-negative, finite grades: a -1 grade
+    # lifts a ranking above the ideal one, and NaN poisons the mean and writes
+    # invalid JSON into the artifact (#876). `json.loads` accepts both.
+    for rid, grade in grades.items():
+        if not math.isfinite(grade) or grade < 0:
+            raise RetrievalEvalError(
+                f"{context} grade for '{rid}' must be a finite, non-negative number, "
+                f"got {grade}"
+            )
+    return grades
+
+
+def _require_a_positive_grade(
+    graded: dict[str, float] | None, relevant_ids: set[str], *, context: str
+) -> None:
+    """All-zero grades beside non-empty `relevant_ids` leave NDCG undefined
+    (the ideal DCG is zero); refuse it as a row error, not a bare ValueError."""
+    if graded and relevant_ids and not any(grade > 0 for grade in graded.values()):
+        raise RetrievalEvalError(
+            f"{context} has no grade above 0, so NDCG is undefined; grade at least one "
+            "relevant id above 0 or drop graded_relevance"
+        )
 
 
 def _parse_filters(value: Any, *, context: str) -> tuple[SearchFilter, ...]:

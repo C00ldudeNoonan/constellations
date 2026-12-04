@@ -69,6 +69,34 @@ def test_column_stat_median_is_interpolated(tmp_path: Path) -> None:
     assert "median=5.5" in r.message
 
 
+def test_column_stat_quantile_of_a_constant_column_stays_in_range(tmp_path: Path) -> None:
+    """#890: `a*(1-f) + b*f` put the p95 of fifteen 0.9s one ulp above 0.9, so a
+    guard set at the cap failed."""
+    frame = pl.DataFrame({"n": [0.9] * 15})
+    spec = {"column_stat": {"column": "n", "stat": "quantile", "quantile": 0.95, "max": 0.9}}
+    assert _check(tmp_path, frame, spec).status == "pass"
+
+
+@pytest.mark.parametrize(
+    ("bounds", "message_bounds"),
+    [({"min": 0}, "[0, inf]"), ({"max": 10}, "[-inf, 10]"), ({"min": 0, "max": 10}, "[0, 10]")],
+)
+def test_accepted_range_nan_is_a_violation_whichever_bound(
+    tmp_path: Path, bounds: dict[str, int], message_bounds: str
+) -> None:
+    """#890: DuckDB passed a NaN against a min-only range and failed it against
+    any range with a max. NaN is outside every range, so all three fail."""
+    frame = pl.DataFrame({"n": [1.0, float("nan"), 5.0]})
+    r = _check(tmp_path, frame, {"accepted_range": {"column": "n", **bounds}})
+    assert r.status == "fail"
+    assert r.message == f"1 values outside {message_bounds}"
+
+
+def test_accepted_range_still_passes_finite_values_and_skips_null(tmp_path: Path) -> None:
+    frame = pl.DataFrame({"n": [1.0, None, 5.0]})
+    assert _check(tmp_path, frame, {"accepted_range": {"column": "n", "min": 0}}).status == "pass"
+
+
 def test_column_stat_empty_passes(tmp_path: Path) -> None:
     empty = pl.DataFrame({"n": []}, schema={"n": pl.Float64})
     r = _check(tmp_path, empty, {"column_stat": {"column": "n", "stat": "mean", "max": 1}})

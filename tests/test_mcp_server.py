@@ -30,7 +30,7 @@ from stel.agent_context import (
     project_entity_link,
 )
 from stel.agent_context_grain import AgentContextGrain
-from stel.append_log import QUERY_LOG_SCHEMA
+from stel.append_log import QUERY_LOG_SCHEMA, query_fingerprint
 from stel.config.vocabulary import Vocabulary, VocabularyTerm
 from stel.manifest import SERVING_MANIFEST_VERSION
 from stel.mcp_server.authorization import (
@@ -1768,8 +1768,6 @@ def test_a_served_query_is_logged_with_a_fingerprint_not_its_text() -> None:
     "Which questions repeat, and which return nothing" is answerable without
     storing what anyone typed.
     """
-    from stel.append_log import query_fingerprint
-
     repository = FakeRepository(_fixture_rows())
 
     response = _searched(repository)
@@ -3844,8 +3842,6 @@ def test_a_neighbors_term_is_not_logged_verbatim_when_capture_is_off(
 
     assert term not in json.dumps(row, default=str)
     assert row["query_text"] is None
-    from stel.append_log import query_fingerprint
-
     assert row["query_fingerprint"] == query_fingerprint(term)
 
 

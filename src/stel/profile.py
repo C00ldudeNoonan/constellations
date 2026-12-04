@@ -43,7 +43,9 @@ from .config.profile import (
 from .config.project import ProjectConfig
 from .config.source import SourceConfig
 from .config.yaml_diagnostics import (
+    YAML_LOAD_FAILURES,
     YamlDocument,
+    format_yaml_load_failure,
     format_yaml_parse_error,
     parse_yaml_document,
 )
@@ -557,6 +559,8 @@ def _load_profiles_file(
         load_error = ProfileError(format_yaml_parse_error(path, e))
     except OSError as e:
         load_error = ProfileError(f"Could not read profiles file {path}: {e}")
+    except YAML_LOAD_FAILURES as e:
+        load_error = ProfileError(format_yaml_load_failure(path, e))
     if load_error is not None:
         raise load_error
     assert document is not None

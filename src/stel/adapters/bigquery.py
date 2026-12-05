@@ -106,6 +106,7 @@ from .base import (
     decode_state_cursor,
     encode_state_cursor,
     find_type_drift,
+    null_columns_as_string,
     plan_schema_change,
     sanitized_adapter_cause,
     staging_table_name,
@@ -3872,6 +3873,9 @@ class BigQueryAdapter(WarehouseAdapter):
         if df.width == 0:
             self.drop_table(table)
             return 0
+        # The table is rebuilt from `df`, so an all-null column is typed
+        # STRING rather than whatever the loader infers (issue #907).
+        df = null_columns_as_string(df, only=None)
         bigquery = _bigquery()
         job_config = bigquery.LoadJobConfig(
             source_format=bigquery.SourceFormat.PARQUET,
@@ -3995,6 +3999,8 @@ class BigQueryAdapter(WarehouseAdapter):
 
         existing_table = self._existing_table(table)
         if existing_table is None:
+            # A first batch's all-null column is created STRING (issue #907).
+            load_df = null_columns_as_string(load_df, only=None)
             if is_iceberg:
                 assert layout is not None
                 self._create_iceberg_table(table, load_df, layout)
@@ -4065,7 +4071,14 @@ class BigQueryAdapter(WarehouseAdapter):
                         bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION
                     ],
                 )
-                self._load_parquet(table, load_df.head(0), schema_config)
+                self._load_parquet(
+                    table,
+                    null_columns_as_string(
+                        load_df.head(0),
+                        only=[c for c in load_df.columns if c not in existing],
+                    ),
+                    schema_config,
+                )
 
         staging = staging_table_name(table)
         staging_config = bigquery.LoadJobConfig(
@@ -4207,6 +4220,8 @@ class BigQueryAdapter(WarehouseAdapter):
                     job_config.schema_update_options = [
                         bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION
                     ]
+                if first:
+                    df = null_columns_as_string(df, only=None)
                 self._load_parquet(staging, df, job_config)
                 first = False
                 total += df.height
@@ -4610,7 +4625,9 @@ SELECT deleted_count;
                     write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
                 )
                 self._apply_layout_to_load(create_config, options)
-                self._load_parquet(table, new_rows.head(0), create_config)
+                self._load_parquet(
+                    table, null_columns_as_string(new_rows.head(0), only=None), create_config
+                )
                 self._apply_post_create_options(table, options)
                 existing = self._table_columns(table)
             else:
@@ -4642,7 +4659,14 @@ SELECT deleted_count;
                         bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION
                     ],
                 )
-                self._load_parquet(table, load_df.head(0), schema_config)
+                self._load_parquet(
+                    table,
+                    null_columns_as_string(
+                        load_df.head(0),
+                        only=[c for c in load_df.columns if c not in existing],
+                    ),
+                    schema_config,
+                )
 
         # Stage the child rows, and any large parent-id / state-record set, into
         # temp tables the transaction references — so the request never carries an

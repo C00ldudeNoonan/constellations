@@ -48,6 +48,7 @@ from .base import (
     TableReadRequest,
     TableReadSnapshot,
     TableSnapshotGenerationChangedError,
+    TypeDrift,
     WarehouseAdapter,
     WarehouseCapability,
     change_predicate,
@@ -130,6 +131,24 @@ def duckdb_types_compatible(staged_type: str, existing_type: str) -> bool:
         return True
     return staged == existing or existing in _DUCKDB_LOSSLESS_WIDENINGS.get(
         staged, frozenset()
+    )
+
+
+_DUCKDB_TEXT_FALLBACK_SOURCES = frozenset(
+    {"INTEGER", "FLOAT", "DECIMAL", "BOOLEAN", "DATE", "TIMESTAMP", "TIMESTAMPTZ"}
+)
+
+
+def _scalar_into_text(drift: TypeDrift) -> bool:
+    """True when a batch column of a scalar type lands in a text column.
+
+    A column created from an all-null batch is VARCHAR (issue #907), so the
+    first real value of any scalar type must be able to fill it; the cast to
+    text loses nothing. Not applied to the incremental key, whose comparison
+    across two types matches differently than it was stored."""
+    return (
+        _duckdb_type_family(drift.existing_type) == "VARCHAR"
+        and _duckdb_type_family(drift.staged_type) in _DUCKDB_TEXT_FALLBACK_SOURCES
     )
 
 
@@ -883,7 +902,8 @@ class DuckDBAdapter(WarehouseAdapter):
         self._register_frame("stel_staging", df)
         try:
             self.connection.execute(
-                f"CREATE OR REPLACE TABLE {full} AS SELECT * FROM stel_staging"
+                f"CREATE OR REPLACE TABLE {full} AS "
+                f"{self._create_select('stel_staging', df)}"
             )
         finally:
             self._unregister_frame("stel_staging")
@@ -900,7 +920,7 @@ class DuckDBAdapter(WarehouseAdapter):
             # than silently dropping history.
             self.connection.execute(
                 f"CREATE TABLE IF NOT EXISTS {full} AS "
-                "SELECT * FROM stel_append WHERE false"
+                f"{self._create_select('stel_append', df)} WHERE false"
             )
             self._evolve_append_target(full, df)
             self.connection.execute(
@@ -1168,7 +1188,7 @@ class DuckDBAdapter(WarehouseAdapter):
                 table_existed = existing is not None
                 self.connection.execute(
                     f"CREATE TABLE IF NOT EXISTS {full} AS "
-                    f"SELECT * FROM stel_staging LIMIT 0"
+                    f"{self._create_select('stel_staging', df)} LIMIT 0"
                 )
                 insert_cols = self._reconcile_schema(
                     table, df, on_schema_change, key_col=key_col
@@ -1244,8 +1264,8 @@ class DuckDBAdapter(WarehouseAdapter):
                 try:
                     if first:
                         self.connection.execute(
-                            f"CREATE OR REPLACE TABLE {staging_ref} "
-                            "AS SELECT * FROM stel_staging"
+                            f"CREATE OR REPLACE TABLE {staging_ref} AS "
+                            f"{self._create_select('stel_staging', df)}"
                         )
                         first = False
                     else:
@@ -1341,12 +1361,16 @@ class DuckDBAdapter(WarehouseAdapter):
             list(df.columns),
             on_schema_change,
             table,
-            type_drift=find_type_drift(
-                self._relation_types(self.table_ref(table)),
-                staging_types,
-                duckdb_types_compatible,
-                skip=[c for c in df.columns if df[c].null_count() == df.height],
-            ),
+            type_drift=[
+                drift
+                for drift in find_type_drift(
+                    self._relation_types(self.table_ref(table)),
+                    staging_types,
+                    duckdb_types_compatible,
+                    skip=[c for c in df.columns if df[c].null_count() == df.height],
+                )
+                if drift.column == key_col or not _scalar_into_text(drift)
+            ],
             key_col=key_col,
         )
         for col in plan.columns_to_add:
@@ -1467,7 +1491,7 @@ class DuckDBAdapter(WarehouseAdapter):
                 if has_schema:
                     self.connection.execute(
                         f"CREATE TABLE IF NOT EXISTS {full} AS "
-                        "SELECT * FROM stel_staging LIMIT 0"
+                        f"{self._create_select('stel_staging', new_rows)} LIMIT 0"
                     )
                 if has_rows:
                     # Before any row is deleted: DuckDB refuses to commit a
@@ -1746,6 +1770,23 @@ class DuckDBAdapter(WarehouseAdapter):
     def _register_frame(self, name: str, frame: pl.DataFrame) -> None:
         self._abort_pending_result(self.connection)
         self.connection.register(name, frame)
+
+    def _create_select(self, name: str, frame: pl.DataFrame) -> str:
+        """The SELECT a CREATE TABLE reads a registered frame through.
+
+        A `Null`-dtype column would be created INTEGER, and the first text
+        value after it could not be inserted (issue #907, ALE-917), so it is
+        created VARCHAR. Only the CREATE reads through here: the INSERT keeps
+        the frame's own dtype, so an all-null batch still fits an existing
+        column of any type."""
+        nulls = [n for n, dtype in frame.schema.items() if dtype == pl.Null]
+        if not nulls:
+            return f"SELECT * FROM {name}"
+        casts = ", ".join(
+            f"CAST({self.quote_ident(n)} AS VARCHAR) AS {self.quote_ident(n)}"
+            for n in nulls
+        )
+        return f"SELECT * REPLACE ({casts}) FROM {name}"
 
     def _unregister_frame(self, name: str) -> None:
         try:

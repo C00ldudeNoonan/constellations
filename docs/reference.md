@@ -970,7 +970,7 @@ selection exactly as `stel plan` does, and any embed or llm model under
 `on_code_change: fail` whose plan says more than `reprocess_limit` published
 rows would reprocess — its own configuration changed (`changed`), or a model
 above it did (`cascade`, including a `materialization: full` model whose code
-changed since it last ran) — stops the run with every refused model and every
+changed since it last ran, even when that run was a separate selection) — stops the run with every refused model and every
 way forward named:
 
 ```

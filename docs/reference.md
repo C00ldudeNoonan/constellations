@@ -1647,6 +1647,18 @@ bounded snapshots) is advertised unchanged. Behavior against the live service is
 exercised by a credential-gated integration test (`MOTHERDUCK_TOKEN`); the
 default suite covers it with deterministic unit tests.
 
+**One writer at a time.** A MotherDuck database has no file to lock, and stel
+holds no writer claim on it, so nothing keeps two overlapping `stel run`,
+`stel build` or `stel adopt` processes apart: both read state at the start, both
+process the same documents (provider calls are paid twice), and their publishes
+interleave. Each publish is transactional, but the run-level logic that assumes
+a single writer (removal reconciliation against the state read at the start,
+`--full-refresh` racing an incremental run, the unchanged-parent sync watermark)
+is not protected. Serialize writers yourself, for example with one CI concurrency
+group per database. Queries and `stel serve` are not writers. `stel writer-claim`
+is BigQuery only and says so on an `md:` target. The decision and the claim
+design that was set aside are in ADR-0073.
+
 ### Provider plugins and provider options
 
 Separately packaged inference/embedding providers install as normal Python

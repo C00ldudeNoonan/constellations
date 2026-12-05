@@ -1305,7 +1305,18 @@ def adopt(
 @cli.group("writer-claim")
 @_project_context_options
 def writer_claim() -> None:
-    """Inspect or recover a BigQuery dataset's writer claim."""
+    """Inspect or recover a BigQuery dataset's writer claim (BigQuery only)."""
+
+
+def _writer_claim_refusal(warehouse: object) -> str:
+    """Say why a non-BigQuery target has no writer claim (#920, ADR-0073)."""
+    if getattr(warehouse, "is_motherduck", False):
+        return (
+            "writer-claim requires a BigQuery target. A MotherDuck (md:) database has no "
+            "writer claim and no lock: run one `stel run`, `stel build` or `stel adopt` "
+            "against it at a time, because overlapping runs are not kept apart."
+        )
+    return "writer-claim requires a BigQuery target."
 
 
 def _writer_claim_adapter(ctx: click.Context) -> BigQueryAdapter:
@@ -1331,7 +1342,7 @@ def _writer_claim_adapter(ctx: click.Context) -> BigQueryAdapter:
     except _CONFIG_ERRORS as error:
         raise ConfigClickError(str(error)) from error
     if not isinstance(adapter, BigQueryAdapter):
-        raise ConfigClickError("writer-claim requires a BigQuery target.")
+        raise ConfigClickError(_writer_claim_refusal(resolved.warehouse))
     return adapter
 
 

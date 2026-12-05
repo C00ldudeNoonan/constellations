@@ -162,5 +162,11 @@
       "transform_code_hash": "5cf5f1773b155e4e"
     }
   },
-  "intended_changes": []
+  "intended_changes": [
+    {
+      "case": "backend:llm",
+      "field": "extraction.backend_implementation",
+      "reason": "#920 reworded the writer_claim() docstring in adapters/base.py, which the llm backend imports; the output is unchanged, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
+    }
+  ]
 }

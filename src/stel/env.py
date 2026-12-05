@@ -48,6 +48,43 @@ MCP_POLICY_CLAIMS_ENV = "STEL_MCP_POLICY_CLAIMS"
 # OS user, not to establish identity.
 GRANTS_ACTOR_ENV = "STEL_GRANTS_ACTOR"
 
+# The FastMCP Gateway entrypoint (`mcp_server/gateway.py`, ALE-960). A gateway
+# imports the server rather than running `stel mcp serve`, so it cannot pass
+# flags; each of these stands for the `stel mcp serve` flag of the same name
+# (`STEL_MCP_JWT_ISSUER` is `--jwt-issuer`). The project directory defaults to
+# the working directory, which on the gateway is the deployed repository.
+PROJECT_DIR_ENV = "STEL_PROJECT_DIR"
+TARGET_ENV = "STEL_TARGET"
+MCP_JWT_ISSUER_ENV = "STEL_MCP_JWT_ISSUER"
+MCP_JWT_AUDIENCE_ENV = "STEL_MCP_JWT_AUDIENCE"
+MCP_JWT_JWKS_URI_ENV = "STEL_MCP_JWT_JWKS_URI"
+MCP_INTROSPECTION_ENDPOINT_ENV = "STEL_MCP_INTROSPECTION_ENDPOINT"
+MCP_INTROSPECTION_ISSUER_ENV = "STEL_MCP_INTROSPECTION_ISSUER"
+MCP_INTROSPECTION_AUDIENCE_ENV = "STEL_MCP_INTROSPECTION_AUDIENCE"
+MCP_INTROSPECTION_CLIENT_ID_ENV = "STEL_MCP_INTROSPECTION_CLIENT_ID"
+# The *name* of the variable holding the secret, as `--introspection-client-
+# secret-env` takes it: the secret itself is read only where a request is built.
+MCP_INTROSPECTION_CLIENT_SECRET_ENV_ENV = "STEL_MCP_INTROSPECTION_CLIENT_SECRET_ENV"
+MCP_PUBLIC_URL_ENV = "STEL_MCP_PUBLIC_URL"
+# Gateway-only, no flag: take the subject from the gateway's own identity
+# header. The weakest identity source, like `--trust-proxy-principal-headers`.
+MCP_TRUST_GATEWAY_IDENTITY_ENV = "STEL_MCP_TRUST_GATEWAY_IDENTITY"
+MCP_GRANTS_RELATION_ENV = "STEL_MCP_GRANTS_RELATION"
+MCP_GRANT_TTL_SECONDS_ENV = "STEL_MCP_GRANT_TTL_SECONDS"
+MCP_ENFORCE_WAREHOUSE_IDENTITY_ENV = "STEL_MCP_ENFORCE_WAREHOUSE_IDENTITY"
+# Serving limits, keyed by the `ContextServerSettings` field each one sets.
+MCP_LIMIT_ENVS: dict[str, str] = {
+    "timeout_seconds": "STEL_MCP_TIMEOUT_SECONDS",
+    "max_concurrency": "STEL_MCP_MAX_CONCURRENCY",
+    "max_requests_per_minute": "STEL_MCP_MAX_REQUESTS_PER_MINUTE",
+    "max_requests_per_minute_per_principal": (
+        "STEL_MCP_MAX_REQUESTS_PER_MINUTE_PER_PRINCIPAL"
+    ),
+    "max_response_bytes": "STEL_MCP_MAX_RESPONSE_BYTES",
+    "max_scan_rows": "STEL_MCP_MAX_SCAN_ROWS",
+    "max_group_fanout": "STEL_MCP_MAX_GROUP_FANOUT",
+}
+
 # Every variable above, for enumeration by tests and diagnostics.
 ENV_VARS: tuple[str, ...] = (
     PROFILES_DIR_ENV,
@@ -59,6 +96,22 @@ ENV_VARS: tuple[str, ...] = (
     MCP_ACCESS_GROUPS_ENV,
     MCP_POLICY_CLAIMS_ENV,
     GRANTS_ACTOR_ENV,
+    PROJECT_DIR_ENV,
+    TARGET_ENV,
+    MCP_JWT_ISSUER_ENV,
+    MCP_JWT_AUDIENCE_ENV,
+    MCP_JWT_JWKS_URI_ENV,
+    MCP_INTROSPECTION_ENDPOINT_ENV,
+    MCP_INTROSPECTION_ISSUER_ENV,
+    MCP_INTROSPECTION_AUDIENCE_ENV,
+    MCP_INTROSPECTION_CLIENT_ID_ENV,
+    MCP_INTROSPECTION_CLIENT_SECRET_ENV_ENV,
+    MCP_PUBLIC_URL_ENV,
+    MCP_TRUST_GATEWAY_IDENTITY_ENV,
+    MCP_GRANTS_RELATION_ENV,
+    MCP_GRANT_TTL_SECONDS_ENV,
+    MCP_ENFORCE_WAREHOUSE_IDENTITY_ENV,
+    *MCP_LIMIT_ENVS.values(),
 )
 
 

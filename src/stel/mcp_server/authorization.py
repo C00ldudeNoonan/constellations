@@ -134,6 +134,51 @@ class TrustedHeaderPrincipalResolver:
         )
 
 
+# Headers the FastMCP Gateway (Horizon) sets on a request it authenticated:
+# the signed-in user, and the actor when one acts for them (ALE-734).
+GATEWAY_USER_HEADER = "horizon-user-email"
+GATEWAY_ACTOR_HEADER = "horizon-actor-email"
+
+
+class GatewayIdentityPrincipalResolver:
+    """Resolve one principal per request from the FastMCP Gateway's identity.
+
+    **The same trust class as `TrustedHeaderPrincipalResolver`**, and opt-in
+    for the same reason (ALE-960). With its authentication enabled, the
+    gateway admits only members of the operator's organization and sets
+    `horizon-user-email` on what it forwards. That header is an assertion by
+    the gateway, not something stel verified, and whether the gateway strips a
+    copy a caller sends itself has not been verified (ALE-735). Reachable other
+    than through an authenticating gateway, it is not authentication at all.
+
+    Only the subject is taken, the email address. Authorization comes from the
+    grant store keyed by that subject (#396), which is why the gateway
+    entrypoint refuses this resolver without a grants relation: nothing a
+    request carries may answer what it can see.
+
+    Fails closed: no request, no user header, a blank one, or a header
+    repeated (two values cannot both be the caller) resolve to None, and the
+    service refuses the call as unauthenticated. So does an actor header that
+    names someone other than the user: when they differ it is not settled
+    whose grants should apply, and stel does not guess.
+    """
+
+    def resolve(self) -> Principal | None:
+        request = _current_http_request()
+        if request is None:
+            return None
+        users = request.headers.getlist(GATEWAY_USER_HEADER)
+        actors = request.headers.getlist(GATEWAY_ACTOR_HEADER)
+        if len(users) != 1 or len(actors) > 1:
+            return None
+        user = users[0].strip()
+        if not user:
+            return None
+        if actors and actors[0].strip() != user:
+            return None
+        return Principal(subject_id=user)
+
+
 class AccessTokenPrincipalResolver:
     """Resolve one principal per request from a verified bearer token (#392).
 

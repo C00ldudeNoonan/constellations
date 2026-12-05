@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
+from fastmcp import Client as FastMCPClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from metric_mcp_fixture import create_metric_mcp_server
@@ -154,8 +155,10 @@ async def _query_context(
     trace: list[dict[str, Any]] = []
     evidence: list[dict[str, Any]] = []
     try:
+        # stel's server is a FastMCP server, so FastMCP's client connects to it
+        # in-process. A tool error raises `ToolError` from the call itself.
         app = create_mcp_server(service)
-        async with Client(app, raise_exceptions=True) as session:
+        async with FastMCPClient(app) as session:
             listed = _tool_json(await session.call_tool("list_context_models", {}))
             trace.append(
                 {

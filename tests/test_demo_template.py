@@ -47,6 +47,7 @@ from stel.search import (
     search,
 )
 from stel.transforms import TransformContext
+from tests.support_mcp_client import in_process
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
@@ -454,7 +455,7 @@ def _call(project: Path, tool: str, arguments: dict[str, Any]) -> dict[str, Any]
         )
         app = create_mcp_server(service)
         async with Client(
-            app, raise_exceptions=True
+            in_process(app), raise_exceptions=True
         ) as session:
             result = await session.call_tool(tool, arguments)
             assert result.structured_content is not None

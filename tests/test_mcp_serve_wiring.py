@@ -20,7 +20,7 @@ So these tests are deliberately shallow and deliberately end-to-end. They run
 the real CLI, the real flag validation, the real verifier construction, and the
 real `create_mcp_server`, and they assert one thing — the transport ran. Only
 the two edges are stubbed: the warehouse behind `ContextService.from_project`,
-and `MCPServer.run`, which would otherwise block forever serving.
+and `FastMCP.run`, which would otherwise block forever serving.
 
 A configuration that an operator can legally type belongs in `CONFIGURATIONS`.
 """
@@ -79,7 +79,7 @@ CONFIGURATIONS: dict[str, list[str]] = {
 }
 
 
-# The keywords `MCPServer.run` was last called with, for the tests below.
+# The keywords `FastMCP.run` was last called with, for the tests below.
 RUN_ARGUMENTS: list[dict[str, Any]] = []
 
 
@@ -98,13 +98,13 @@ class _StubService:
 def started(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     """Boot a server without a warehouse or a blocking transport.
 
-    `MCPServer.run` is patched on the class rather than on an instance, so the
-    server the CLI builds is the real one: every SDK-side validation that
-    rejected stel's own arguments still runs.
+    `FastMCP.run` is patched on the class rather than on an instance, so the
+    server the CLI builds is the real one: every validation that rejected
+    stel's own arguments at construction still runs.
     """
     import inspect
 
-    from mcp.server.mcpserver import MCPServer
+    from fastmcp import FastMCP
 
     from stel.mcp_server import service as service_module
 
@@ -115,23 +115,25 @@ def started(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
         classmethod(lambda cls, *args, **kwargs: _StubService()),
     )
     transports: list[str] = []
-    runners = {
-        "stdio": MCPServer.run_stdio_async,
-        "sse": MCPServer.run_sse_async,
-        "streamable-http": MCPServer.run_streamable_http_async,
-    }
 
     def fake_run(self: Any, transport: str, **kwargs: Any) -> None:
-        # SDK v2 forwards `run`'s keywords to the transport and rejects one it
-        # does not know only when the transport starts, which this fake would
-        # otherwise never reach. Bind them to the real signature so a keyword
-        # the SDK would refuse at startup fails here.
-        inspect.signature(runners[transport]).bind(self, **kwargs)
+        # `run` forwards its keywords to the transport's runner, which rejects
+        # one it does not know only when the transport starts, and this fake
+        # never starts one. Bind them to the real runner's signature so a
+        # keyword that would be refused at startup fails here.
+        if transport == "stdio":
+            inspect.signature(FastMCP.run_stdio_async).bind(self, **kwargs)
+        else:
+            inspect.signature(FastMCP.run_http_async).bind(
+                self, transport=transport, **kwargs
+            )
         transports.append(transport)
-        RUN_ARGUMENTS.append(kwargs)
+        RUN_ARGUMENTS.append(
+            {key: value for key, value in kwargs.items() if key != "show_banner"}
+        )
 
     RUN_ARGUMENTS.clear()
-    monkeypatch.setattr(MCPServer, "run", fake_run)
+    monkeypatch.setattr(FastMCP, "run", fake_run)
     (tmp_path / "stel_project.yml").write_text(
         "name: p\nversion: '0.1.0'\n", encoding="utf-8"
     )
@@ -169,14 +171,18 @@ def test_a_valid_configuration_reaches_its_transport(
 
 
 def _without_security(arguments: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in arguments.items() if key != "transport_security"}
+    return {
+        key: value
+        for key, value in arguments.items()
+        if key != "host_origin_protection"
+    }
 
 
 def test_the_listen_address_reaches_the_transport_as_run_arguments(
     started: list[str], tmp_path: Path
 ) -> None:
-    """SDK v2 takes `host` and `port` as arguments to `run`; assigning them on
-    the server's settings, as v1 allowed, now raises. A server that ignored
+    """`host` and `port` are arguments to `run` (SDK v2, and FastMCP);
+    assigning them on the server's settings, as SDK v1 allowed, now raises. A server that ignored
     them would bind the SDK default (127.0.0.1:8000) instead of the address
     the operator asked for, with nothing to say so."""
     args = [*CONFIGURATIONS["http-trusted-proxy"], "--host", "0.0.0.0", "--port", "9123"]
@@ -191,7 +197,7 @@ def test_the_listen_address_reaches_the_transport_as_run_arguments(
         "json_response": True,
     }
     # A wide bind still refuses a foreign Host (review of PR #810).
-    assert RUN_ARGUMENTS[0]["transport_security"].enable_dns_rebinding_protection
+    assert RUN_ARGUMENTS[0]["host_origin_protection"] is True
 
 
 def test_a_stdio_server_is_given_no_network_arguments(
@@ -207,7 +213,7 @@ def test_the_sse_transport_is_not_given_a_json_response_argument(
     started: list[str], tmp_path: Path
 ) -> None:
     """`json_response` is a streamable-HTTP option; SSE is event-stream by
-    definition and the SDK would refuse the keyword."""
+    definition."""
     args = [*CONFIGURATIONS["sse-trusted-proxy"], "--host", "0.0.0.0", "--port", "9124"]
 
     result = _serve(args, tmp_path)

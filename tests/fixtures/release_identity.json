@@ -162,5 +162,11 @@
       "transform_code_hash": "5cf5f1773b155e4e"
     }
   },
-  "intended_changes": []
+  "intended_changes": [
+    {
+      "case": "backend:llm",
+      "field": "extraction.backend_implementation",
+      "reason": "#900 changed the run ledger's duration column in progress.py, which the llm backend's import closure hashes; the backend's output is unchanged, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
+    }
+  ]
 }

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The run ledger and the `stel eval --compare` table no longer fuse columns (#900, ALE-891). A model that ran 1h 0m 10s or longer printed its duration straight after `rows` (`1,234 rows1h 0m 10s`); the duration now follows a separating space. `retrieval_tests: [{at: [1000]}]` made the compare label `precision@1000` fill its fixed 14-character column, so the row read `precision@10000.500`; the label column is now sized from the labels printed. A duration of 59.95 to 59.99 seconds printed `60.0s` and now prints `1m 0s`. Output text only; no backend fingerprint or artifact schema moves.
+- The run ledger and the `stel eval --compare` table no longer fuse columns (#900, ALE-891). A model that ran 1h 0m 10s or longer printed its duration straight after `rows` (`1,234 rows1h 0m 10s`); the duration now follows a separating space. `retrieval_tests: [{at: [1000]}]` made the compare label `precision@1000` fill its fixed 14-character column, so the row read `precision@10000.500`; the label column is now sized from the labels printed. A duration of 59.95 to 59.99 seconds printed `60.0s` and now prints `1m 0s`. Output text only, and no artifact schema moves. The `llm` extraction backend's implementation digest moves because its import closure includes `progress.py`, but its output does not: after upgrading, run `stel plan` and `stel adopt --select <model>` for `llm` models rather than reprocessing.
 
 ## v0.31.0 - 2026-12-04
 

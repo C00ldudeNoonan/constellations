@@ -513,27 +513,41 @@ def format_comparison(comparison: RetrievalComparison) -> list[str]:
     queries per variant, each with the ranking on both sides."""
     lines: list[str] = []
     cell = _comparison_cell_width(comparison)
+    label = _metric_label_width(comparison)
     for test in comparison.tests:
         queries = len(test.baseline.result.per_query)
         lines.append(
             f"{test.test_name}: golden_set={test.golden_set} ({queries} queries, "
             f"granularity={test.granularity}); baseline {test.baseline.model_name}"
         )
-        header = f"{'metric':<14}" + "".join(f"{name:<{cell + 2}}" for name in comparison.models)
+        names = "".join(f"{name:<{cell + 2}}" for name in comparison.models)
+        header = f"{'metric':<{label}}" + names
         lines.append(header.rstrip())
         lines.append("-" * len(header.rstrip()))
         for metric, by_cutoff in test.baseline.result.aggregate.items():
             for cutoff in test.cutoffs:
                 baseline_value = f"{by_cutoff.get(cutoff, 0.0):.3f}"
-                row = f"{f'{metric}@{cutoff}':<14}{baseline_value:<{cell + 2}}"
+                row = f"{f'{metric}@{cutoff}':<{label}}{baseline_value:<{cell + 2}}"
                 for variant in test.variants:
                     row += f"{_variant_cell(variant, metric, cutoff):<{cell + 2}}"
                 lines.append(row.rstrip())
-        lines.extend(_format_status_row(test, cell))
+        lines.extend(_format_status_row(test, cell, label))
         for variant in test.variants:
             lines.extend(_format_movements(variant))
         lines.append("")
     return lines
+
+
+def _metric_label_width(comparison: RetrievalComparison) -> int:
+    """The label column, sized from the labels printed (as table_layout.py does
+    for model names) so it always ends in a space: ``precision@1000`` is 14
+    characters, which a fixed 14 left touching the baseline value (ALE-891)."""
+    width = 14
+    for test in comparison.tests:
+        for metric in test.baseline.result.aggregate:
+            for cutoff in test.cutoffs:
+                width = max(width, len(f"{metric}@{cutoff}") + 1)
+    return width
 
 
 def _comparison_cell_width(comparison: RetrievalComparison) -> int:
@@ -561,8 +575,8 @@ def _variant_cell(variant: VariantComparison, metric: str, cutoff: int) -> str:
     return f"{value:.3f} ({delta:+.3f}){interval_text}"
 
 
-def _format_status_row(test: TestComparison, cell: int) -> list[str]:
-    row = f"{'status':<14}{test.baseline.result.status:<{cell + 2}}"
+def _format_status_row(test: TestComparison, cell: int, label: int) -> list[str]:
+    row = f"{'status':<{label}}{test.baseline.result.status:<{cell + 2}}"
     for variant in test.variants:
         row += f"{variant.side.result.status:<{cell + 2}}"
     return [row.rstrip()]

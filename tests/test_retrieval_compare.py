@@ -675,3 +675,39 @@ def test_format_widens_columns_for_intervals_across_three_models() -> None:
     expected_cell = "0.500 (-0.500) [-0.500, -0.500]"
     assert metric_row[c_column:c_column + len(expected_cell)] == expected_cell
     assert status_row[c_column:c_column + 4] == "pass"
+
+
+def test_format_keeps_a_label_of_precision_at_1000_apart_from_its_value() -> None:
+    """ALE-891 (NUM-07, #900): the label column was a literal 14 wide and
+    ``precision@1000`` is 14 characters, so the row read ``precision@10000.500``."""
+    baseline = _result("a", {"precision": {1000: 0.5}}, ("x",))
+    variant = _result("b", {"precision": {1000: 0.0}}, ("y",))
+    deltas, moved = compare_results(baseline, variant)
+    intervals = paired_bootstrap_intervals(
+        baseline, variant, seed=7, samples=100, confidence_level=0.95
+    )
+    comparison = RetrievalComparison(
+        project="p",
+        baseline="a",
+        models=("a", "b"),
+        tests=(
+            _TestComparison(
+                test_name="t",
+                golden_set="g",
+                golden_set_hash="h",
+                granularity="record",
+                cutoffs=(1000,),
+                baseline=Side("a", "v1", baseline),
+                variants=(VariantComparison(Side("b", "v2", variant), deltas, intervals, moved),),
+            ),
+        ),
+        results=(baseline, variant),
+        bootstrap_seed=7,
+        bootstrap_samples=100,
+        confidence_level=0.95,
+    )
+    lines = format_comparison(comparison)
+    row = next(line for line in lines if line.startswith("precision@1000"))
+    assert row.startswith("precision@1000 0.500")
+    status = next(line for line in lines if line.startswith("status"))
+    assert status.index("pass") == row.index("0.500")

@@ -16,7 +16,7 @@ import pytest
 from click.testing import CliRunner
 
 from stel.cli import cli
-from stel.progress import OutputLevel, _TerminalReporter
+from stel.progress import OutputLevel, _format_duration, _TerminalReporter
 from stel.synth import generate_invoices
 from stel.table_layout import column_width
 
@@ -149,3 +149,21 @@ def test_build_summary_and_test_table_do_not_fuse_long_model_names(
     test_only = CliRunner().invoke(cli, ["--project-dir", str(long_named_project), "test"])
     assert test_only.exit_code == 0, (test_only.stdout, test_only.stderr)
     _assert_table_aligned(test_only.stdout.splitlines(), long_name, "test", "not_null")
+
+
+@pytest.mark.parametrize("seconds", [3610, 36_000, 199_999])
+def test_ledger_separates_rows_from_a_long_duration(seconds: int) -> None:
+    """ALE-891 (NUM-06, #900): the duration was right-aligned in 9 characters
+    straight after ``rows``, so ``1h 0m 10s`` (9 characters) fused with it."""
+    stream = io.StringIO()
+    reporter = _TerminalReporter(stream, level=OutputLevel.NORMAL, bars=False)
+    reporter.model_finished("raw", "extraction", 1234, float(seconds), None, failed=False)
+    line = stream.getvalue().splitlines()[-1]
+    assert " rows " in line
+    assert not any(ch.isdigit() for ch in line[line.index(" rows") + 5 : line.index(" rows") + 6])
+
+
+@pytest.mark.parametrize("seconds", [59.95, 59.99])
+def test_duration_never_prints_sixty_seconds(seconds: float) -> None:
+    assert _format_duration(seconds) == "1m 0s"
+    assert _format_duration(59.94) == "59.9s"

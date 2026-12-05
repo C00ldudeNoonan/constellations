@@ -35,7 +35,7 @@ from typing import Literal
 
 from .config.model import LLMTransformConfig, PromptRef
 from .hashing import canonical_fingerprint
-from .paths import is_within_project
+from .paths import is_link, is_within_project
 
 # Where versioned prompts live, relative to the project directory.
 PROMPTS_DIRNAME = "prompts"
@@ -111,7 +111,7 @@ def verify_project_path(path: Path, project_dir: Path, *, what: str) -> Path:
         parts = ()
     for part in parts:
         current = current / part
-        if current.is_symlink():
+        if is_link(current):
             raise PromptError(
                 f"Refusing to use {what} at {path}: '{part}' is a symlink. "
                 "stel confines project-configured paths to the project."
@@ -255,7 +255,9 @@ def discover_prompts(project_dir: Path) -> dict[str, str]:
     if not root.is_dir():
         return {}
     found: dict[str, str] = {}
-    for directory in sorted(item for item in root.iterdir() if item.is_dir()):
+    for directory in sorted(
+        item for item in root.iterdir() if item.is_dir() and not is_link(item)
+    ):
         for file in sorted(directory.glob(f"*{PROMPT_SUFFIX}")):
             if file.is_symlink() or not file.is_file():
                 continue

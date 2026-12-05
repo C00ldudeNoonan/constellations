@@ -210,7 +210,13 @@ sources:
 `external: true` permits the declared source root outside the project. It does
 not permit pattern traversal or symlinked source files. A Windows directory
 junction (any reparse point that redirects to another path) counts as a symlink:
-it is refused where a symlink is refused and skipped where one is skipped. Local discovery hashes
+it is refused where a symlink is refused and skipped where one is skipped. The same
+holds wherever a directory is walked or written through: `stel clean`'s target
+path and its `docs/`, `artifacts/` and `manifests/` directories, prompt
+directories, the golden-set and `stel promote` output paths, graph export and
+`graph-load` shard directories, ML artifact publication, and the dbt `models/`
+tree `stel suggest` edits. A guard on a single file needs no such check, because
+a junction is a directory and fails the regular-file test beside it. Local discovery hashes
 through no-follow file descriptors where the platform supports them; fetches
 are verified snapshots in per-run scratch space, so a path swap after discovery
 does not change the bytes sent to a parser or remote model.

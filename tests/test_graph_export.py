@@ -694,14 +694,14 @@ def test_a_symlinked_shard_directory_is_refused_before_anything_is_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The recovery sweep removes shard-shaped files, so it must never follow a
-    link out of the export. `Path.is_symlink` is stood in for here because
+    link out of the export. `graph_export.is_link` is stood in for here because
     creating a real link needs a privilege some machines lack."""
     out = tmp_path / "g"
     outside = _stranded_shard(tmp_path / "elsewhere", NODES_DIRNAME)
     inside = _stranded_shard(out, EDGES_DIRNAME)
-    real = Path.is_symlink
+    real = graph_export.is_link
     monkeypatch.setattr(
-        Path, "is_symlink", lambda self: self.name == "aa" or real(self)
+        graph_export, "is_link", lambda path: path.name == "aa" or real(path)
     )
 
     with pytest.raises(GraphExportError, match="symlink"):
@@ -722,8 +722,10 @@ def test_a_symlinked_tree_or_scratch_directory_is_refused(
     out = tmp_path / "g"
     inside = _stranded_shard(out, NODES_DIRNAME)
     (out / graph_export._STAGE_DIRNAME).mkdir()
-    real = Path.is_symlink
-    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == name or real(self))
+    real = graph_export.is_link
+    monkeypatch.setattr(
+        graph_export, "is_link", lambda path: path.name == name or real(path)
+    )
 
     with pytest.raises(GraphExportError, match="symlink"):
         _export(out, *_corpus(0))

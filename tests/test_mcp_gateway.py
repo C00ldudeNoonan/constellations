@@ -55,8 +55,9 @@ LIFECYCLE: list[str] = []
 def environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     """A clean `STEL_MCP_*` environment and the fixture service behind it."""
     from stel.env import ENV_VARS
+    from stel.mcp_server.gateway import GATEWAY_ENV_VARS
 
-    for name in ENV_VARS:
+    for name in (*ENV_VARS, *GATEWAY_ENV_VARS):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(support_mcp_wire.AUTHORIZATION_ENV, "grants")
     monkeypatch.setenv("STEL_PROJECT_DIR", str(tmp_path))
@@ -200,9 +201,9 @@ def test_proxy_headers_are_not_an_identity_source_on_the_gateway(
 ) -> None:
     """The gateway neither sets nor overwrites `X-Stel-*`, so the CLI's
     `--trust-proxy-principal-headers` has no counterpart here."""
-    from stel.env import ENV_VARS
+    from stel.mcp_server.gateway import GATEWAY_ENV_VARS
 
-    assert not [name for name in ENV_VARS if "PROXY" in name]
+    assert not [name for name in GATEWAY_ENV_VARS if "PROXY" in name]
 
 
 # ─── the gateway's identity ────────────────────────────────────────────────

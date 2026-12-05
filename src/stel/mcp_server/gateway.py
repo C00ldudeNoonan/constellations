@@ -4,7 +4,7 @@ The FastMCP Gateway (Prefect's managed MCP hosting, formerly Horizon) deploys
 a repository by importing a server object -- `server.py:create_server` -- and
 serving it over streamable HTTP at `https://<name>.fastmcp.app/mcp`. It cannot
 run `stel mcp serve` or pass it flags, so this factory reads the same settings
-from environment variables (`env.py`; `STEL_MCP_JWT_ISSUER` is `--jwt-issuer`)
+from environment variables (`GATEWAY_ENV_VARS`; `STEL_MCP_JWT_ISSUER` is `--jwt-issuer`)
 and builds the same server: the same tools, the same verifiers, the same
 service, the same refusals.
 
@@ -40,25 +40,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from ..env import (
-    MCP_ENFORCE_WAREHOUSE_IDENTITY_ENV,
-    MCP_GRANT_TTL_SECONDS_ENV,
-    MCP_GRANTS_RELATION_ENV,
-    MCP_INTROSPECTION_AUDIENCE_ENV,
-    MCP_INTROSPECTION_CLIENT_ID_ENV,
-    MCP_INTROSPECTION_CLIENT_SECRET_ENV_ENV,
-    MCP_INTROSPECTION_ENDPOINT_ENV,
-    MCP_INTROSPECTION_ISSUER_ENV,
-    MCP_JWT_AUDIENCE_ENV,
-    MCP_JWT_ISSUER_ENV,
-    MCP_JWT_JWKS_URI_ENV,
-    MCP_LIMIT_ENVS,
-    MCP_PUBLIC_URL_ENV,
-    MCP_TRUST_GATEWAY_IDENTITY_ENV,
-    PROJECT_DIR_ENV,
-    TARGET_ENV,
-    read_env,
-)
+from ..env import read_env
 from .authorization import GatewayIdentityPrincipalResolver
 from .deployment import (
     IntrospectionIdentity,
@@ -68,6 +50,68 @@ from .deployment import (
 )
 from .server import create_mcp_server, network_service
 from .service import ContextServerSettings, ContextService
+
+# The variables this entrypoint reads. Each stands for the `stel mcp serve`
+# flag of the same name (`STEL_MCP_JWT_ISSUER` is `--jwt-issuer`), since a
+# gateway imports the server and cannot pass flags.
+#
+# Declared here rather than in `env.py`, which declares the names the rest of
+# stel resolves, on purpose: `env.py` is in the import closure the `llm`
+# backend's implementation digest hashes, so adding a name there moves every
+# `llm` model's code_version and asks every operator to `stel adopt` after
+# upgrading, for a change that alters no output (ADR-0050,
+# `test_release_identity_gate.py`). `STEL_PROFILES_DIR` is in `env.py` already
+# and is read by profile resolution itself.
+PROJECT_DIR_ENV = "STEL_PROJECT_DIR"
+TARGET_ENV = "STEL_TARGET"
+MCP_JWT_ISSUER_ENV = "STEL_MCP_JWT_ISSUER"
+MCP_JWT_AUDIENCE_ENV = "STEL_MCP_JWT_AUDIENCE"
+MCP_JWT_JWKS_URI_ENV = "STEL_MCP_JWT_JWKS_URI"
+MCP_INTROSPECTION_ENDPOINT_ENV = "STEL_MCP_INTROSPECTION_ENDPOINT"
+MCP_INTROSPECTION_ISSUER_ENV = "STEL_MCP_INTROSPECTION_ISSUER"
+MCP_INTROSPECTION_AUDIENCE_ENV = "STEL_MCP_INTROSPECTION_AUDIENCE"
+MCP_INTROSPECTION_CLIENT_ID_ENV = "STEL_MCP_INTROSPECTION_CLIENT_ID"
+# The *name* of the variable holding the secret, as the flag takes it: the
+# secret itself is read only where a request is built.
+MCP_INTROSPECTION_CLIENT_SECRET_ENV_ENV = "STEL_MCP_INTROSPECTION_CLIENT_SECRET_ENV"
+MCP_PUBLIC_URL_ENV = "STEL_MCP_PUBLIC_URL"
+# No flag: take the subject from the gateway's own identity header. The
+# weakest identity source, like `--trust-proxy-principal-headers`.
+MCP_TRUST_GATEWAY_IDENTITY_ENV = "STEL_MCP_TRUST_GATEWAY_IDENTITY"
+MCP_GRANTS_RELATION_ENV = "STEL_MCP_GRANTS_RELATION"
+MCP_GRANT_TTL_SECONDS_ENV = "STEL_MCP_GRANT_TTL_SECONDS"
+MCP_ENFORCE_WAREHOUSE_IDENTITY_ENV = "STEL_MCP_ENFORCE_WAREHOUSE_IDENTITY"
+# Serving limits, keyed by the `ContextServerSettings` field each one sets.
+MCP_LIMIT_ENVS: dict[str, str] = {
+    "timeout_seconds": "STEL_MCP_TIMEOUT_SECONDS",
+    "max_concurrency": "STEL_MCP_MAX_CONCURRENCY",
+    "max_requests_per_minute": "STEL_MCP_MAX_REQUESTS_PER_MINUTE",
+    "max_requests_per_minute_per_principal": (
+        "STEL_MCP_MAX_REQUESTS_PER_MINUTE_PER_PRINCIPAL"
+    ),
+    "max_response_bytes": "STEL_MCP_MAX_RESPONSE_BYTES",
+    "max_scan_rows": "STEL_MCP_MAX_SCAN_ROWS",
+    "max_group_fanout": "STEL_MCP_MAX_GROUP_FANOUT",
+}
+# Every variable above, for enumeration by tests and diagnostics.
+GATEWAY_ENV_VARS: tuple[str, ...] = (
+    PROJECT_DIR_ENV,
+    TARGET_ENV,
+    MCP_JWT_ISSUER_ENV,
+    MCP_JWT_AUDIENCE_ENV,
+    MCP_JWT_JWKS_URI_ENV,
+    MCP_INTROSPECTION_ENDPOINT_ENV,
+    MCP_INTROSPECTION_ISSUER_ENV,
+    MCP_INTROSPECTION_AUDIENCE_ENV,
+    MCP_INTROSPECTION_CLIENT_ID_ENV,
+    MCP_INTROSPECTION_CLIENT_SECRET_ENV_ENV,
+    MCP_PUBLIC_URL_ENV,
+    MCP_TRUST_GATEWAY_IDENTITY_ENV,
+    MCP_GRANTS_RELATION_ENV,
+    MCP_GRANT_TTL_SECONDS_ENV,
+    MCP_ENFORCE_WAREHOUSE_IDENTITY_ENV,
+    *MCP_LIMIT_ENVS.values(),
+)
 
 # What the gateway serves. Recorded as each query-log row's transport.
 GATEWAY_TRANSPORT = "streamable-http"

@@ -306,6 +306,92 @@ stel is a **resource server**, not an authorization server: it validates tokens
 somebody else issued and does not issue, refresh, or revoke any. The metadata
 says exactly that and no more.
 
+## Deploying to the FastMCP Gateway
+
+The [FastMCP Gateway](https://gofastmcp.com/deployment/fastmcp-cloud)
+(Prefect's managed MCP hosting, formerly Horizon) deploys a GitHub repository
+by importing a server object from it and serving it over streamable HTTP at
+`https://<name>.fastmcp.app/mcp`. It does not run `stel mcp serve`, so stel
+ships the server as a factory as well, configured from environment variables.
+
+In the repository the gateway deploys, put the stel project and a `server.py`
+of one line:
+
+```python
+from stel.mcp_server.gateway import create_server
+```
+
+Set the gateway's entrypoint to `server.py:create_server`, and list `stel[mcp]`
+in the repository's `requirements.txt` or `pyproject.toml`. The gateway
+installs it, calls `create_server()` and serves what it returns. To try the
+same load locally:
+
+```bash
+fastmcp run server.py:create_server --transport http
+```
+
+### Settings
+
+Each `stel mcp serve` flag that applies has an environment variable of the same
+name: `--jwt-issuer` is `STEL_MCP_JWT_ISSUER`, `--grants-relation` is
+`STEL_MCP_GRANTS_RELATION`, and so on. A refusal names the flag; the variable
+is its name in capitals with `STEL_MCP_` in front.
+
+| variable | flag | notes |
+|---|---|---|
+| `STEL_PROJECT_DIR` | `--project-dir` | default: the working directory, which is the deployed repository |
+| `STEL_TARGET` | `--target` | |
+| `STEL_PROFILES_DIR` | `--profiles-dir` | |
+| `STEL_MCP_JWT_ISSUER`, `STEL_MCP_JWT_AUDIENCE`, `STEL_MCP_JWT_JWKS_URI` | `--jwt-*` | |
+| `STEL_MCP_INTROSPECTION_ENDPOINT`, `_ISSUER`, `_AUDIENCE`, `_CLIENT_ID`, `_CLIENT_SECRET_ENV` | `--introspection-*` | `_CLIENT_SECRET_ENV` names the variable holding the secret, as the flag does |
+| `STEL_MCP_PUBLIC_URL` | `--public-url` | `https://<name>.fastmcp.app/mcp` |
+| `STEL_MCP_TRUST_GATEWAY_IDENTITY` | none | see [Identity](#identity) |
+| `STEL_MCP_GRANTS_RELATION`, `STEL_MCP_GRANT_TTL_SECONDS` | `--grants-relation`, `--grant-ttl-seconds` | |
+| `STEL_MCP_ENFORCE_WAREHOUSE_IDENTITY` | `--enforce-warehouse-identity` | |
+| `STEL_MCP_TIMEOUT_SECONDS`, `STEL_MCP_MAX_CONCURRENCY`, `STEL_MCP_MAX_REQUESTS_PER_MINUTE`, `STEL_MCP_MAX_REQUESTS_PER_MINUTE_PER_PRINCIPAL`, `STEL_MCP_MAX_RESPONSE_BYTES`, `STEL_MCP_MAX_SCAN_ROWS`, `STEL_MCP_MAX_GROUP_FANOUT` | the limit flags | unset keeps the flag's default, with the same bounds |
+
+An empty variable counts as unset. A switch takes `true`/`false`, `yes`/`no`,
+`on`/`off` or `1`/`0`, and anything else is refused rather than read as off,
+because the switches turn enforcement on. Keep the warehouse credential your
+profile references in the gateway's environment, never in the repository.
+
+### Identity
+
+The rule is the network rule above: exactly one per-request identity source,
+or `create_server()` raises and the gateway reports a failed deploy. The
+gateway has two.
+
+**stel's own token verification** (`STEL_MCP_JWT_*` or
+`STEL_MCP_INTROSPECTION_*`, with `STEL_MCP_PUBLIC_URL`). stel verifies each
+caller's bearer token exactly as `--jwt-*` and `--introspection-*` do, and
+publishes the discovery metadata. Turn the gateway's own **Authentication**
+off: with it on, the bearer token a client sends is the gateway's, not one
+your issuer signed. Not yet confirmed on a live deploy: the gateway probes a
+deployed server with unauthenticated `initialize` calls, and in this mode
+those are challenged with `401` like any other unauthenticated request.
+
+**The gateway's identity** (`STEL_MCP_TRUST_GATEWAY_IDENTITY=true`, with
+`STEL_MCP_GRANTS_RELATION` required). Leave the gateway's Authentication on: it
+admits members of your organization and sets `horizon-user-email` on what it
+forwards, and stel takes that as the subject. [Grants](#operator-owned-grants)
+are keyed by that email address, so nothing the request carries decides what it
+reads. This is the **weakest** source, in the same class as
+`--trust-proxy-principal-headers`: the header is the gateway's assertion, not
+something stel verified, and whether the gateway strips a copy a caller sends
+itself has not been verified. A request with no `horizon-user-email`, a blank
+one, two of them, or a `horizon-actor-email` naming someone else, is refused as
+unauthenticated. The handshake and tool discovery need no identity, so the
+gateway's probes pass; every tool call does.
+
+`--trust-proxy-principal-headers` has no gateway counterpart: the gateway
+neither sets nor overwrites `X-Stel-*`, so trusting them there would let any
+caller name any principal.
+
+The service is warmed when the server starts and closed when it stops, so a
+credential or warehouse problem fails the deploy at boot rather than the first
+call. The gateway runs servers statelessly, which stel needs nothing for: no
+tool keeps per-session state.
+
 ## Operator-owned grants
 
 By default a principal's policy values *are* its claims: the tenant and access
@@ -637,26 +723,31 @@ setup fails at boot with a real error instead of surfacing as per-call
 
 ## Protocol and SDK compatibility
 
-The server is built on the official MCP Python SDK, version 2 (`stel[mcp]`
-requires `mcp>=2.3,<3`; SDK 1.x is no longer supported by this extra). It
+The server is a [FastMCP](https://gofastmcp.com) server (`fastmcp` 4.x, as
+`fastmcp-slim[server]`) on the official MCP Python SDK, version 2: `stel[mcp]`
+requires `mcp>=2.3,<3`, and SDK 1.x is no longer supported by this extra. It
 answers every protocol revision the SDK serves, from `2024-11-05` through
 `2026-07-28`, on stdio, `streamable-http` and `sse`. The newest revision has no
 `initialize` handshake: the client states who it is in each request, and a
 client that states nothing is logged with no client name or version rather than
 a placeholder. The five tools and their `mcp_context/v2` responses are the same
-on every revision.
+on every revision, and the move to FastMCP left them as they were on the wire:
+input schemas keep their `$defs`, and the handshake still advertises no
+`listChanged` notification, because stel's tools never change while it runs.
 
 Operator-visible differences from the SDK 1.x server:
 
-- **Every bind checks the `Host` header, as before.** The SDK refuses a request
-  whose `Host` is not `127.0.0.1`, `localhost` or `[::1]` with a port (and whose
-  `Origin`, when sent, is not a loopback origin), with `421 Invalid Host header`,
-  on `--host 0.0.0.0` and LAN binds too. SDK 1.x did this by accident of its
-  default host; SDK 2 would apply it only to a loopback bind, which would let a
-  browser reach a wider bind through a name that resolves to loopback (DNS
-  rebinding), so stel passes the settings explicitly. A reverse proxy in front
-  must forward a loopback `Host`, or terminate DNS rebinding itself and be the
-  only route in.
+- **Every bind checks the `Host` header, as before.** A request whose `Host` is
+  not `127.0.0.1`, `localhost` or `[::1]` (or the literal address bound, when it
+  is not a wildcard) is refused with `421 Misdirected Request`, and one whose
+  `Origin`, when sent, does not match is refused with `403`, on `--host 0.0.0.0`
+  and LAN binds too. SDK 1.x did this by accident of its default host; SDK 2 and
+  FastMCP would apply it only to a loopback bind, which would let a browser
+  reach a wider bind through a name that resolves to loopback (DNS rebinding),
+  so stel turns it on explicitly. A reverse proxy in front must forward one of
+  those as `Host`, or terminate DNS rebinding itself and be the only route in.
+  The [FastMCP Gateway entrypoint](#deploying-to-the-fastmcp-gateway) is served
+  by the gateway's own runner instead.
 - **Request bodies over 4 MiB are refused** on `streamable-http` with HTTP 413.
   Tool arguments are far smaller than that.
 - **The discovery metadata names the issuer exactly as configured.** A
@@ -665,10 +756,9 @@ Operator-visible differences from the SDK 1.x server:
   8414 compares issuers as exact strings, so this is the form that matches a
   token's `iss`.
 - **Token audience is checked by stel's verifiers.** Both verifiers refuse a
-  token whose audience is not the configured `--*-audience`; the SDK's own
-  `resource` binding (`validate_token_resource`) is turned off so that the
-  audience, which is configured separately from `--public-url`, is the single
-  rule.
+  token whose audience is not the configured `--*-audience`; the token's
+  `resource` is not compared with `--public-url`, so that the audience, which is
+  configured separately, is the single rule.
 
 ## Limits and errors
 

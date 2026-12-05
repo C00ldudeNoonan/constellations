@@ -24,6 +24,7 @@ from stel.mcp_server.service import ContextService
 from stel.mcp_server.serving_state import freshness, read_activations
 from stel.runner import run_project
 from stel.search import SearchSession
+from tests.support_mcp_client import in_process
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
@@ -143,7 +144,7 @@ async def test_mcp_array_membership_filters_the_published_index(tmp_path: Path) 
     wanted = "Labor market cooling continues into the second quarter"
     try:
         async with Client(
-            create_mcp_server(service),
+            in_process(create_mcp_server(service)),
             raise_exceptions=True,
         ) as session:
             catalog = await session.call_tool("list_context_models", {})

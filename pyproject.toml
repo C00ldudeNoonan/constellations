@@ -45,7 +45,10 @@ lancedb = ["lancedb>=0.34,<0.35"]
 # (issue #464). Both present transitively today; declared because a feature
 # that authenticates callers must not depend on someone else's dependency
 # graph.
-mcp = ["mcp>=2.3.0,<3", "anyio>=4.14.2", "pyjwt[crypto]>=2.15.0", "httpx>=0.27", "cryptography>=50.0.0", "certifi>=2026.10.19"]
+# fastmcp-slim[server] is the server half of `fastmcp` (same import name, no
+# client stack): the server is a `fastmcp.FastMCP` so the FastMCP Gateway can
+# deploy it (ALE-960). 4.x is the line on the `mcp` 2.x SDK; 3.x pulls 1.x.
+mcp = ["mcp>=2.3.0,<3", "fastmcp-slim[server]>=4.2.7,<5", "anyio>=4.14.2", "pyjwt[crypto]>=2.15.0", "httpx>=0.27", "cryptography>=50.0.0", "certifi>=2026.10.19"]
 # soupsieve is beautifulsoup4's selector engine, not a stel import. Declared
 # for the same reason as anyio above: bs4 requires only `soupsieve>1.2`, so
 # nothing else floors it past the two polynomial-ReDoS advisories, one of
@@ -81,6 +84,7 @@ all = [
     "google-genai>=1.28",
     "lancedb>=0.34,<0.35",
     "mcp>=2.3.0,<3",
+    "fastmcp-slim[server]>=4.2.7,<5",
     "pyjwt[crypto]>=2.15.0",
     "httpx>=0.27",
     "beautifulsoup4>=4.12",

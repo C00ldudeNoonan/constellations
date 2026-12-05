@@ -72,6 +72,7 @@ from stel.search import (
 )
 from stel.search_groups import group_version
 from stel.timing import PhaseTimings
+from tests.support_mcp_client import in_process
 
 DOC_ALLOWED = "a" * 32
 VERSION_ALLOWED = "b" * 32
@@ -1719,7 +1720,7 @@ async def test_mcp_protocol_discovers_exactly_five_read_only_tools() -> None:
     app = create_mcp_server(service)
     try:
         async with Client(
-            app,
+            in_process(app),
             raise_exceptions=True,
         ) as session:
             tools = await session.list_tools()
@@ -1742,6 +1743,35 @@ async def test_mcp_protocol_discovers_exactly_five_read_only_tools() -> None:
             assert result.structured_content["models"][0]["name"] == "context_search"
     finally:
         service.close()
+
+
+@pytest.mark.anyio
+async def test_a_crash_in_a_tool_reaches_the_client_without_its_text() -> None:
+    """Native exception text can carry warehouse or provider detail, so a
+    crash crosses the protocol boundary as the tool's name and nothing else.
+    The SDK's server did that by default; FastMCP sends `str(error)` unless
+    told otherwise (ALE-960). A bad argument is still explained, because that
+    is the caller's mistake to correct and carries nothing of the server's."""
+    from unittest.mock import MagicMock
+
+    from mcp import Client
+
+    service = MagicMock()
+    service.list_context_models.side_effect = RuntimeError(
+        "connection to warehouse-host.internal refused for svc-account"
+    )
+    app = create_mcp_server(service)
+    async with Client(in_process(app)) as session:
+        crashed = await session.call_tool("list_context_models", {})
+        mistaken = await session.call_tool("list_context_models", {"limit": "many"})
+
+    assert crashed.is_error is True
+    crashed_text = " ".join(getattr(part, "text", "") for part in crashed.content)
+    assert "list_context_models" in crashed_text
+    assert "warehouse-host" not in crashed_text
+    assert mistaken.is_error is True
+    mistaken_text = " ".join(getattr(part, "text", "") for part in mistaken.content)
+    assert "limit" in mistaken_text
 
 
 @pytest.fixture
@@ -1936,7 +1966,7 @@ def test_serve_stdio_warms_up_before_the_transport_starts(
             events.append("close")
 
     class StubApp:
-        def run(self, transport: str) -> None:
+        def run(self, transport: str, show_banner: bool) -> None:
             events.append(f"run:{transport}")
 
     monkeypatch.setattr(
@@ -2344,7 +2374,7 @@ async def test_the_tool_schema_offers_candidate_limit_to_callers() -> None:
     app = create_mcp_server(service)
     try:
         async with Client(
-            app, raise_exceptions=True
+            in_process(app), raise_exceptions=True
         ) as session:
             tools = await session.list_tools()
             search_tool = next(

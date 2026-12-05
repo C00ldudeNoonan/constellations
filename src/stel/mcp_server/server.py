@@ -1,4 +1,4 @@
-# No `from __future__ import annotations`: the SDK reads a tool's type hints to
+# No `from __future__ import annotations`: FastMCP reads a tool's type hints to
 # find its injected `Context`, and `Context` is imported inside
 # `create_mcp_server` (the `mcp` extra is optional), so the annotations have to
 # be evaluated where it is in scope rather than looked up later by name.
@@ -55,6 +55,12 @@ def _caller_info(context: Any, transport: str | None) -> CallerInfo:
     )
 
 
+SERVER_INSTRUCTIONS = (
+    "Read-only governed document context. Use dbt MCP, not this server, "
+    "for semantic-layer metrics."
+)
+
+
 def create_mcp_server(
     service: ContextService,
     token_verifier: Any = None,
@@ -62,34 +68,58 @@ def create_mcp_server(
     issuer_url: str | None = None,
     public_url: str | None = None,
     transport: str | None = None,
+    lifespan: Any = None,
 ) -> Any:
-    mcpserver = import_optional_dependency(
-        "mcp.server.mcpserver",
+    """Build the FastMCP server for `service` (ALE-960).
+
+    A `fastmcp.FastMCP` rather than the SDK's own `MCPServer`, so the same
+    object `stel mcp serve` runs is one the FastMCP Gateway can import and
+    serve (see `gateway.py`). Both sit on the official SDK v2 underneath; the
+    tool surface and the wire contract are pinned by `test_mcp_wire_compat.py`.
+
+    `lifespan` is the server-lifetime hook; `gateway.py` passes one that warms
+    the service at startup and closes it at shutdown, which `_run` does around
+    the transport instead.
+    """
+    fastmcp = import_optional_dependency(
+        "fastmcp",
         extra="mcp",
         feature="stel MCP serving",
     )
     # Local on purpose, and named `Context` so the tool signatures below read
-    # as the SDK documents them; see the note at the top of this module.
-    Context = mcpserver.Context
-    auth = _auth_settings(
-        token_verifier, issuer_url=issuer_url, public_url=public_url
+    # as FastMCP documents them; see the note at the top of this module.
+    Context = fastmcp.Context
+    lowlevel = import_optional_dependency(
+        "mcp.server.lowlevel.server", extra="mcp", feature="stel MCP serving"
     )
-    app = mcpserver.MCPServer(
+    app = fastmcp.FastMCP(
         "stel",
-        instructions=(
-            "Read-only governed document context. Use dbt MCP, not this server, "
-            "for semantic-layer metrics."
+        instructions=SERVER_INSTRUCTIONS,
+        # When present, the bearer token is verified before any tool runs and
+        # the result exposed to `AccessTokenPrincipalResolver` (issue #392).
+        # Absent, the server is unauthenticated and only a trusted proxy in
+        # front can supply identity. It is also the source of the RFC 9728
+        # discovery metadata (issue #464). See `_auth_provider`.
+        auth=_auth_provider(
+            token_verifier, issuer_url=issuer_url, public_url=public_url
         ),
-        # When present, the SDK verifies the bearer token before any tool
-        # runs and exposes the result to `AccessTokenPrincipalResolver`
-        # (issue #392). Absent, the server is unauthenticated and only a
-        # trusted proxy in front can supply identity.
-        token_verifier=token_verifier,
-        # Required by the SDK whenever a verifier is present, and the
-        # source of the discovery metadata (issue #464). See
-        # `_auth_settings`.
-        auth=auth,
+        lifespan=lifespan,
+        # Keep each tool's `$defs` and `$ref`s, as the SDK's server published
+        # them: FastMCP inlines them by default, which changes every input
+        # schema on the wire (`test_mcp_wire_compat.py`).
+        dereference_schemas=False,
+        # A crash in a tool reaches the client as `Error calling tool <name>`
+        # and nothing of the exception, as on the SDK's server: native
+        # exception text can carry warehouse or provider detail, which must not
+        # cross the boundary (AGENTS.md). FastMCP's default sends `str(error)`.
+        # A deliberate `ToolError` and a bad argument still say what is wrong.
+        mask_error_details=True,
     )
+    # FastMCP advertises `listChanged` for tools, prompts and resources because
+    # its components can change at run time. stel's never do and it sends no
+    # change notification, so the handshake says so, as it did on the SDK's
+    # server: a client should not wait on a notification that cannot come.
+    app._mcp_server.notification_options = lowlevel.NotificationOptions()
 
     @app.tool()
     def list_context_models(
@@ -313,22 +343,17 @@ def serve_network(
     parameter required means that mistake cannot be made by omission
     (issue #392).
     """
-    if transport not in NETWORK_TRANSPORTS:
-        raise ValueError(
-            f"Unknown network transport {transport!r}; expected one of "
-            f"{', '.join(NETWORK_TRANSPORTS)}"
-        )
-    _reject_process_wide_identity(principal_resolver, transport)
-    _reject_unverified_token_identity(principal_resolver, token_verifier)
-    service = ContextService.from_project(
+    service = network_service(
         project_dir,
+        transport=transport,
+        principal_resolver=principal_resolver,
+        token_verifier=token_verifier,
         target=target,
         profiles_dir=profiles_dir,
         grants_relation=grants_relation,
-        grant_ttl_seconds=grant_ttl_seconds or DEFAULT_GRANT_TTL_SECONDS,
+        grant_ttl_seconds=grant_ttl_seconds,
         enforce_warehouse_identity=enforce_warehouse_identity,
         settings=settings,
-        principal_resolver=principal_resolver,
     )
     _run(
         service,
@@ -338,6 +363,44 @@ def serve_network(
         public_url=public_url,
         host=host,
         port=port,
+    )
+
+
+def network_service(
+    project_dir: Path,
+    *,
+    transport: str,
+    principal_resolver: Any,
+    token_verifier: Any,
+    target: str | None,
+    profiles_dir: Path | None,
+    grants_relation: str | None,
+    grant_ttl_seconds: float | None,
+    enforce_warehouse_identity: bool,
+    settings: ContextServerSettings | None,
+) -> ContextService:
+    """The service a network transport serves, after refusing a wrong identity.
+
+    Shared by `serve_network` and the gateway entrypoint (`gateway.py`), so
+    neither can build a many-caller server whose identity is process-wide, or
+    whose tokens are verified and then ignored.
+    """
+    if transport not in NETWORK_TRANSPORTS:
+        raise ValueError(
+            f"Unknown network transport {transport!r}; expected one of "
+            f"{', '.join(NETWORK_TRANSPORTS)}"
+        )
+    _reject_process_wide_identity(principal_resolver, transport)
+    _reject_unverified_token_identity(principal_resolver, token_verifier)
+    return ContextService.from_project(
+        project_dir,
+        target=target,
+        profiles_dir=profiles_dir,
+        grants_relation=grants_relation,
+        grant_ttl_seconds=grant_ttl_seconds or DEFAULT_GRANT_TTL_SECONDS,
+        enforce_warehouse_identity=enforce_warehouse_identity,
+        settings=settings,
+        principal_resolver=principal_resolver,
     )
 
 
@@ -394,29 +457,32 @@ def _reject_unverified_token_identity(
         )
 
 
-def _auth_settings(
+def _auth_provider(
     token_verifier: Any, *, issuer_url: str | None, public_url: str | None
 ) -> Any:
-    """The SDK's `AuthSettings`, or None when nothing is being verified.
+    """FastMCP's resource-server auth provider, or None when nothing is verified.
 
     stel is a **resource server**: it validates tokens somebody else issued.
-    It is not an authorization server, so `auth_server_provider` — the other
-    parameter, and the one #464 named — is the wrong seam twice over. It would
-    make stel issue tokens, and the SDK refuses it alongside a `token_verifier`
-    anyway. What a resource server declares instead is `resource_server_url`,
-    which the SDK turns into the RFC 9728 protected-resource metadata document
-    and the `resource_metadata` parameter of its `WWW-Authenticate` challenges.
+    It is not an authorization server, so an OAuth provider that issues tokens
+    -- the seam #464 first named -- is the wrong one. What a resource server
+    declares instead is its public URL and its issuer, which become the RFC
+    9728 protected-resource metadata document and the `resource_metadata`
+    parameter of every `WWW-Authenticate` challenge (`resource_server.py`).
 
-    These settings are also **not optional**: the SDK raises
-    `Cannot specify auth_server_provider or token_verifier without auth
-    settings` when a verifier arrives without them. Every stel release with
-    token verification passed one without, so `--jwt-*` never got past startup
-    on the SDK versions the `mcp` extra allows. Nothing caught it because the
+    Both URLs are **required** with a verifier, and refused here rather than
+    defaulted. On the SDK's own server their absence was a startup crash that
+    shipped unnoticed in every release with token verification, because the
     only test that built a server built the unauthenticated one.
+
+    The token's `resource` is not checked against the public URL, as
+    `validate_token_resource=False` stated on the SDK: stel's verifiers check
+    the token's audience against the operator's `--*-audience` themselves, and
+    the audience is configured separately from the public URL, so the two need
+    not be equal. Both verifiers fail closed on a missing or mismatched
+    audience (`tokens.py`, `introspection.py`).
     """
     if token_verifier is None:
-        # Unauthenticated, or identity from a trusted proxy. Passing settings
-        # here would make the SDK demand a verifier to go with them.
+        # Unauthenticated, or identity from a trusted proxy.
         return None
     if not issuer_url or not public_url:
         raise ValueError(
@@ -425,45 +491,30 @@ def _auth_settings(
             "is what the discovery metadata publishes and what a client is "
             "told to ask about in a WWW-Authenticate challenge."
         )
-    settings_module = import_optional_dependency(
-        "mcp.server.auth.settings",
+    resource_server = import_optional_dependency(
+        "stel.mcp_server.resource_server",
         extra="mcp",
         feature="stel MCP serving",
     )
-    return settings_module.AuthSettings(
-        issuer_url=issuer_url,
-        resource_server_url=public_url,
-        # Stated rather than defaulted: the SDK warns when it is unset and
-        # will make True the default in 3.0. True makes the SDK refuse a token
-        # whose `AccessToken.resource` is not `resource_server_url`, and stel's
-        # verifiers do not set that field -- they check the token's audience
-        # against the operator's `--*-audience` themselves, and the audience
-        # is configured separately from the public URL, so the two need not
-        # be equal. Both verifiers fail closed on a missing or mismatched
-        # audience (`tokens.py`, `introspection.py`).
-        validate_token_resource=False,
+    return resource_server.StelResourceServerAuth(
+        token_verifier, issuer_url=issuer_url, public_url=public_url
     )
 
 
-def loopback_host_security() -> Any:
-    """Refuse a request whose `Host` or `Origin` is not a loopback name.
+def loopback_host_security() -> dict[str, Any]:
+    """`run` arguments that refuse a `Host` or `Origin` that is not loopback.
 
     SDK 1.x built its server with the default host `127.0.0.1`, which turned
     this protection on whatever `--host` later said, so every bind refused a
-    foreign `Host` (421). SDK 2 turns it on only for a loopback bind. Passing
-    it explicitly keeps the 1.x behaviour on `0.0.0.0` and LAN binds, which
-    DNS rebinding would otherwise reach through a name that resolves to
-    loopback. A proxy in front must forward a loopback `Host`.
+    foreign `Host` (421). SDK 2 and FastMCP turn it on only for a loopback
+    bind. `True` (FastMCP's strict mode) keeps the 1.x behaviour on `0.0.0.0`
+    and LAN binds, which DNS rebinding would otherwise reach through a name
+    that resolves to loopback. The allowed names are FastMCP's defaults --
+    loopback, plus the literal address bound when it is not a wildcard, which
+    no rebinding name resolves through. A proxy in front must forward one of
+    them as `Host`.
     """
-    settings = import_optional_dependency(
-        "mcp.server.transport_security", extra="mcp", feature="The MCP server"
-    )
-    names = ("127.0.0.1", "localhost", "[::1]")
-    return settings.TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=[f"{name}:*" for name in names],
-        allowed_origins=[f"http://{name}:*" for name in names],
-    )
+    return {"host_origin_protection": True}
 
 
 def _run(
@@ -478,9 +529,9 @@ def _run(
     """Warm the service, build the server and run its transport.
 
     `network` is `host` and `port` for a network transport and empty for stdio.
-    SDK v2 takes them as arguments to `run`, not as settings on the server
-    (v1 assigned `app.settings.host`), and a transport rejects a keyword it
-    does not know, so they are passed only where they exist.
+    They are arguments to `run`, not settings on the server, and the stdio
+    transport rejects a keyword it does not know, so they are passed only where
+    they exist.
     """
     try:
         # Resolve credentials and open the warehouse once before the transport
@@ -495,12 +546,14 @@ def _run(
             transport=transport,
         )
         if network:
-            network["transport_security"] = loopback_host_security()
+            network.update(loopback_host_security())
         if transport == "streamable-http":
             # Plain JSON replies rather than an SSE stream per call: every
             # tool returns one result, and clients that do not read SSE
-            # still work. This was a constructor argument on v1.
+            # still work.
             network["json_response"] = True
-        app.run(transport=transport, **network)
+        # No banner: on stdio, stdout is the protocol stream, and on every
+        # transport the operator already got stel's own startup line.
+        app.run(transport=transport, show_banner=False, **network)
     finally:
         service.close()

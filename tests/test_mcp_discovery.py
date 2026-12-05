@@ -12,9 +12,9 @@ the verifier classes in isolation, which is exactly the shape of coverage that
 proves each part works and never that they fit together.
 
 **The feature.** Those same settings are what a resource server declares, and
-the SDK turns `resource_server_url` into the RFC 9728 protected-resource
-metadata document and the `resource_metadata` parameter of its
-`WWW-Authenticate` challenges. So a spec-compliant client can discover the
+they become the RFC 9728 protected-resource metadata document and the
+`resource_metadata` parameter of the `WWW-Authenticate` challenges (on FastMCP
+since ALE-960, `resource_server.py`). So a spec-compliant client can discover the
 authorization server instead of being configured with the issuer out of band.
 
 The first test here is therefore a regression test before it is a feature test.
@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from stel.mcp_server.server import _auth_settings, create_mcp_server
+from stel.mcp_server.server import _auth_provider, create_mcp_server
 
 ISSUER = "https://issuer.example"
 PUBLIC_URL = "https://stel.example/mcp"
@@ -45,7 +45,7 @@ def _service() -> Any:
 
 
 def _paths(app: Any) -> list[str]:
-    return [getattr(route, "path", "") for route in app.streamable_http_app().routes]
+    return [getattr(route, "path", "") for route in app.http_app().routes]
 
 
 # ─── the regression ────────────────────────────────────────────────────────
@@ -71,7 +71,7 @@ def test_a_server_with_a_verifier_starts() -> None:
 
 def test_a_server_without_a_verifier_still_starts() -> None:
     """The proxy-header and stdio paths must not acquire a requirement they
-    have no use for: settings without a verifier make the SDK demand one."""
+    have no use for."""
     app = create_mcp_server(_service())
 
     assert _paths(app) == ["/mcp"]
@@ -92,14 +92,15 @@ def test_the_protected_resource_metadata_is_served() -> None:
         public_url=PUBLIC_URL,
     )
 
-    response = TestClient(app.streamable_http_app()).get(
+    response = TestClient(app.http_app()).get(
         "/.well-known/oauth-protected-resource/mcp"
     )
 
     assert response.status_code == 200
     document = response.json()
     assert document["resource"] == PUBLIC_URL
-    # SDK v2 publishes the configured issuer verbatim (ALE-752); v1 added a "/".
+    # The configured issuer verbatim (ALE-752); SDK v1, and FastMCP's own
+    # metadata route, add a "/" (ALE-960).
     assert document["authorization_servers"] == [ISSUER]
 
 
@@ -115,38 +116,40 @@ def test_an_unauthenticated_server_publishes_no_metadata() -> None:
 
 
 def test_a_verifier_without_urls_is_refused() -> None:
-    """Caught here rather than as the SDK's own message, which names
-    `auth_server_provider` — a parameter stel does not and should not use."""
+    """Refused by name rather than defaulted: each URL is half of what the
+    discovery document says."""
     with pytest.raises(ValueError, match="public URL"):
-        _auth_settings(_Verifier(), issuer_url=ISSUER, public_url=None)
+        _auth_provider(_Verifier(), issuer_url=ISSUER, public_url=None)
 
     with pytest.raises(ValueError, match="issuer"):
-        _auth_settings(_Verifier(), issuer_url=None, public_url=PUBLIC_URL)
+        _auth_provider(_Verifier(), issuer_url=None, public_url=PUBLIC_URL)
 
 
-def test_the_token_resource_rule_is_stated_so_the_sdk_does_not_warn() -> None:
-    """`AuthSettings.validate_token_resource` unset makes the SDK warn on every
-    boot that its default flips to True in 3.0 (ALE-752). Flipped, it would
-    refuse every token, because stel's verifiers check the audience they were
-    configured with and never fill in `AccessToken.resource`. So it is stated
-    False, which is both the quiet and the correct setting."""
-    import warnings
+def test_the_token_resource_is_not_compared_with_the_public_url() -> None:
+    """stel's verifiers check the audience they were configured with and never
+    fill in `AccessToken.resource`, and the audience need not equal the public
+    URL. A bearer backend told the resource URL would refuse every token, so
+    it must not be told (the SDK's `validate_token_resource=False`, ALE-752)."""
+    provider = _auth_provider(_Verifier(), issuer_url=ISSUER, public_url=PUBLIC_URL)
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        settings = _auth_settings(_Verifier(), issuer_url=ISSUER, public_url=PUBLIC_URL)
+    backends = [
+        middleware.kwargs["backend"]
+        for middleware in provider.get_middleware()
+        if "backend" in middleware.kwargs
+    ]
 
-    assert settings.validate_token_resource is False
+    assert backends
+    assert all(backend.resource_server_url is None for backend in backends)
 
 
-def test_no_verifier_means_no_settings() -> None:
-    assert _auth_settings(None, issuer_url=None, public_url=None) is None
+def test_no_verifier_means_no_provider() -> None:
+    assert _auth_provider(None, issuer_url=None, public_url=None) is None
 
 
 def test_urls_are_not_required_without_a_verifier() -> None:
     """A deployment behind an authenticating proxy passes neither, and must
     not be made to."""
-    assert _auth_settings(None, issuer_url=ISSUER, public_url=PUBLIC_URL) is None
+    assert _auth_provider(None, issuer_url=ISSUER, public_url=PUBLIC_URL) is None
 
 
 # ─── the CLI ───────────────────────────────────────────────────────────────

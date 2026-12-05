@@ -2551,11 +2551,13 @@ def mcp_serve(
 
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
-    from .mcp_server.authorization import (
-        AuthorizationError,
-        TrustedHeaderPrincipalResolver,
-    )
+    from .mcp_server.authorization import AuthorizationError
     from .mcp_server.catalog import ArtifactCatalogError
+    from .mcp_server.deployment import (
+        IntrospectionIdentity,
+        JwtIdentity,
+        network_identity,
+    )
     from .mcp_server.server import serve_network, serve_stdio
     from .mcp_server.service import ContextServerSettings
     from .mcp_server.tokens import TokenVerificationError
@@ -2620,150 +2622,34 @@ def mcp_serve(
                 settings=settings,
             )
             return
-        if verifying_jwt and introspecting:
-            raise ConfigClickError(
-                "Choose one token verifier. --jwt-* verifies a JWT's signature "
-                "locally against the issuer's published keys; "
-                "--introspection-* asks the issuer about each token instead, "
-                "which is what an opaque token needs. Configuring both leaves "
-                "it ambiguous which one a rejected caller was refused by."
-            )
-        if verifying_jwt and not all(jwt_settings):
-            missing = [
-                name
-                for name, value in (
-                    ("--jwt-issuer", jwt_issuer),
-                    ("--jwt-audience", jwt_audience),
-                    ("--jwt-jwks-uri", jwt_jwks_uri),
-                )
-                if not value
-            ]
-            raise ConfigClickError(
-                "JWT verification needs all three of --jwt-issuer, "
-                f"--jwt-audience and --jwt-jwks-uri; missing {', '.join(missing)}. "
-                "Each is a security boundary, so none of them gets a default."
-            )
-        if introspecting and not all(introspection_settings):
-            missing = [
-                name
-                for name, value in (
-                    ("--introspection-endpoint", introspection_endpoint),
-                    ("--introspection-issuer", introspection_issuer),
-                    ("--introspection-audience", introspection_audience),
-                    ("--introspection-client-id", introspection_client_id),
-                    (
-                        "--introspection-client-secret-env",
-                        introspection_client_secret_env,
-                    ),
-                )
-                if not value
-            ]
-            raise ConfigClickError(
-                "Token introspection needs all five of "
-                "--introspection-endpoint, --introspection-issuer, "
-                "--introspection-audience, --introspection-client-id and "
-                f"--introspection-client-secret-env; missing {', '.join(missing)}. "
-                "Each is a security boundary, so none of them gets a default."
-            )
-        if verifying_tokens and trust_proxy_principal_headers:
-            raise ConfigClickError(
-                "Choose one identity source. --trust-proxy-principal-headers "
-                "believes whatever the proxy sets; JWT verification checks the "
-                "caller's own token. Enabling both means the headers decide, "
-                "and the token checking is decoration."
-            )
-        if not verifying_tokens and not trust_proxy_principal_headers:
-            raise ConfigClickError(
-                f"--transport {transport} serves many callers, so each request "
-                "needs its own identity. No per-request principal source is "
-                "configured, and the stdio default would serve every caller as "
-                "one principal — with that principal's tenant filters. Pass "
-                "--jwt-issuer/--jwt-audience/--jwt-jwks-uri to verify tokens "
-                "locally, --introspection-* to verify them at the issuer, or "
-                "--trust-proxy-principal-headers if an authenticating proxy "
-                "sets them."
-            )
-        if verifying_tokens and not public_url:
-            raise ConfigClickError(
-                "Token verification needs --public-url: this deployment's own "
-                "externally reachable URL. It is published as the OAuth "
-                "protected-resource metadata and named in the "
-                "WWW-Authenticate challenge a client follows to discover the "
-                "authorization server, and --host/--port cannot stand in for "
-                "it — those are what the process binds behind a proxy, not "
-                "what a caller reaches."
-            )
-        if public_url and not verifying_tokens:
-            raise ConfigClickError(
-                "--public-url describes a deployment that verifies tokens; "
-                "with proxy-set headers there is no challenge to issue and no "
-                "protected-resource metadata to publish."
-            )
-        token_verifier = None
-        issuer_url = None
-        if verifying_jwt:
-            from .mcp_server.authorization import AccessTokenPrincipalResolver
-            from .mcp_server.tokens import JwksTokenVerifier, JwtVerifierConfig
-
-            token_verifier = JwksTokenVerifier(
-                JwtVerifierConfig(
-                    issuer=str(jwt_issuer),
-                    audience=str(jwt_audience),
-                    jwks_uri=str(jwt_jwks_uri),
-                )
-            )
-            issuer_url = str(jwt_issuer)
-            resolver: Any = AccessTokenPrincipalResolver()
-            click.echo(
-                f"Serving on {host}:{port} over {transport}. Caller identity "
-                f"comes from bearer tokens verified against {jwt_issuer}.",
-                err=True,
-            )
-        elif introspecting:
-            from .mcp_server.authorization import AccessTokenPrincipalResolver
-            from .mcp_server.introspection import (
-                IntrospectionTokenVerifier,
-                IntrospectionVerifierConfig,
-            )
-
-            # The variable's name is passed through, not its value: the secret
-            # is read only where the request is built, so no long-lived object
-            # here holds it. The config refuses at startup if it is unset.
-            token_verifier = IntrospectionTokenVerifier(
-                IntrospectionVerifierConfig(
-                    issuer=str(introspection_issuer),
-                    audience=str(introspection_audience),
-                    introspection_endpoint=str(introspection_endpoint),
-                    client_id=str(introspection_client_id),
-                    client_secret_env=str(introspection_client_secret_env),
-                )
-            )
-            issuer_url = str(introspection_issuer)
-            resolver = AccessTokenPrincipalResolver()
-            click.echo(
-                f"Serving on {host}:{port} over {transport}. Caller identity "
-                "comes from bearer tokens introspected at "
-                f"{introspection_issuer}. A revoked token keeps working for up "
-                "to the cache TTL.",
-                err=True,
-            )
-        else:
-            resolver = TrustedHeaderPrincipalResolver()
-            click.echo(
-                f"Serving on {host}:{port} over {transport}. Caller identity "
-                "comes from proxy-set headers — verify the proxy authenticates "
-                "and overwrites them.",
-                err=True,
-            )
+        identity = network_identity(
+            transport=transport,
+            jwt=JwtIdentity(
+                issuer=jwt_issuer, audience=jwt_audience, jwks_uri=jwt_jwks_uri
+            ),
+            introspection=IntrospectionIdentity(
+                endpoint=introspection_endpoint,
+                issuer=introspection_issuer,
+                audience=introspection_audience,
+                client_id=introspection_client_id,
+                client_secret_env=introspection_client_secret_env,
+            ),
+            public_url=public_url,
+            trust_proxy_principal_headers=trust_proxy_principal_headers,
+        )
+        click.echo(
+            f"Serving on {host}:{port} over {transport}. {identity.description}",
+            err=True,
+        )
         serve_network(
             ctx.obj["project_dir"],
             transport=transport,
             host=host,
             port=port,
-            principal_resolver=resolver,
-            token_verifier=token_verifier,
-            issuer_url=issuer_url,
-            public_url=public_url,
+            principal_resolver=identity.principal_resolver,
+            token_verifier=identity.token_verifier,
+            issuer_url=identity.issuer_url,
+            public_url=identity.public_url,
             target=ctx.obj["target"],
             profiles_dir=ctx.obj["profiles_dir"],
             grants_relation=grants_relation,

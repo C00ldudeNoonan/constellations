@@ -99,6 +99,7 @@ from .base import (
     TableReadRequest,
     TableReadSnapshot,
     TableSnapshotGenerationChangedError,
+    TypeDrift,
     WarehouseAdapter,
     WarehouseCapability,
     WarehouseIdentity,
@@ -3328,6 +3329,40 @@ class BigQueryAdapter(WarehouseAdapter):
     # support CREATE OR REPLACE, so they need explicit column DDL. These helpers
     # build the column list and the `WITH CONNECTION … OPTIONS(…)` suffix.
 
+    def _dataframe_type_drift(
+        self, existing_table: Any, df: pl.DataFrame
+    ) -> list[TypeDrift]:
+        """Columns of a DataFrame batch whose BigQuery type the target cannot
+        take (issue #921, ALE-916), compared before any write.
+
+        A DataFrame batch is loaded to a staging table and MERGEd into the
+        target, so nothing else compares types ahead of the write: BigQuery
+        coerces an integer into a FLOAT64 column silently and fails the MERGE
+        on the rest with its own message, after the staging load. The batch's
+        type is derived from its polars dtype by the map Iceberg DDL uses.
+        Only scalar columns on both sides are compared: an all-null column
+        carries no value, and a nested or repeated column (or a dtype with no
+        BigQuery type) is left to the load job, which checks mode and shape."""
+        if existing_table is None:
+            return []
+        existing_types = {
+            str(f.name): str(f.field_type)
+            for f in existing_table.schema
+            if getattr(f, "mode", "NULLABLE") != "REPEATED"
+            and str(f.field_type).upper() not in ("RECORD", "STRUCT")
+        }
+        staged_types: dict[str, str] = {}
+        for name, dtype in df.schema.items():
+            if dtype == pl.Null or isinstance(dtype, pl.Struct | pl.List | pl.Array):
+                continue
+            try:
+                staged_types[name] = self._bq_column_type(dtype)
+            except ValueError:
+                continue
+        return find_type_drift(
+            existing_types, staged_types, bigquery_types_compatible, skip=()
+        )
+
     def _bq_column_type(self, dtype: pl.DataType) -> str:
         """The BigQuery column type for a polars dtype, for explicit Iceberg DDL.
         Raises ValueError for dtypes BigQuery Iceberg cannot represent."""
@@ -4029,16 +4064,13 @@ class BigQueryAdapter(WarehouseAdapter):
             raise AdapterError(
                 f"Incremental target '{table}' is missing key column '{key_col}'"
             )
-        # Types are not compared on a DataFrame load: the Parquet load job
-        # rejects an incompatible column server-side rather than coercing it
-        # (issue #842 covers the DuckDB `INSERT ... BY NAME` and SQL paths).
         plan = plan_schema_change(
             existing,
             list(df.columns),
             on_schema_change,
             table,
-            type_drift=(),
-            key_col=None,
+            type_drift=self._dataframe_type_drift(existing_table, df),
+            key_col=key_col,
         )
         allow_field_addition = plan.allow_field_addition
         if plan.columns_to_load != list(df.columns):
@@ -4646,8 +4678,10 @@ SELECT deleted_count;
                 list(new_rows.columns),
                 on_schema_change,
                 table,
-                type_drift=(),
-                key_col=None,
+                type_drift=self._dataframe_type_drift(
+                    self._existing_table(table), new_rows
+                ),
+                key_col=child_key,
             )
             if plan.columns_to_load != list(new_rows.columns):
                 load_df = new_rows.select(plan.columns_to_load)

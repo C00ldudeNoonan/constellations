@@ -1407,6 +1407,58 @@ def test_chunk_publishes_at_window_boundaries(tmp_path: Path) -> None:
     assert len(published) > 1
 
 
+def test_chunk_rejects_non_contract_document_id_before_any_write(
+    tmp_path: Path,
+) -> None:
+    """Issue #909: the 32-hex contract `make_chunk_id` enforces per row must be
+    checked in the pre-pass, so a bad id dies as a `RunError` naming the model
+    with nothing published, not as a bare `ValueError` after window one."""
+    from stel.adapters.duckdb import _STATE_TABLE
+    from stel.runner import run_project
+
+    project = _chunk_project(tmp_path, chunk_size=40)
+    _set_chunk_flush_every(project, 1)
+    _write_doc(project, "a.json", "Doc A", ". ".join(f"s {i}" for i in range(30)))
+    _write_doc(project, "b.json", "Doc B", "another body here")
+    run_project(project, select="document_registry")
+
+    db = project / "target" / "db.duckdb"
+    con = duckdb.connect(str(db))
+    try:
+        con.execute(
+            "UPDATE \"db\".docs.document_registry SET document_id = 'doc-b' "
+            "WHERE document_id = (SELECT max(document_id) "
+            "FROM \"db\".docs.document_registry)"
+        )
+    finally:
+        con.close()
+
+    with pytest.raises(RunError, match=r"document_chunks.*32-character lowercase hex"):
+        run_project(project, select="document_chunks")
+
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        tables = {
+            row[0]
+            for row in con.execute(
+                "SELECT table_name FROM information_schema.tables"
+            ).fetchall()
+        }
+        chunk_rows = (
+            con.execute('SELECT count(*) FROM "db".docs.document_chunks').fetchone()
+            if "document_chunks" in tables
+            else (0,)
+        )
+        state_rows = con.execute(
+            f'SELECT count(*) FROM "db".docs."{_STATE_TABLE}" '
+            "WHERE model_name = 'document_chunks'"
+        ).fetchone()
+    finally:
+        con.close()
+    assert chunk_rows == (0,)
+    assert state_rows == (0,)
+
+
 def test_chunk_flush_every_does_not_move_code_version(tmp_path: Path) -> None:
     """A publication cadence must not invalidate state: changing it would
     re-chunk and re-embed a corpus for an execution-only setting."""

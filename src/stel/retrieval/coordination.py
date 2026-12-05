@@ -126,6 +126,12 @@ _LEDGER_COLUMNS_ADDED_LATER: tuple[tuple[str, str], ...] = (
     # died between the swap and the activation, so the serving scope's state
     # describes a generation the pointer does not name.
     ("state_swap_epoch", "BIGINT"),
+    # The fencing token of the claim whose activation wrote this row's
+    # pointer (issue #919). Claim-specific, unlike `activated_epoch`: it is
+    # what lets a publisher whose claim has since moved on tell "my activation
+    # landed" from "my activation never wrote". NULL on a ledger written
+    # before it existed, which reads as "not mine".
+    ("activated_by_token", "BIGINT"),
 )
 
 
@@ -306,7 +312,8 @@ class ServingCoordinator:
                 mirrored_epoch BIGINT,
                 activated_epoch BIGINT,
                 query_drain_until_epoch BIGINT,
-                state_swap_epoch BIGINT
+                state_swap_epoch BIGINT,
+                activated_by_token BIGINT
             )
             """
         )
@@ -483,7 +490,7 @@ class ServingCoordinator:
                    publisher_started_epoch, publisher_label,
                    publisher_heartbeat_epoch, publisher_namespace, progress_note,
                    mirror_generation, mirror_target, mirrored_epoch,
-                   activated_epoch, query_drain_until_epoch
+                   activated_epoch, query_drain_until_epoch, activated_by_token
             FROM {self._ref(LEDGER_TABLE)}
             WHERE model_name = ? AND stage = ? AND target_identity = ?
             """,
@@ -853,6 +860,13 @@ class ServingCoordinator:
         activation_param: list[Any] = (
             [] if activated_epoch == KEEP_ACTIVATION else [activated_epoch]
         )
+        # Only an activation (an int stamp) records which claim wrote it.
+        # Anything else leaves the column alone: a retained generation is
+        # still the one that earlier claim activated.
+        stamp_token = ", activated_by_token = ?" if isinstance(activated_epoch, int) else ""
+        token_param: list[Any] = (
+            [lease.fencing_token] if isinstance(activated_epoch, int) else []
+        )
         self._adapter.execute(
             f"""
             UPDATE {self._ref(LEDGER_TABLE)}
@@ -861,7 +875,8 @@ class ServingCoordinator:
                 rows_inserted = ?, rows_updated = ?, rows_skipped = ?,
                 rows_deleted = ?, publication_id = NULL,
                 progress_note = NULL, state_swap_epoch = NULL,
-                completed_at = CURRENT_TIMESTAMP{restore_fingerprint}{stamp_activation},
+                completed_at = CURRENT_TIMESTAMP{restore_fingerprint}{stamp_activation}
+                {stamp_token},
                 publisher_host = NULL, publisher_pid = NULL,
                 publisher_started_epoch = NULL, publisher_label = NULL,
                 publisher_heartbeat_epoch = NULL, publisher_namespace = NULL
@@ -879,6 +894,7 @@ class ServingCoordinator:
                 deleted,
                 *fingerprint_param,
                 *activation_param,
+                *token_param,
                 *self._scope_params(lease.scope),
                 lease.publication_id,
                 lease.fencing_token,
@@ -886,14 +902,51 @@ class ServingCoordinator:
         )
         row = self._read_row(lease.scope)
         if (
-            row is None
-            or int(row[0]) != lease.fencing_token
-            or row[1] != status
-            or row[2] is not None
+            row is not None
+            and int(row[0]) == lease.fencing_token
+            and row[1] == status
+            and row[2] is None
         ):
-            raise StaleServingLeaseError(
-                "Serving publication authority was reassigned before completion"
-            )
+            return
+        if isinstance(activated_epoch, int) and self._activation_landed(row, lease):
+            # The UPDATE above released the claim, so another publisher may
+            # claim before this read-back; that moves the token and says
+            # nothing about whether the activation landed (issue #919).
+            return
+        raise StaleServingLeaseError(
+            "Serving publication authority was reassigned before completion"
+        )
+
+    @staticmethod
+    def _activation_landed(row: tuple[Any, ...] | None, lease: PublishLease) -> bool:
+        """Whether this claim's activation wrote, judged after the claim moved on.
+
+        A later claim increments the token and rewrites status, claim columns
+        and possibly `active_generation`, and `recover` carries the previous
+        generation's pointer and stamp forward, but nothing but an activation
+        writes `activated_by_token`, and every claim's token is unique. The
+        row names this lease's token only if this lease's UPDATE ran. A
+        timestamp cannot say so: two activations can share a second.
+        """
+        return (
+            row is not None
+            and int(row[0]) > lease.fencing_token
+            and row[24] is not None
+            and int(row[24]) == lease.fencing_token
+        )
+
+    def holds_publish(self, lease: PublishLease) -> bool:
+        """Whether this claim is still the current fence, without raising.
+
+        While it is, no other publisher can claim the scope, so a write the
+        holder makes under it cannot land on another publisher's state.
+        """
+        row = self._read_row(lease.scope)
+        return (
+            row is not None
+            and row[2] == lease.publication_id
+            and int(row[0]) == lease.fencing_token
+        )
 
     def record_progress(self, lease: PublishLease, note: str) -> None:
         """Publish a progress note for this scope, for another process to read.

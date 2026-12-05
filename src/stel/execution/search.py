@@ -1058,11 +1058,15 @@ def _run_search_model(
             with store:
                 store.drop_collection(superseded_collection)
     except (AdapterError, RetrievalError, RunError, MemoryError) as error:
-        if state_swapped and state_scope is not None:
+        if state_swapped and state_scope is not None and publish_lease is not None:
             # See the activation note above: this state no longer describes
-            # the collection the pointer names.
-            with suppress(AdapterError):
-                adapter.clear_state(state_scope)
+            # the collection the pointer names. Fenced on the claim (issue
+            # #919): once the claim is gone another publisher may have swapped
+            # in state of its own, and `recover` clears a dead claim's swap
+            # itself, so only the holder clears here.
+            with suppress(AdapterError, ServingCoordinationError):
+                if coordinator.holds_publish(publish_lease):
+                    adapter.clear_state(state_scope)
         if publish_lease is not None:
             # A claim exists, so the pre-publish read of the serving entry ran
             # and both of these are bound.

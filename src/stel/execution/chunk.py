@@ -16,6 +16,7 @@ from ..adapters import (
     StateValue,
     WarehouseAdapter,
 )
+from ..agent_context import is_stable_id
 from ..chunking import (
     ChunkingError,
     chunk_id,
@@ -389,6 +390,7 @@ def _reject_bad_document_ids(
     distinct: int,
     null_count: int,
     empty_count: int,
+    non_contract_count: int,
 ) -> None:
     """The `document_id` contract, from counts rather than from the values.
 
@@ -411,6 +413,15 @@ def _reject_bad_document_ids(
             f"Chunk model '{model_name}': upstream `document_id` contains "
             f"{duplicate_count} duplicate value(s)"
         )
+    # `make_chunk_id` requires 32 lowercase hex characters and would raise per
+    # row inside the publishing loop, after earlier windows were written
+    # (issue #909).
+    if non_contract_count:
+        raise RunError(
+            f"Chunk model '{model_name}': upstream `document_id` contains "
+            f"{non_contract_count} value(s) that are not 32-character lowercase "
+            "hex identifiers"
+        )
 
 
 def chunk_document_ids(frame: pl.DataFrame, model_name: str) -> list[str]:
@@ -422,6 +433,9 @@ def chunk_document_ids(frame: pl.DataFrame, model_name: str) -> list[str]:
         distinct=len({value for value in document_ids if value}),
         null_count=sum(value is None for value in raw_ids),
         empty_count=sum(not value for value in document_ids),
+        non_contract_count=sum(
+            bool(value) and not is_stable_id(value) for value in document_ids
+        ),
     )
     return document_ids
 
@@ -437,18 +451,19 @@ def _validate_document_ids(
     the bounded-memory contract. Removal detection is a warehouse anti-join
     now (`_removed_state_keys`), so nothing here has to remember what it saw.
 
-    NULL and empty ids are still counted while streaming, which costs two
-    integers. Duplicates cannot be found that way without holding the domain,
+    NULL, empty and non-hex ids are still counted while streaming, which costs
+    three integers. Duplicates cannot be found that way without holding the domain,
     so `key_column` hands that check to the warehouse, which evaluates it as
     one aggregate over the key alone at snapshot open.
 
-    Still eager: a NULL, empty, or duplicate id is a contract violation the
+    Still eager: a NULL, empty, duplicate, or non-contract id is a contract violation the
     run should die on before it has written anything, not partway through
     publishing windows.
     """
     total = 0
     null_count = 0
     empty_count = 0
+    non_contract_count = 0
     try:
         with adapter.table_snapshot(
             table,
@@ -465,6 +480,8 @@ def _validate_document_ids(
                         null_count += 1
                     elif not str(value):
                         empty_count += 1
+                    elif not is_stable_id(str(value)):
+                        non_contract_count += 1
     except AdapterError as error:
         raise RunError(
             f"Chunk model '{model_name}': upstream `document_id` is not a valid "
@@ -478,6 +495,7 @@ def _validate_document_ids(
         distinct=total,
         null_count=null_count,
         empty_count=empty_count,
+        non_contract_count=non_contract_count,
     )
     return total
 

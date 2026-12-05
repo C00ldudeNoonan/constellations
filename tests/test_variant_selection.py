@@ -103,6 +103,23 @@ def test_unknown_or_incomplete_cold_cost_is_never_selected_or_on_frontier() -> N
     assert dev.frontier == ("known",)
 
 
+def test_an_equal_cost_tie_selects_a_frontier_member() -> None:
+    """#910: the name broke an equal-cost tie, so a dominated variant was selected."""
+    worse = _cand("chunked_extraction", found=8, emitted=10, cost=0.0, secs=3600)
+    better = _cand("whole_document", found=9, emitted=9, cost=0.0, secs=60)
+    dev = _compare(worse, better)
+    assert dev.frontier == ("whole_document",)
+    assert dev.selected == "whole_document"
+    assert dev.selected in dev.frontier
+
+
+def test_an_equal_cost_equal_quality_tie_goes_to_the_faster_then_the_name() -> None:
+    dev = _compare(_cand("b", cost=0.0, secs=5), _cand("a", cost=0.0, secs=9))
+    assert dev.selected == "b"
+    dev = _compare(_cand("b", cost=0.0, secs=5), _cand("a", cost=0.0, secs=5))
+    assert dev.selected == "a"
+
+
 def test_overlapping_intervals_are_reported_as_tied_not_better() -> None:
     # Same counts give identical intervals; cost vs speed keeps both on the frontier.
     dev = _compare(_cand("a", cost=1.0, secs=20), _cand("b", cost=2.0, secs=5))

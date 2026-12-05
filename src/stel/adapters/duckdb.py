@@ -28,6 +28,7 @@ from .base import (
     AdapterError,
     ReadPredicate,
     ReadPredicateOperator,
+    SchemaChangePlan,
     SqlMaterializationResult,
     SqlRelationColumn,
     SqlRelationSchema,
@@ -1062,12 +1063,19 @@ class DuckDBAdapter(WarehouseAdapter):
                     f"Incremental SQL model '{table}' query does not select its "
                     f"unique_key column '{unique_key}'"
                 )
-            insert_cols = self._reconcile_sql_schema(
+            # Planning only reads, so it may precede the transaction; the
+            # ALTER it plans must not (issue #923): a merge that then failed
+            # rolled the rows back and left the new column behind.
+            plan = self._plan_sql_schema(
                 table, staging, staging_cols, on_schema_change, unique_key=unique_key
             )
+            insert_cols = plan.columns_to_load
 
             self.connection.execute("BEGIN TRANSACTION")
             try:
+                # Before any row is touched: DuckDB refuses to commit a table a
+                # transaction altered after it modified it.
+                self._add_sql_columns(table, staging, plan.columns_to_add)
                 updated_row = self.connection.execute(
                     f"SELECT COUNT(*) FROM {staging} AS s "
                     f"JOIN {full} AS t ON t.{key} = s.{key}"
@@ -1112,7 +1120,7 @@ class DuckDBAdapter(WarehouseAdapter):
         rows = self.connection.execute(f"DESCRIBE {table}").fetchall()
         return [row[0] for row in rows]
 
-    def _reconcile_sql_schema(
+    def _plan_sql_schema(
         self,
         table: str,
         staging: str,
@@ -1120,10 +1128,13 @@ class DuckDBAdapter(WarehouseAdapter):
         on_schema_change: str,
         *,
         unique_key: str,
-    ) -> list[str]:
+    ) -> SchemaChangePlan:
         """SQL-sourced analogue of `_reconcile_schema`: compares a staging
         *table name*'s columns against the existing target instead of a
-        DataFrame's, since a SQL model's staged result has no Polars frame."""
+        DataFrame's, since a SQL model's staged result has no Polars frame.
+
+        Read-only: the caller applies `columns_to_add` inside its publish
+        transaction with `_add_sql_columns`."""
         target_cols = self._table_columns(table) or []
         if unique_key not in target_cols:
             # The key changed (or was never in this target). Appending it as
@@ -1151,12 +1162,19 @@ class DuckDBAdapter(WarehouseAdapter):
             ),
             key_col=unique_key,
         )
-        for col in plan.columns_to_add:
+        return plan
+
+    def _add_sql_columns(
+        self, table: str, staging: str, columns: Sequence[str]
+    ) -> None:
+        if not columns:
+            return
+        staging_types = self._relation_types(staging)
+        for col in columns:
             self.connection.execute(
                 f"ALTER TABLE {self.table_ref(table)} "
                 f"ADD COLUMN {self.quote_ident(col)} {staging_types[col]}"
             )
-        return plan.columns_to_load
 
     def materialize_incremental(
         self,
@@ -1168,7 +1186,53 @@ class DuckDBAdapter(WarehouseAdapter):
         options: BaseModel | None = None,
         update_when_changed: Sequence[str] = (),
     ) -> int:
+        return self._materialize_incremental(
+            table,
+            df,
+            key_col=key_col,
+            on_schema_change=on_schema_change,
+            update_when_changed=update_when_changed,
+            state=None,
+        )
+
+    def materialize_incremental_with_state(
+        self,
+        table: str,
+        df: pl.DataFrame,
+        *,
+        key_col: str,
+        state_scope: StateScope,
+        state_records: Sequence[StateRecord],
+        on_schema_change: str,
+        options: BaseModel | None,
+        update_when_changed: Sequence[str],
+    ) -> int:
+        return self._materialize_incremental(
+            table,
+            df,
+            key_col=key_col,
+            on_schema_change=on_schema_change,
+            update_when_changed=update_when_changed,
+            state=(state_scope, state_records),
+        )
+
+    def _materialize_incremental(
+        self,
+        table: str,
+        df: pl.DataFrame,
+        *,
+        key_col: str,
+        on_schema_change: str,
+        update_when_changed: Sequence[str],
+        state: tuple[StateScope, Sequence[StateRecord]] | None,
+    ) -> int:
+        """The upsert, with `state` (when given) written in the same transaction
+        so a crash cannot leave rows published and state not (issue #923)."""
+        if state is not None:
+            validate_state_records(state[1])
         if df.height == 0:
+            if state is not None and state[1]:
+                self.upsert_state(*state)
             return 0
         validate_incremental_keys(df, key_col)
         existing = self._table_columns(table)
@@ -1232,6 +1296,8 @@ class DuckDBAdapter(WarehouseAdapter):
                         f"WHERE NOT EXISTS (SELECT 1 FROM {full} AS target "
                         f"WHERE target.{key} = source.{key} AND ({unchanged}))"
                     )
+                if state is not None and state[1]:
+                    self._upsert_state_rows(*state)
             except BaseException:
                 self.connection.execute("ROLLBACK")
                 raise

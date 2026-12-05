@@ -220,13 +220,13 @@ def test_incremental_flushes_in_chunks(
     monkeypatch: pytest.MonkeyPatch, flushing_project: Path
 ) -> None:
     calls = {"n": 0}
-    orig = DuckDBAdapter.materialize_incremental
+    orig = DuckDBAdapter.materialize_incremental_with_state
 
     def spy(self: DuckDBAdapter, *args: Any, **kwargs: Any) -> int:
         calls["n"] += 1
         return orig(self, *args, **kwargs)
 
-    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental", spy)
+    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental_with_state", spy)
 
     results = run_project(flushing_project, select="raw_invoices")
     r = results[0]
@@ -244,7 +244,7 @@ def test_crash_mid_run_keeps_completed_flushes(
     monkeypatch: pytest.MonkeyPatch, flushing_project: Path
 ) -> None:
     calls = {"n": 0}
-    orig = DuckDBAdapter.materialize_incremental
+    orig = DuckDBAdapter.materialize_incremental_with_state
 
     def failing(self: DuckDBAdapter, *args: Any, **kwargs: Any) -> int:
         calls["n"] += 1
@@ -252,7 +252,7 @@ def test_crash_mid_run_keeps_completed_flushes(
             raise AdapterError("simulated crash on second flush")
         return orig(self, *args, **kwargs)
 
-    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental", failing)
+    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental_with_state", failing)
     with pytest.raises(RunError, match="simulated crash"):
         run_project(flushing_project, select="raw_invoices")
 
@@ -284,13 +284,13 @@ def test_publish_every_coalesces_flushes(
     )
 
     calls = {"n": 0}
-    orig = DuckDBAdapter.materialize_incremental
+    orig = DuckDBAdapter.materialize_incremental_with_state
 
     def spy(self: DuckDBAdapter, table: str, df: Any, **kwargs: Any) -> int:
         calls["n"] += 1
         return orig(self, table, df, **kwargs)
 
-    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental", spy)
+    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental_with_state", spy)
 
     r = run_project(flushing_project, select="raw_invoices")[0]
     assert calls["n"] == 2, "3 flushes at publish_every=2 → 2 coalesced upserts"
@@ -316,7 +316,7 @@ def test_publish_every_crash_keeps_published_batch(
     )
 
     calls = {"n": 0}
-    orig = DuckDBAdapter.materialize_incremental
+    orig = DuckDBAdapter.materialize_incremental_with_state
 
     def failing(self: DuckDBAdapter, *args: Any, **kwargs: Any) -> int:
         calls["n"] += 1
@@ -324,7 +324,7 @@ def test_publish_every_crash_keeps_published_batch(
             raise AdapterError("simulated crash on second publication")
         return orig(self, *args, **kwargs)
 
-    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental", failing)
+    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental_with_state", failing)
     with pytest.raises(RunError, match="simulated crash"):
         run_project(flushing_project, select="raw_invoices")
 
@@ -387,13 +387,13 @@ def test_publish_every_preserves_later_flush_schema_drift(
     (docs / "06f.json").write_text('{"val": "f"}')
 
     calls: list[tuple[list[str], str]] = []
-    orig = DuckDBAdapter.materialize_incremental
+    orig = DuckDBAdapter.materialize_incremental_with_state
 
     def spy(self: DuckDBAdapter, table: str, df: Any, **kwargs: Any) -> int:
         calls.append((list(df.columns), str(kwargs.get("on_schema_change"))))
         return orig(self, table, df, **kwargs)
 
-    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental", spy)
+    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental_with_state", spy)
     run_project(project, select="raw_invoices")
 
     # Two publications split at the schema boundary: flush 1 under the model's
@@ -575,13 +575,13 @@ def test_batch_mode_single_submission_chunked_flushes(
     monkeypatch.setattr(llm_backend, "_run_message_batch", fake_batch)
 
     flushes = {"n": 0}
-    orig = DuckDBAdapter.materialize_incremental
+    orig = DuckDBAdapter.materialize_incremental_with_state
 
     def spy(self: DuckDBAdapter, *args: Any, **kwargs: Any) -> int:
         flushes["n"] += 1
         return orig(self, *args, **kwargs)
 
-    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental", spy)
+    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental_with_state", spy)
 
     results = run_project(dst)
     r = next(x for x in results if x.model_name == "raw_invoices_llm")
@@ -589,3 +589,45 @@ def test_batch_mode_single_submission_chunked_flushes(
     assert flushes["n"] == 3, "…while materialization flushes in chunks"
     assert r.rows_written == 5
     assert r.metrics["batch"] is True
+
+
+def test_a_state_failure_publishes_no_rows_and_fails_the_model(
+    monkeypatch: pytest.MonkeyPatch, flushing_project: Path
+) -> None:
+    """Issue #923 (audit PUB-05): rows and state commit in one transaction, and a
+    warehouse error there fails the model instead of escaping as an
+    AdapterError that aborts `stel build`."""
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise AdapterError("injected state failure")
+
+    monkeypatch.setattr(DuckDBAdapter, "_upsert_state_rows", fail)
+    with pytest.raises(RunError, match="injected state failure"):
+        run_project(flushing_project, select="raw_invoices")
+
+    # The table was created inside the failed transaction, so it is gone too.
+    assert _table_types(flushing_project, "raw_invoices") == {}
+    assert _state_count(flushing_project, "raw_invoices") == 0
+
+
+def test_rows_published_before_a_crash_cannot_outlive_their_source(
+    monkeypatch: pytest.MonkeyPatch, flushing_project: Path
+) -> None:
+    """Issue #923 (audit PUB-05), end to end. A crash between the rows and the
+    state left rows with no state; the document was then deleted at the source,
+    and removal reconciliation, which reads state only, never removed them."""
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise AdapterError("injected state failure")
+
+    monkeypatch.setattr(DuckDBAdapter, "_upsert_state_rows", fail)
+    with pytest.raises(RunError):
+        run_project(flushing_project, select="raw_invoices")
+    monkeypatch.undo()
+
+    first = sorted((flushing_project / "data" / "invoices").iterdir())[0]
+    first.unlink()
+    run_project(flushing_project, select="raw_invoices")
+
+    assert _table_count(flushing_project, "raw_invoices") == 4
+    assert _state_count(flushing_project, "raw_invoices") == 4

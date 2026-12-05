@@ -52,6 +52,11 @@ candidates whose intervals overlap. Ruled out: the result reports ties and
 selects only the cheapest candidate whose lower bound clears the floor, so a
 tied configuration is never presented as proven better.
 
+Equal cost is ordinary (local and fully cached variants cost 0.0), and breaking
+it by name selected a variant another equally cheap one beat on every axis
+(#910). Ties on cost are broken by precision, then recall, then cold elapsed
+time, then the name, so the selection is never dominated.
+
 ### Autonomous plan search and cross-provider routing
 
 Out of scope for ALE-286; the candidate set is given, not searched.

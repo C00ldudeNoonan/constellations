@@ -298,6 +298,24 @@ def _dominates(left: Result, right: Result) -> bool:
     return all(x >= y for x, y in zip(a, b, strict=True)) and a != b
 
 
+def _selection_key(result: Result) -> tuple[float, float, float, float, str]:
+    """Cheapest first; an equal-cost tie goes to the better, then faster, variant.
+
+    Breaking a cost tie by name alone can pick a variant that another equally
+    cheap feasible one beats on every axis, leaving ``selected`` off the
+    ``frontier`` (#910). The minimum of this key is never dominated: a
+    dominator would cost no more, so it would tie on cost and sort ahead.
+    """
+    cold = result.candidate.cold
+    return (
+        cold.cost_usd or 0.0,
+        -(result.precision or 0.0),
+        -result.recall,
+        cold.elapsed_seconds,
+        result.name,
+    )
+
+
 def _overlap(a: tuple[float, float] | None, b: tuple[float, float] | None) -> bool:
     # An interval that cannot be stated cannot separate two candidates.
     return a is None or b is None or (a[0] <= b[1] and b[0] <= a[1])
@@ -359,11 +377,7 @@ def compare_development(
         and _overlap(a.recall_interval, b.recall_interval)
     )
     eligible = [r for r in results if r.feasible]
-    selected = (
-        min(eligible, key=lambda r: (r.candidate.cold.cost_usd or 0.0, r.name)).name
-        if eligible
-        else None
-    )
+    selected = min(eligible, key=_selection_key).name if eligible else None
     return DevelopmentComparison(
         tuple(results),
         tuple(r.name for r in on_frontier),

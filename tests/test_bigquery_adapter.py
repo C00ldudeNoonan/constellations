@@ -6807,3 +6807,40 @@ def test_bigquery_spells_nan_detection_as_is_nan() -> None:
     """#890: `accepted_range` counts NaN as a violation on every warehouse, and
     BigQuery has no `isnan`."""
     assert object.__new__(BigQueryAdapter).is_nan_sql("x") == "IS_NAN(x)"
+
+
+# ─── a dotted project id reaches the Storage Read path (issue #899) ────────
+
+
+def _dotted_project_adapter(rows: dict[str, list[Any]]) -> BigQueryAdapter:
+    """An adapter on a legacy domain-scoped project id, keyed in the fake client
+    by the same `project.dataset.table` id the adapter builds."""
+    table_id = "example.com:proj.ds.chunks"
+    client = _FakeClient()
+    client.tables[table_id] = list(rows)
+    client.table_meta[table_id] = {"etag": "etag-1", "num_rows": 1}
+    client.query_results = [
+        _FakeJob(rows=[(datetime.now(UTC),)]),  # the snapshot clock
+        _FakeJob(rows=[(0, 0)]),  # the key-domain aggregate
+        _FakeJob(rows=[]),  # segment boundaries
+    ]
+    adapter = _adapter(client, project="example.com:proj")
+    adapter._bqstorage_client.payload = pa.table(rows)
+    return adapter
+
+
+@pytest.mark.parametrize("kwargs", [{"columns": ["chunk_id"]}, {"key_column": "chunk_id"}])
+def test_a_dotted_project_id_round_trips_to_the_storage_read_table(
+    kwargs: dict[str, Any],
+) -> None:
+    """Issue #899: the unfiltered projected read and the segmented snapshot both
+    split the table id back into parts, and a dot in the project id put the
+    split in the wrong place (`projects/example/datasets/com:proj/...`)."""
+    adapter = _dotted_project_adapter({"chunk_id": ["a"]})
+
+    with adapter.table_snapshot("chunks", **kwargs) as snapshot:
+        list(snapshot)
+
+    assert adapter._bqstorage_client.sessions == [
+        ("projects/example.com:proj/datasets/ds/tables/chunks", 1)
+    ]

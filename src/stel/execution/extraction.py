@@ -32,6 +32,7 @@ from ..adapters import (
     StateScope,
     StateValue,
     WarehouseAdapter,
+    WarehouseCapability,
 )
 from ..backends import (
     BackendOptionsError,
@@ -587,12 +588,17 @@ def run_extraction_model(
                         "approved deletion; inspect the target and state before retrying."
                     ) from None
             else:
-                adapter.delete_rows_and_state(
-                    model.name,
-                    key_col="document_id",
-                    keys=removed,
-                    state_scope=state_scope,
-                )
+                try:
+                    adapter.delete_rows_and_state(
+                        model.name,
+                        key_col="document_id",
+                        keys=removed,
+                        state_scope=state_scope,
+                    )
+                except AdapterError as e:
+                    # RunError so `build` fails this model and blocks its
+                    # descendants instead of aborting the invocation (#923).
+                    raise RunError(str(e)) from e
             deleted = len(removed)
         elif deletion_approval is not None:
             raise RunError(f"Extraction model '{model.name}' has no source deletions to approve.")
@@ -835,37 +841,57 @@ def run_extraction_model(
                         # coercion is applied that a single flush would not have had.
                         else pl.concat(buffered_frames)
                     )
+                    # Rows and state in one transaction where the adapter has
+                    # them (issue #923): two commits left a window in which a
+                    # crash published rows with no state, and removal
+                    # reconciliation reads state only.
+                    atomic = adapter.supports(WarehouseCapability.TRANSACTIONS)
+                    # The model's policy governs run-over-run drift on the first
+                    # publication; later publications union within-run drift,
+                    # matching what the prior per-flush path did (it applied the
+                    # policy only to the first flush and append_new_columns to
+                    # every later one).
+                    on_schema_change = (
+                        "append_new_columns"
+                        if first_publication and empty_incremental_target
+                        else model.on_schema_change
+                        if first_publication
+                        else "append_new_columns"
+                    )
+                    update_when_changed = update_filter_for_publish(
+                        model.update_when_changed,
+                        reprocess_all=reprocess_all,
+                    )
                     try:
-                        rows_written += adapter.materialize_incremental(
-                            model.name,
-                            combined,
-                            key_col="document_id",
-                            # The model's policy governs run-over-run drift on the
-                            # first publication; later publications union within-run
-                            # drift, matching what the prior per-flush path did (it
-                            # applied the policy only to the first flush and
-                            # append_new_columns to every later one).
-                            on_schema_change=(
-                                "append_new_columns"
-                                if first_publication and empty_incremental_target
-                                else model.on_schema_change
-                                if first_publication
-                                else "append_new_columns"
-                            ),
-                            options=warehouse_opts,
-                            update_when_changed=update_filter_for_publish(
-                                model.update_when_changed,
-                                reprocess_all=reprocess_all,
-                            ),
-                        )
+                        if atomic:
+                            rows_written += adapter.materialize_incremental_with_state(
+                                model.name,
+                                combined,
+                                key_col="document_id",
+                                state_scope=state_scope,
+                                state_records=buffered_records,
+                                on_schema_change=on_schema_change,
+                                options=warehouse_opts,
+                                update_when_changed=update_when_changed,
+                            )
+                        else:
+                            rows_written += adapter.materialize_incremental(
+                                model.name,
+                                combined,
+                                key_col="document_id",
+                                on_schema_change=on_schema_change,
+                                options=warehouse_opts,
+                                update_when_changed=update_when_changed,
+                            )
+                            # State only after the merge lands (publish-then-state),
+                            # so an interrupted run never records unpublished
+                            # documents.
+                            adapter.upsert_state(state_scope, buffered_records)
                     except AdapterError as e:
                         # RunError so `build` fails this model and blocks
                         # descendants instead of aborting the whole invocation.
                         raise RunError(str(e)) from e
                     first_publication = False
-                    # State only after the merge lands (publish-then-state), so an
-                    # interrupted run never records unpublished documents.
-                    adapter.upsert_state(state_scope, buffered_records)
                     log.info(
                         "published %d rows across %d flush(es) (%d/%d docs) for %s",
                         combined.height,
@@ -937,7 +963,10 @@ def run_extraction_model(
         usage_totals["estimated_cost_usd"] = cost
 
     if use_full and full_committed:
-        adapter.replace_state(state_scope, full_state_records)
+        try:
+            adapter.replace_state(state_scope, full_state_records)
+        except AdapterError as e:
+            raise RunError(str(e)) from e
 
     return ModelRunResult(
         model_name=model.name,

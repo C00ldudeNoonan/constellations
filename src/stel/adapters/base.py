@@ -1101,6 +1101,7 @@ class TableReadSnapshot:
         self.ordering = ordering
         self._batches = batches
         self._validate_callback = validate_unchanged
+        self._validate_guard: Callable[[Callable[[], None]], None] | None = None
         self._close_callback = close
         self._started = False
         self._exhausted = False
@@ -1189,7 +1190,18 @@ class TableReadSnapshot:
     def validate_unchanged(self) -> None:
         if self._closed:
             raise AdapterError("Table read snapshot is closed")
-        self._validate_callback()
+        if self._validate_guard is None:
+            self._validate_callback()
+        else:
+            self._validate_guard(self._validate_callback)
+
+    def guard_validation(self, guard: Callable[[Callable[[], None]], None]) -> None:
+        """Route `validate_unchanged` through `guard`, which receives the
+        adapter's own check and runs it. `SerializedAdapter` uses this to hold
+        its lock: the check opens a cursor on the shared connection, and the
+        snapshot is handed to the caller after the lock is released (issue
+        #923). Survives `resume_from`, which swaps the callback underneath."""
+        self._validate_guard = guard
 
     def _set_generation_fingerprint(self, fingerprint: str) -> None:
         _validate_read_fingerprint(fingerprint)
@@ -1905,6 +1917,31 @@ to see the plan first."""
         rows does not rewrite large payload columns. Empty (default) always
         overwrites matched rows. Every listed column must be present in both the
         batch and the target."""
+
+    def materialize_incremental_with_state(
+        self,
+        table: str,
+        df: pl.DataFrame,
+        *,
+        key_col: str,
+        state_scope: StateScope,
+        state_records: Sequence[StateRecord],
+        on_schema_change: str,
+        options: BaseModel | None,
+        update_when_changed: Sequence[str],
+    ) -> int:
+        """`materialize_incremental`, plus `state_records` upserted into
+        `state_scope` in the same transaction (issue #923). Returns rows written.
+
+        Rows without their state commit separately on an adapter that cannot do
+        this, and a crash between the two leaves rows that removal
+        reconciliation, which reads state only, can never delete. An adapter
+        that declares `WarehouseCapability.TRANSACTIONS` implements it; a caller
+        checks the capability and otherwise publishes, then advances state."""
+        raise AdapterCapabilityError(
+            f"Warehouse adapter '{self.adapter_type()}' cannot commit rows and "
+            "state in one transaction"
+        )
 
     @abstractmethod
     def materialize_full_chunks(

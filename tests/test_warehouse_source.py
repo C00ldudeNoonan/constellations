@@ -489,7 +489,7 @@ def test_writer_claim_spans_discovery_and_publication(
     active = False
     events: list[str] = []
     discover = runner_module._discover_sources
-    publish = DuckDBAdapter.materialize_incremental
+    publish = DuckDBAdapter.materialize_incremental_with_state
 
     @contextmanager
     def claim(self: DuckDBAdapter) -> Iterator[None]:
@@ -515,7 +515,7 @@ def test_writer_claim_spans_discovery_and_publication(
 
     monkeypatch.setattr(DuckDBAdapter, "writer_claim", claim)
     monkeypatch.setattr(runner_module, "_discover_sources", discover_claimed)
-    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental", publish_claimed)
+    monkeypatch.setattr(DuckDBAdapter, "materialize_incremental_with_state", publish_claimed)
     result = CliRunner().invoke(cli, ["--project-dir", str(_project(tmp_path)), command])
     assert result.exit_code == 0, result.output
     assert events[0] == "claim" and events[-1] == "release"

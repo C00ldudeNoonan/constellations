@@ -2513,10 +2513,18 @@ it is stored as text. The key column is still refused.
 The key is refused under every policy because a key compared across two types
 matches differently than it was stored (`'01'` and `1`), so the replace step
 would leave duplicates or delete a row the batch did not name. Run with
-`--full-refresh` to rebuild the target under the new type. DuckDB compares
-DataFrame and SQL incremental batches; BigQuery compares SQL incremental
-batches, and its DataFrame loads rely on the load job rejecting an
-incompatible column.
+`--full-refresh` to rebuild the target under the new type. DuckDB and
+BigQuery compare DataFrame and SQL incremental batches alike, before any write.
+
+On BigQuery a DataFrame batch's type comes from its polars dtype (integers are
+`INT64`, floats `FLOAT64`, a naive datetime `DATETIME`, a timezone-aware one
+`TIMESTAMP`, a decimal `NUMERIC`), compared with the target's column type under
+the same rules as above, with one difference from DuckDB: a scalar batch column
+into a `STRING` column is a type change, not stored as text. What the
+comparison leaves out is left to BigQuery: a nested (`STRUCT`) or repeated
+column, and a dtype with no BigQuery type (a `BIGNUMERIC`-sized decimal, a
+duration). BigQuery rejects a changed shape on those at load or MERGE time,
+after the staging load, with its own error.
 
 #### Enum fields: declare the label set once
 

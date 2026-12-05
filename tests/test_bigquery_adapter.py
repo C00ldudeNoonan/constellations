@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import polars as pl
 import pyarrow as pa
@@ -312,6 +312,16 @@ _STATE_V2_SCHEMA = [
 ]
 
 
+
+def _typed_fields(**types: str) -> list[Any]:
+    """A fake target schema with real column types. A bare name list reads as
+    all STRING, which a DataFrame batch is now compared against (#921)."""
+    return [
+        SimpleNamespace(name=name, field_type=field_type, mode="NULLABLE")
+        for name, field_type in types.items()
+    ]
+
+
 class _FakeClient:
     def __init__(self) -> None:
         self.queries: list[tuple[str, Any]] = []
@@ -450,7 +460,7 @@ def test_incremental_first_load_creates_table() -> None:
 
 def test_incremental_upsert_uses_staging_merge() -> None:
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     adapter = _adapter(client)
     df = pl.DataFrame({"document_id": ["a", "b"], "x": [1, 2]})
     adapter.materialize_incremental("docs", df, key_col="document_id")
@@ -479,7 +489,7 @@ def test_incremental_merge_logs_safe_publication_telemetry(
     # overlapping orchestrator run. Only job stats + the output relation are
     # logged — never SQL text or row values.
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     job = _FakeJob(affected=2, job_id="job_abc123", total_bytes_processed=4096)
     client.query_results = [job]  # answers the MERGE
     adapter = _adapter(client)
@@ -515,7 +525,7 @@ def test_incremental_merge_telemetry_reaches_active_reporter() -> None:
             received.append(message)
 
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     client.query_results = [_FakeJob(affected=1, job_id="job_z", total_bytes_processed=8)]
     adapter = _adapter(client)
     df = pl.DataFrame({"document_id": ["a"], "x": [1]})
@@ -648,7 +658,7 @@ def test_incremental_rejects_target_without_key() -> None:
 
 def test_incremental_merge_failure_keeps_target_and_cleans_staging() -> None:
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     client.query_results = [_FailingJob()]
     adapter = _adapter(client)
 
@@ -2147,7 +2157,17 @@ def _sec_batch(**overrides: Any) -> pl.DataFrame:
 
 
 def _sec_merge(client: _FakeClient, df: pl.DataFrame, layout: dict[str, Any]) -> str:
-    client.tables["proj.ds.emb"] = list(df.columns)
+    probe = _adapter()
+    client.tables["proj.ds.emb"] = [
+        SimpleNamespace(
+            name=name,
+            field_type=probe._bq_column_type(
+                cast("pl.DataType", dtype.inner) if isinstance(dtype, pl.List) else dtype
+            ),
+            mode="REPEATED" if isinstance(dtype, pl.List) else "NULLABLE",
+        )
+        for name, dtype in df.schema.items()
+    ]
     adapter = _adapter(client)
     adapter.materialize_incremental(
         "emb", df, key_col="context_id", options=_parse_options(layout)
@@ -2231,7 +2251,13 @@ def test_merge_pruning_keeps_the_fingerprint_and_labels() -> None:
     """The pruned join composes with #281's change-detection fingerprint and
     #91's job labels; neither moved."""
     client = _FakeClient()
-    client.tables["proj.ds.emb"] = ["context_id", "filing_date", "symbol", "form_type", "embedding"]
+    client.tables["proj.ds.emb"] = _typed_fields(
+        context_id="STRING",
+        filing_date="DATE",
+        symbol="STRING",
+        form_type="STRING",
+        embedding="FLOAT",
+    )
     adapter = _adapter(client)
     adapter.materialize_incremental(
         "emb",
@@ -2477,7 +2503,7 @@ def test_insert_overwrite_monthly_truncates_partition_identity() -> None:
 
 def test_insert_overwrite_needs_partition_column_in_batch() -> None:
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     adapter = _adapter(client)
     opts = _parse_options(
         {
@@ -2705,7 +2731,7 @@ def test_incremental_iceberg_first_run_creates_then_appends() -> None:
 
 def test_incremental_iceberg_existing_table_merges() -> None:
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     # An existing Iceberg target matching the declared format merges normally.
     client.table_meta["proj.ds.docs"] = {"biglake_configuration": SimpleNamespace()}
     adapter = _adapter(client)
@@ -2721,7 +2747,7 @@ def test_incremental_iceberg_existing_table_merges() -> None:
 
 def test_incremental_iceberg_adds_columns_with_ddl() -> None:
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     client.table_meta["proj.ds.docs"] = {"biglake_configuration": SimpleNamespace()}
     adapter = _adapter(client)
     df = pl.DataFrame({"document_id": ["a"], "x": [9], "y": ["new"]})
@@ -2742,7 +2768,9 @@ def test_incremental_iceberg_declared_but_target_is_standard_fails_fast() -> Non
     # silently keep writing to the standard table. It must fail fast, naming the
     # fix, before any MERGE or load runs.
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]  # no biglake meta = standard
+    client.tables["proj.ds.docs"] = _typed_fields(
+        document_id="STRING", x="INT64"
+    )  # no biglake meta = standard
     adapter = _adapter(client)
     df = pl.DataFrame({"document_id": ["a"], "x": [9]})
     with pytest.raises(
@@ -2760,7 +2788,7 @@ def test_incremental_standard_but_target_is_iceberg_fails_fast() -> None:
     # The mirror drift: an Iceberg target with a config that no longer declares
     # the format must not silently MERGE as if it were standard.
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     client.table_meta["proj.ds.docs"] = {"biglake_configuration": SimpleNamespace()}
     adapter = _adapter(client)
     df = pl.DataFrame({"document_id": ["a"], "x": [9]})
@@ -2776,7 +2804,7 @@ def test_incremental_standard_but_target_is_iceberg_fails_fast() -> None:
 def test_incremental_standard_target_and_standard_config_still_merges() -> None:
     # Matching (standard/standard) formats are unaffected by the guard.
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     adapter = _adapter(client)
     df = pl.DataFrame({"document_id": ["a"], "x": [9]})
     adapter.materialize_incremental("docs", df, key_col="document_id")
@@ -2790,7 +2818,7 @@ def test_incremental_cluster_by_is_inert_on_existing_target() -> None:
     # path applying CLUSTER BY is covered by
     # test_materialize_full_applies_layout_and_replaces_atomically).
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")
     adapter = _adapter(client)
     df = pl.DataFrame({"document_id": ["a"], "x": [1]})
     adapter.materialize_incremental(
@@ -2809,7 +2837,7 @@ def test_incremental_cluster_by_change_is_not_a_format_mismatch() -> None:
     # change, not a storage-format change, so it must not trip the #289
     # format fail-fast — the MERGE proceeds normally.
     client = _FakeClient()
-    client.tables["proj.ds.docs"] = ["document_id", "x"]  # standard table
+    client.tables["proj.ds.docs"] = _typed_fields(document_id="STRING", x="INT64")  # standard table
     adapter = _adapter(client)
     df = pl.DataFrame({"document_id": ["a"], "x": [1]})
     adapter.materialize_incremental(
@@ -6922,3 +6950,232 @@ def test_replace_children_schema_update_keeps_existing_column_types() -> None:
     dtypes = _schema_load_dtypes(client)
     assert dtypes["amount"] != pl.String
     assert dtypes["fresh"] == pl.String
+
+
+# ─── DataFrame loads compare column types (#921, ALE-916) ──────────────────
+
+
+def _drift_target(client: _FakeClient, **types: str) -> None:
+    client.tables["proj.ds.docs"] = _typed_fields(**types)
+
+
+def _assert_nothing_written(client: _FakeClient) -> None:
+    assert client.loads == []
+    assert client.queries == []
+    assert client.dropped == []
+
+
+def test_incremental_dataframe_refuses_a_type_change_before_any_write() -> None:
+    """A DataFrame batch is staged and MERGEd, so nothing else compared its
+    types ahead of the write (#921). A float into an INT64 column is the pair
+    the MERGE would fail on only after the staging load."""
+    client = _FakeClient()
+    _drift_target(client, document_id="STRING", amount="INT64")
+    adapter = _adapter(client)
+    batch = pl.DataFrame({"document_id": ["a"], "amount": [2.5]})
+
+    with pytest.raises(
+        AdapterError, match=r"type changes 'amount' \(target INT64, batch FLOAT64\)"
+    ):
+        adapter.materialize_incremental("docs", batch, key_col="document_id")
+    _assert_nothing_written(client)
+
+
+def test_incremental_dataframe_takes_a_lossless_widening_and_an_alias() -> None:
+    """INT64 is INTEGER and an integer batch fits a FLOAT64 column, as on the
+    SQL path and on DuckDB."""
+    client = _FakeClient()
+    _drift_target(client, document_id="STRING", amount="FLOAT", n="INTEGER")
+    adapter = _adapter(client)
+    batch = pl.DataFrame({"document_id": ["a"], "amount": [2], "n": [1]})
+
+    adapter.materialize_incremental("docs", batch, key_col="document_id")
+    assert len(client.loads) == 1
+
+
+def test_incremental_dataframe_refuses_a_key_type_change_under_every_policy() -> None:
+    client = _FakeClient()
+    _drift_target(client, document_id="INT64", x="INT64")
+    adapter = _adapter(client)
+    batch = pl.DataFrame({"document_id": ["01"], "x": [1]})
+
+    for policy in ("fail", "ignore", "append_new_columns"):
+        with pytest.raises(AdapterError, match="Incremental key column 'document_id'"):
+            adapter.materialize_incremental(
+                "docs", batch, key_col="document_id", on_schema_change=policy
+            )
+    _assert_nothing_written(client)
+
+
+def test_incremental_dataframe_ignore_policy_proceeds_past_a_non_key_type_change() -> None:
+    client = _FakeClient()
+    _drift_target(client, document_id="STRING", amount="INT64")
+    adapter = _adapter(client)
+    batch = pl.DataFrame({"document_id": ["a"], "amount": [2.5]})
+
+    adapter.materialize_incremental(
+        "docs", batch, key_col="document_id", on_schema_change="ignore"
+    )
+    assert len(client.loads) == 1
+
+
+def test_incremental_dataframe_does_not_compare_all_null_or_nested_columns() -> None:
+    """An all-null column carries no value to coerce, and a nested or repeated
+    column is checked for shape by the load job, not by this comparison."""
+    client = _FakeClient()
+    client.tables["proj.ds.docs"] = [
+        *_typed_fields(document_id="STRING", amount="INT64", tags="STRING"),
+    ]
+    client.tables["proj.ds.docs"][2].mode = "REPEATED"
+    adapter = _adapter(client)
+    batch = pl.DataFrame(
+        {"document_id": ["a"], "amount": [None], "tags": [["x"]], "meta": [{"k": 1}]}
+    )
+    assert batch.schema["amount"] == pl.Null
+
+    assert adapter._dataframe_type_drift(adapter._existing_table("docs"), batch) == []
+
+
+def test_replace_children_refuses_a_type_change_before_any_write() -> None:
+    client = _FakeClient()
+    client.tables["proj.ds.chunks"] = _typed_fields(
+        parent_id="STRING", child_id="STRING", amount="INT64"
+    )
+    client.tables["proj.ds.stel_state"] = list(_STATE_V2_SCHEMA)
+    adapter = _adapter(client)
+    new_rows = pl.DataFrame({"parent_id": ["p"], "child_id": ["c"], "amount": ["many"]})
+
+    with pytest.raises(AdapterError, match=r"type changes 'amount' \(target INT64, batch STRING\)"):
+        adapter.replace_children(
+            "chunks",
+            parent_key="parent_id",
+            parent_ids=["p"],
+            child_key="child_id",
+            new_rows=new_rows,
+            state_scope=StateScope("m"),
+            state_records=[StateRecord("p", "h", "v1")],
+        )
+    assert client.loads == []
+    assert client.queries == []
+
+
+def test_replace_children_refuses_a_child_key_type_change_under_ignore() -> None:
+    client = _FakeClient()
+    client.tables["proj.ds.chunks"] = _typed_fields(
+        parent_id="STRING", child_id="INT64"
+    )
+    client.tables["proj.ds.stel_state"] = list(_STATE_V2_SCHEMA)
+    adapter = _adapter(client)
+    new_rows = pl.DataFrame({"parent_id": ["p"], "child_id": ["c"]})
+
+    with pytest.raises(AdapterError, match="Incremental key column 'child_id'"):
+        adapter.replace_children(
+            "chunks",
+            parent_key="parent_id",
+            parent_ids=["p"],
+            child_key="child_id",
+            new_rows=new_rows,
+            state_scope=StateScope("m"),
+            state_records=[StateRecord("p", "h", "v1")],
+            on_schema_change="ignore",
+        )
+    assert client.loads == []
+
+
+def test_dataframe_drift_skips_dtypes_with_no_bigquery_type_and_checks_the_rest() -> None:
+    """A duration or a decimal wider than NUMERIC has no BigQuery type and is
+    left to the load; the comparison still runs on the other columns (#921)."""
+    client = _FakeClient()
+    _drift_target(client, document_id="STRING", amount="INT64", span="STRING")
+    adapter = _adapter(client)
+    batch = pl.DataFrame(
+        {
+            "document_id": ["a"],
+            "amount": [2.5],
+            "span": [timedelta(seconds=1)],
+            "wide": pl.Series([1], dtype=pl.Decimal(38, 10)),
+        }
+    )
+
+    drift = adapter._dataframe_type_drift(adapter._existing_table("docs"), batch)
+    assert [d.column for d in drift] == ["amount"]
+
+
+def test_dataframe_drift_does_not_swallow_an_unexpected_conversion_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unsupported dtypes are checked for explicitly. An error from the type
+    mapping itself is a defect, and must not read as permission to skip the
+    drift check (#921, Codex review)."""
+    import stel.adapters.bigquery as bigquery_module
+
+    def broken(dtype: Any) -> str:
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(bigquery_module, "_bq_scalar_type", broken)
+    client = _FakeClient()
+    _drift_target(client, document_id="STRING", amount="INT64")
+    adapter = _adapter(client)
+    batch = pl.DataFrame({"document_id": ["a"], "amount": [2.5]})
+
+    with pytest.raises(ValueError, match="unexpected"):
+        adapter._dataframe_type_drift(adapter._existing_table("docs"), batch)
+
+
+@pytest.mark.skipif(
+    not _BQ_PROJECT, reason="set STEL_BQ_TEST_PROJECT to run BigQuery integration"
+)
+def test_integration_dataframe_type_drift_is_refused_before_any_write() -> None:
+    """#921 against real BigQuery: the polars-to-BigQuery type map agrees with
+    the types a Parquet load actually creates, so a drift is refused before the
+    staging load, and a lossless widening still merges."""
+    cfg = parse_warehouse_config(
+        {
+            "type": "bigquery",
+            "project": _BQ_PROJECT,
+            "dataset": "stel_it_" + os.urandom(3).hex(),
+        }
+    )
+    adapter = create_adapter(cfg)
+    assert isinstance(adapter, BigQueryAdapter)
+    try:
+        with adapter:
+            first = pl.DataFrame(
+                {
+                    "document_id": ["a"],
+                    "n": [1],
+                    "f": [1.5],
+                    "d": [date(2026, 1, 1)],
+                    "ts": [datetime(2026, 1, 1)],
+                    "s": ["x"],
+                }
+            )
+            adapter.materialize_incremental("docs", first, key_col="document_id")
+            # The map must name what BigQuery really created, or every later
+            # batch would read as drift.
+            adapter.materialize_incremental("docs", first, key_col="document_id")
+
+            before = adapter.rows(
+                f"SELECT document_id, n, f FROM {adapter.table_ref('docs')}"
+            )
+            tables_before = adapter.list_tables()
+            for column, value in (("n", 2.5), ("f", "text"), ("s", 3)):
+                bad = first.with_columns(pl.lit(value).alias(column))
+                with pytest.raises(AdapterError, match=f"type changes '{column}'"):
+                    adapter.materialize_incremental("docs", bad, key_col="document_id")
+            assert adapter.rows(
+                f"SELECT document_id, n, f FROM {adapter.table_ref('docs')}"
+            ) == before
+            assert adapter.list_tables() == tables_before  # no staging table left
+
+            # An integer batch into the FLOAT64 column is a widening.
+            adapter.materialize_incremental(
+                "docs",
+                first.with_columns(pl.lit(7).alias("f")),
+                key_col="document_id",
+            )
+            assert adapter.rows(
+                f"SELECT f FROM {adapter.table_ref('docs')}"
+            ) == [(7.0,)]
+    finally:
+        adapter._reset_storage_for_test()

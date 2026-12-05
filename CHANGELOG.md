@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BigQuery: a legacy domain-scoped project id (`example.com:proj`) reaches the Storage Read path intact (#899, ALE-892). The adapter split the `project.dataset.table` id on its first two dots, so the read session for an unfiltered projected read or a segmented snapshot named project `example`, dataset `com:proj` and a table that does not exist, and the read failed. The id is now split from the right, since a dataset or table name cannot hold a dot. No backend fingerprint moves.
+
 - `find_duplicates` groups no longer depend on the order rows arrive in (#902, ALE-865). `near_duplicates` took each unseen row as a pivot and clustered its LSH neighbours, but candidacy is not transitive, so for a chain A near B, B near C, A not near C the rows `(A, B, C)` gave `[A, B]`, `(B, A, C)` gave `[A, B, C]` and `(C, A, B)` gave `[B, C]`; reordering or appending upstream rows changed `duplicate_group` for rows that had not changed. Clusters are now the connected components of the candidate pairs, a function of the set of rows, so a chain is one group. Cluster ids still count up in order of each cluster's first row. **Upgrade:** a `duplicate_group` over chained near-duplicates can merge groups that were split before. No backend fingerprint or artifact schema moves.
 
 ## v0.31.0 - 2026-12-04

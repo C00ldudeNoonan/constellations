@@ -54,6 +54,7 @@ from .retrieval import (
     collection_config_fingerprint,
     create_store,
 )
+from .retrieval.base import canonical_predicate_value, predicate_value_problem
 from .retrieval.coordination import STATUS_DEGRADED, QueryLease, ServingCoordinationError
 from .retrieval.group_pins import GroupPinRequest, pin_group
 from .retrieval.group_routing import partition_may_match
@@ -1390,6 +1391,21 @@ def _coerce_filter_value(
 
 
 def coerce_scalar(value: SearchScalar, data_type: str) -> SearchScalar:
+    """Coerce to the declared type, refusing what a retrieval store cannot take.
+
+    The value rules both stores must agree on (NUL in a string, an integer
+    outside 64 bits) are checked here, before either store sees the filter, so
+    the refusal is one message rather than a different native error per store
+    (issue #922).
+    """
+    coerced = _coerce_declared_type(value, data_type)
+    problem = predicate_value_problem(coerced)
+    if problem is not None:
+        raise SearchError(problem)
+    return coerced
+
+
+def _coerce_declared_type(value: SearchScalar, data_type: str) -> SearchScalar:
     try:
         if data_type in {"string", "array[string]"}:
             if not isinstance(value, str):
@@ -1407,7 +1423,7 @@ def coerce_scalar(value: SearchScalar, data_type: str) -> SearchScalar:
             converted = float(value)
             if not isfinite(converted):
                 raise ValueError
-            return converted
+            return canonical_predicate_value(converted)
         if data_type == "boolean":
             if isinstance(value, bool):
                 return value
@@ -1420,7 +1436,8 @@ def coerce_scalar(value: SearchScalar, data_type: str) -> SearchScalar:
             return value if isinstance(value, date) else date.fromisoformat(str(value))
         if data_type == "timestamp":
             return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: float() of an integer too large for a double (#922).
         raise SearchError("Search filter value does not match the declared field type") from None
     raise SearchError("Search filter uses an unsupported field type")
 

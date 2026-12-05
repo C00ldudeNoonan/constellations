@@ -4479,6 +4479,15 @@ JSON array. Values are parsed against the attribute's declared type, and only
 attributes with `filter_role: user` can be supplied by a caller. Multiple
 filters are combined with AND.
 
+Both retrieval stores answer a filter the same way (#922, ADR-0073). A float
+`-0.0` is treated as `0.0`, so `score ge 0` keeps a row holding `-0.0` on
+DuckDB and LanceDB alike. A string value may be empty but may not contain a NUL
+character, and an integer value must fit in 64 bits; anything else is refused
+before a store is queried, with the same message whichever store is configured.
+An integer too large for a `float` attribute is the same invalid-value refusal.
+Attribute names are quoted for the store, so one named `null`, `exists` or
+`current_date` filters its own column.
+
 An `array[string]` attribute holds a list per row, so it is filtered by
 overlap and `array_contains_any` is the only operator accepted for it — the
 scalar operators would compare a whole list against one value:

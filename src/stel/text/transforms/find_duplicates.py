@@ -11,6 +11,9 @@ YAML:
         threshold: 0.85                # Jaccard similarity threshold (default 0.8)
         num_perm: 128                  # MinHash permutations (default 128)
         shingle_size: 5                # k-word shingles (default 5)
+
+Rows are grouped by connected components of near-duplicate pairs, so a chain
+(A near B, B near C) is one group and the grouping does not depend on row order.
 """
 from __future__ import annotations
 

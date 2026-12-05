@@ -187,7 +187,7 @@ def test_predicate_compiles_to_array_has_any() -> None:
         ]
     )
 
-    assert clause == "array_has_any(access_groups, ['analysts', 'ops'])"
+    assert clause == "array_has_any(`access_groups`, ['analysts', 'ops'])"
 
 
 def test_overlap_predicate_rejects_an_empty_set() -> None:

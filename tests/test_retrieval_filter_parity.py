@@ -10,13 +10,14 @@ fails here rather than in a user's governed query.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
 import pytest
 
+from stel.retrieval import StoreRole
 from stel.retrieval.base import (
+    CollectionSpec,
     IndexedRow,
     RetrievalError,
     RetrievalPredicate,
@@ -24,8 +25,9 @@ from stel.retrieval.base import (
     RetrievalScalar,
     RetrievalStore,
 )
+from stel.retrieval.duckdb import DuckDBConfig, DuckDBStore
+from stel.retrieval.lancedb import LanceDBConfig, LanceDBStore
 from stel.search import SearchError, SearchScalar, coerce_scalar
-from tests.test_retrieval_conformance import SCHEMA, _build_store, _spec
 
 OP = RetrievalPredicateOperator
 INT64_MIN = -(2**63)
@@ -34,7 +36,9 @@ INT64_MAX = 2**63 - 1
 # `null` and `exists` are keywords to LanceDB's filter parser.
 _FIELDS = pa.schema(
     [
-        *SCHEMA,
+        pa.field("id", pa.string()),
+        pa.field("body", pa.string()),
+        pa.field("embedding", pa.list_(pa.float32(), 3)),
         pa.field("score", pa.float64()),
         pa.field("label", pa.string()),
         pa.field("big", pa.int64()),
@@ -51,6 +55,24 @@ _DATA = {
 }
 
 
+def _build_store(kind: str, tmp_path: Path) -> RetrievalStore:
+    if kind == "duckdb":
+        return DuckDBStore(
+            DuckDBConfig(type="duckdb", path=str(tmp_path / "store.duckdb")),
+            project_name="proj",
+            target_name="dev",
+            alias="default",
+            role=StoreRole.PUBLISH,
+        )
+    return LanceDBStore(
+        LanceDBConfig(type="lancedb", path=str(tmp_path / "lance")),
+        project_name="proj",
+        target_name="dev",
+        alias="default",
+        role=StoreRole.PUBLISH,
+    )
+
+
 @pytest.fixture(params=["duckdb", "lancedb"])
 def store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[RetrievalStore]:
     built = _build_store(str(request.param), tmp_path)
@@ -58,13 +80,32 @@ def store(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[RetrievalS
         yield built
 
 
-def _populate(store: RetrievalStore) -> str:
-    name = store.physical_collection("ctx")
-    spec = replace(
-        _spec(store, name),
+def _spec(name: str) -> CollectionSpec:
+    return CollectionSpec(
+        logical_name="ctx",
+        physical_name=name,
+        id_field="id",
+        text_fields=("body",),
+        full_text_fields=("body",),
         attribute_fields=("score", "label", "big", "null", "exists"),
+        scalar_index_fields=(),
+        display_fields=("body",),
+        vector_field="embedding",
+        vector_dimensions=3,
+        distance_metric="cosine",
+        vector_search="exact",
+        vector_index=None,
+        config_fingerprint="cfg1",
+        descriptor='{"distance_metric": "cosine"}',
+        legacy_config_fingerprint="legacy1",
+        row_fingerprint="row-fp",
         arrow_schema=_FIELDS,
     )
+
+
+def _populate(store: RetrievalStore) -> str:
+    name = store.physical_collection("ctx")
+    spec = _spec(name)
     store.create_collection(spec)
     rows = [
         IndexedRow(
@@ -72,9 +113,6 @@ def _populate(store: RetrievalStore) -> str:
             {
                 "id": key,
                 "body": "text",
-                "tenant_id": "acme",
-                "rank": 1,
-                "access_groups": [],
                 "embedding": [1.0, 0.0, 0.0],
                 "score": score,
                 "label": label,

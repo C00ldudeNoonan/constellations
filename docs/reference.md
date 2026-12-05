@@ -5017,6 +5017,16 @@ publisher still claims the scope in the ordinary way. After upgrading to this
 contract, run `stel run` once per search index to establish its ledger before
 querying.
 
+Activation releases the publish claim in the same statement that names the new
+generation, and the publisher then reads the row back. If another publisher
+claims in between, the fencing token has moved, but the row still carries the
+activation stamp this publisher wrote, and that is what tells a landed
+activation from one that never wrote: the first is reported as the success it
+is. A publisher that fails while still holding its claim clears the swapped
+publication state; one whose claim has moved on does not, because the state on
+the scope may by then be another publisher's (`stel serving recover` clears a
+dead claim's swap itself).
+
 Publication logs include batch and index-build memory samples: Linux process
 RSS (`rss_bytes`, including native allocations) and Arrow allocator usage
 (`arrow_bytes`). RSS is unavailable on platforms without `/proc/self/status`.

@@ -886,14 +886,54 @@ class ServingCoordinator:
         )
         row = self._read_row(lease.scope)
         if (
-            row is None
-            or int(row[0]) != lease.fencing_token
-            or row[1] != status
-            or row[2] is not None
+            row is not None
+            and int(row[0]) == lease.fencing_token
+            and row[1] == status
+            and row[2] is None
         ):
-            raise StaleServingLeaseError(
-                "Serving publication authority was reassigned before completion"
-            )
+            return
+        if isinstance(activated_epoch, int) and self._activation_landed(
+            row, lease, activated_epoch
+        ):
+            # The UPDATE above released the claim, so another publisher may
+            # claim before this read-back; that moves the token and says
+            # nothing about whether the activation landed (issue #919).
+            return
+        raise StaleServingLeaseError(
+            "Serving publication authority was reassigned before completion"
+        )
+
+    @staticmethod
+    def _activation_landed(
+        row: tuple[Any, ...] | None, lease: PublishLease, activated_epoch: int
+    ) -> bool:
+        """Whether this claim's activation wrote, judged after the claim moved on.
+
+        A later claim increments the token and rewrites status, claim columns
+        and possibly `active_generation`, but deliberately leaves
+        `activated_epoch` alone (see `acquire_publish`), and `recover` carries
+        the *previous* generation's stamp forward. Our own stamp, taken after
+        our claim, is therefore on the row only if our UPDATE ran.
+        """
+        return (
+            row is not None
+            and int(row[0]) > lease.fencing_token
+            and row[22] is not None
+            and int(row[22]) == activated_epoch
+        )
+
+    def holds_publish(self, lease: PublishLease) -> bool:
+        """Whether this claim is still the current fence, without raising.
+
+        While it is, no other publisher can claim the scope, so a write the
+        holder makes under it cannot land on another publisher's state.
+        """
+        row = self._read_row(lease.scope)
+        return (
+            row is not None
+            and row[2] == lease.publication_id
+            and int(row[0]) == lease.fencing_token
+        )
 
     def record_progress(self, lease: PublishLease, note: str) -> None:
         """Publish a progress note for this scope, for another process to read.

@@ -104,31 +104,41 @@ def near_duplicates(
     """Return clusters of `texts` indices with Jaccard similarity >= `threshold`.
 
     Uses MinHash + banded LSH for O(n) expected time. Returns one set per
-    cluster; singletons are omitted. Near the threshold, membership is
-    probabilistic.
+    cluster; singletons are omitted. Clusters are the connected components of
+    the LSH candidate pairs, so a chain (A near B, B near C) is one cluster and
+    the result does not depend on the order of `texts`. Near the threshold,
+    membership is probabilistic.
     """
     if not 0.0 < threshold <= 1.0:
         raise ValueError(f"threshold must be in (0, 1], got {threshold}")
     sigs = [minhash_signature(t, num_perm=num_perm, k=k) for t in texts]
     bands, rows = _banding(threshold, num_perm)
 
-    buckets: list[defaultdict[MinHashSignature, list[int]]] = [
-        defaultdict(list) for _ in range(bands)
-    ]
-    for i, sig in enumerate(sigs):
-        for band in range(bands):
-            buckets[band][sig[band * rows : (band + 1) * rows]].append(i)
+    # Candidacy (a shared band bucket) is not transitive, so clustering from a
+    # pivot would depend on row order (ALE-865). Union every bucket's members
+    # instead: the clusters are the connected components of the candidate
+    # graph, a function of the set of texts.
+    parent = list(range(len(sigs)))
 
-    seen: set[int] = set()
-    clusters: list[set[int]] = []
-    for i, sig in enumerate(sigs):
-        if i in seen:
-            continue
-        neighbors: set[int] = set()
-        for band in range(bands):
-            neighbors.update(buckets[band][sig[band * rows : (band + 1) * rows]])
-        cluster = neighbors - seen
-        if len(neighbors) > 1 and len(cluster) >= 2:
-            clusters.append(cluster)
-            seen |= cluster
-    return clusters
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for band in range(bands):
+        first_in_bucket: dict[MinHashSignature, int] = {}
+        for i, sig in enumerate(sigs):
+            key = sig[band * rows : (band + 1) * rows]
+            if key not in first_in_bucket:
+                first_in_bucket[key] = i
+                continue
+            root_a, root_b = find(first_in_bucket[key]), find(i)
+            if root_a != root_b:
+                parent[max(root_a, root_b)] = min(root_a, root_b)
+
+    components: defaultdict[int, set[int]] = defaultdict(set)
+    for i in range(len(sigs)):
+        components[find(i)].add(i)
+    # The smaller index is always the root, so keys ascend by first member.
+    return [members for _, members in sorted(components.items()) if len(members) >= 2]

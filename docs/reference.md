@@ -104,7 +104,7 @@ The core install stays lean. Add only the feature groups a project uses:
 | `gcs` | Google Cloud Storage document sources |
 | `vertex` | Google Vertex AI text embeddings (`google-genai`) |
 | `lancedb` | Local LanceDB search-index publication and queries (the `duckdb` search store needs no extra) |
-| [`mcp`](mcp.md) | Read-only governed context server over MCP stdio |
+| [`mcp`](mcp.md) | Read-only governed context server over MCP (stdio or HTTP), on FastMCP; includes the [FastMCP Gateway entrypoint](mcp.md#deploying-to-the-fastmcp-gateway) |
 | `all` | Every optional feature above |
 
 For example, `uv add 'stel[pdf,text]'` installs PDF and text processing,

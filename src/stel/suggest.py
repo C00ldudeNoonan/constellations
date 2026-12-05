@@ -38,6 +38,7 @@ from typing import Any
 import yaml
 
 from .config.identifiers import validate_node_name
+from .paths import is_link
 
 # Minimum distinct sessions before a gap is worth proposing a change for. One
 # session is an anecdote: an agent reads a model's SQL for all sorts of
@@ -112,7 +113,7 @@ def schema_files(dbt_project_dir: Path) -> list[Path]:
             f"No models/ directory under {dbt_project_dir}; this does not look "
             "like a dbt project"
         )
-    if models_dir.is_symlink():
+    if is_link(models_dir):
         raise SuggestionError(
             f"{models_dir} is a symlink; refusing to edit through it"
         )
@@ -145,7 +146,7 @@ def _contained_without_symlinks(path: Path, root: Path) -> bool:
     current = root
     for part in relative.parts:
         current = current / part
-        if current.is_symlink():
+        if is_link(current):
             return False
     return True
 

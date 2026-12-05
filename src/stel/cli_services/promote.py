@@ -16,7 +16,7 @@ from pathlib import Path
 import yaml
 
 from ..config import load_project
-from ..paths import resolve_within_project
+from ..paths import is_link, resolve_within_project
 from ..profile import resolve_profile
 from ..promotion.contract import UNCONFIRMED_QUERY_TEXT, PromotionError
 from ..promotion.draft import CandidateRow, Draft, draft_golden_set
@@ -137,7 +137,7 @@ def _writable_output(output: Path, project_dir: Path) -> Path:
     probe = project_dir / output
     project_root = project_dir.resolve()
     while True:
-        if probe.is_symlink():
+        if is_link(probe):
             raise ConfigClickError(
                 f"--output path '{output}' passes through a symlink at "
                 f"{probe}. A promoted golden set is a reviewed file, and the "

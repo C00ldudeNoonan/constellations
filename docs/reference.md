@@ -5058,8 +5058,8 @@ querying.
 Activation releases the publish claim in the same statement that names the new
 generation, and the publisher then reads the row back. If another publisher
 claims in between, the fencing token has moved, but the row still carries the
-activation stamp this publisher wrote, and that is what tells a landed
-activation from one that never wrote: the first is reported as the success it
+fencing token of the claim whose activation wrote it (`activated_by_token`), and
+that is what tells a landed activation from one that never wrote: the first is reported as the success it
 is. A publisher that fails while still holding its claim clears the swapped
 publication state; one whose claim has moved on does not, because the state on
 the scope may by then be another publisher's (`stel serving recover` clears a

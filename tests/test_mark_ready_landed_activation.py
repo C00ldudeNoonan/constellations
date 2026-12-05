@@ -154,3 +154,53 @@ def test_the_failure_path_does_not_clear_state_after_the_claim_was_lost(
     with pytest.raises(RunError):
         run_project(tmp_path, select="context_search", full_refresh=True)
     assert cleared_after_loss == []
+
+
+def test_a_same_second_activation_is_not_mistaken_for_mine_after_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex review of #930: recovery carries the previous activation's stamp
+    forward, and two activations can share a second. A timestamp match must not
+    read as "my activation landed": the ledger still names the old generation,
+    and a false success would let the run retire the collection it serves."""
+    write_project(tmp_path)
+    materialize_upstream(tmp_path, sample_rows())
+    scope, resolved = _scope_and_resolved(tmp_path)
+    monkeypatch.setattr("stel.retrieval.coordination.time.time", lambda: 1_700_000_000.0)
+    with create_adapter(resolved.warehouse, project_dir=tmp_path) as adapter:
+        coordinator = ServingCoordinator(adapter, ensure_schema=True)
+        first = coordinator.acquire_publish(
+            scope, expected_code_version="v", config_fingerprint="fp",
+            preserves_active_generation=True, excludes_readers=False,
+        )
+        coordinator.mark_ready(
+            first, active_generation="old", config_fingerprint="fp",
+            counts=(1, 0, 0, 0), active_collection="old_collection",
+        )
+        mine = coordinator.acquire_publish(
+            scope, expected_code_version="v", config_fingerprint="fp",
+            preserves_active_generation=True, excludes_readers=False,
+        )
+        # Recovery and a new claim land after `mark_ready`'s own pre-check
+        # and before its activation UPDATE, which then matches no row.
+        real = DuckDBAdapter.execute
+        raced: list[bool] = []
+
+        def execute(self: DuckDBAdapter, sql: str, params: list[Any] | None = None) -> Any:
+            if "publication_id = NULL" in sql and not raced:
+                raced.append(True)
+                coordinator.recover(scope, owner_terminated=True)
+                coordinator.acquire_publish(
+                    scope, expected_code_version="v", config_fingerprint="fp",
+                    preserves_active_generation=True, excludes_readers=False,
+                )
+            return real(self, sql, params)
+
+        monkeypatch.setattr(DuckDBAdapter, "execute", execute)
+        with pytest.raises(StaleServingLeaseError):
+            coordinator.mark_ready(
+                mine, active_generation="new", config_fingerprint="fp",
+                counts=(1, 0, 0, 0), active_collection="new_collection",
+            )
+        assert raced
+        assert coordinator.status(scope).active_generation == "old"

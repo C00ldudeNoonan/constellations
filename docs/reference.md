@@ -593,8 +593,12 @@ for recovery.
 - `--watch` on `run` polls the source paths once a second and re-runs when a
   file under them is created, modified or deleted, once the tree has been quiet
   for one interval. Symlinks and Windows junctions inside a watched path are not
-  followed. Ctrl-C to
-  stop.
+  followed. The baseline is taken before the first run starts, so a file saved
+  during that run triggers a re-run. A change is detected by a file's modified
+  time or size, so a rewrite that keeps both (a same-length edit whose mtime does
+  not move, such as an mtime-preserving copy or two writes inside one clock tick
+  on a coarse-mtime filesystem) is not noticed; touch the file to force a re-run.
+  Ctrl-C to stop.
 - `--threads N` parallelizes per-document extraction within an extraction
   model. Most useful for PDF / LLM / HTML (I/O- or API-bound). The LLM cache
   is lock-serialized so threading is safe.

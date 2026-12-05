@@ -334,7 +334,7 @@ class _TerminalReporter:
         outcome = status.upper() if status else ("ERROR" if failed else "OK")
         self._echo(
             f"{self._counter()} {model_name:<{self._name_width}}{kind:<12}"
-            f"{rows:>9,} rows{_format_duration(duration):>9}  {outcome}"
+            f"{rows:>9,} rows {_format_duration(duration):>8}  {outcome}"
         )
 
     def model_skipped(self, model_name: str, reason: str) -> None:
@@ -383,9 +383,10 @@ class _TerminalReporter:
 
 
 def _format_duration(seconds: float) -> str:
-    if seconds < 60:
+    # round(.., 1) so 59.95 does not print "60.0s"; it falls through to "1m 0s".
+    if round(seconds, 1) < 60:
         return f"{seconds:.1f}s"
-    minutes, secs = divmod(int(seconds), 60)
+    minutes, secs = divmod(max(60, int(seconds)), 60)
     if minutes < 60:
         return f"{minutes}m {secs}s"
     hours, minutes = divmod(minutes, 60)

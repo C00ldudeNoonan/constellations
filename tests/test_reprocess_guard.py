@@ -318,6 +318,54 @@ def test_full_model_edit_is_not_flagged_for_a_descendant_with_no_consumed_record
     assert plans["chunk_embeddings"].status == "cascade"
 
 
+def _full_chunks_then_edited(rag_project: Path) -> None:
+    """document_chunks as a full model, run once, then edited and run alone."""
+    _replace_in_model(
+        rag_project,
+        "document_chunks.yml",
+        "materialization: incremental",
+        "materialization: full",
+    )
+    run_project(rag_project)
+    _replace_in_model(
+        rag_project, "document_chunks.yml", "chunk_size: 800", "chunk_size: 400"
+    )
+    run_project(rag_project, select="document_chunks")
+
+
+def test_a_new_only_run_does_not_consume_a_full_ancestors_change(
+    rag_project: Path,
+) -> None:
+    """`--new-only` skips every published key, so the rows it leaves have not
+    seen the ancestor's new version; advancing the baseline would let the next
+    normal run re-embed them unguarded (issue #901, review of #906)."""
+    _full_chunks_then_edited(rag_project)
+    run_project(rag_project, select="chunk_embeddings", new_only=True)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "cascade"
+    with pytest.raises(RunError):
+        run_project(rag_project, select="chunk_embeddings")
+
+
+def test_a_descendant_does_not_consume_what_its_parent_has_not(
+    rag_project: Path,
+) -> None:
+    """full -> embed -> search: running the search model alone reads the embed
+    model's unchanged output, so it must not record the full model's new
+    version as consumed (issue #901, review of #906)."""
+    _full_chunks_then_edited(rag_project)
+    run_project(rag_project, select="chunk_search", accept_reprocess=True)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "cascade"
+    assert plans["chunk_search"].caused_by == ("document_chunks",)
+
+    # Once the embed model has run, the search model's next run consumes it.
+    run_project(rag_project, select="chunk_embeddings", accept_reprocess=True)
+    run_project(rag_project, select="chunk_search", accept_reprocess=True)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_search"].caused_by == ()
+
+
 def test_full_refresh_bypasses_the_guard(rag_project: Path) -> None:
     run_project(rag_project)
     _replace_in_model(

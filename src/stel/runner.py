@@ -1692,9 +1692,11 @@ def _run_model(
         _record_identity_safely(
             model, project=project, project_dir=project_dir, adapter=adapter, resolved=resolved
         )
-    if not result.errors:
+    if not result.errors and not new_only:
         # Whatever the status: a model that found nothing to do still looked
-        # at every input as of now (issue #901).
+        # at every input as of now (issue #901). Not a new-only run, which
+        # skips every published key: the rows it left have not consumed the
+        # ancestor's new version, so the baseline stays where it was.
         _record_consumed_safely(
             model, dag=dag, project=project, adapter=adapter, resolved=resolved
         )

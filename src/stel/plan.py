@@ -588,10 +588,26 @@ def record_consumed_ancestors(
 ) -> None:
     """Keep the code_version each `full` ancestor last ran under, as of the
     clean run `model` just finished, so a later plan can tell that one moved
-    while `model` was not selected (issue #901)."""
-    if _is_full(model):
-        return
+    while `model` was not selected (issue #901).
+
+    A `full` parent's own latest record is what `model` just read. Further
+    up, `model` has only seen what its parents have: an ancestor reaches it
+    through them, so its version is the one each parent last consumed, never
+    the ancestor's latest (a parent that was not run still holds the old
+    output). A parent with no baseline gives none. Full models record too,
+    so a chain through one stays traceable. Where parents disagree the
+    version that differs from the latest is kept, so a pending change is
+    never hidden."""
     scope = state_scope_for(model, project=project, resolved=resolved)
+    parents = [
+        dag.models[name] for name in sorted(dag.predecessors[model.name]) if name in dag.models
+    ]
+    inherited = [
+        adapter.read_consumed_ancestors(
+            state_scope_for(parent, project=project, resolved=resolved)
+        )
+        for parent in parents
+    ]
     for name in sorted(dag.ancestors(model.name)):
         ancestor = dag.models.get(name)
         if ancestor is None or not _is_full(ancestor):
@@ -599,8 +615,17 @@ def record_consumed_ancestors(
         latest = adapter.latest_code_identity(
             state_scope_for(ancestor, project=project, resolved=resolved)
         )
-        if latest is not None:
-            adapter.record_consumed_ancestor(scope, name, latest[0])
+        if latest is None:
+            continue
+        seen = {
+            consumed[name] for consumed in inherited if name in consumed
+        }
+        if name in dag.predecessors[model.name]:
+            seen.add(latest[0])
+        if not seen:
+            continue
+        stale = sorted(seen - {latest[0]})
+        adapter.record_consumed_ancestor(scope, name, stale[0] if stale else latest[0])
 
 
 def state_scope_for(

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.32.0 - 2026-12-05
+
 - A column that is all-null in the batch that creates a table is created as text, not INTEGER (#907, ALE-917). DuckDB typed it INTEGER, so the first batch with a real text value failed to convert and needed `--full-refresh` or `on_schema_change: ignore`; DuckDB and BigQuery now create it `VARCHAR`/`STRING` on a first incremental load, a full refresh, an append-only child table and a chunked full refresh. Only creation changes, and a later number, boolean, date or timestamp batch column loads into that text column as text on DuckDB (a non-key column; the key is still refused). On BigQuery a schema-update load types only the columns it creates. An all-null batch into an existing column of any type still loads. **Upgrade:** an existing table keeps the column type it was created with; run `--full-refresh` once to retype an all-null column. No backend fingerprint or artifact schema moves.
 
 - `stel run --watch` re-runs for a file saved during its first run (#908, ALE-888). The watcher took its baseline snapshot after the first run returned, so an edit made while it was in flight was already in the baseline and never triggered a re-run, leaving the warehouse on the pre-edit text; the baseline is now taken before the first run starts. A rewrite that keeps both size and mtime (an mtime-preserving copy, or two same-length writes inside one clock tick) is still not detected, and `docs/reference.md` now says so. No backend fingerprint or artifact schema moves.

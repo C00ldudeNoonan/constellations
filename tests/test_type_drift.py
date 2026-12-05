@@ -289,3 +289,50 @@ def test_all_null_first_batch_creates_a_string_column_a_later_text_batch_fills(
         ("a", None),
         ("b", "hello"),
     ]
+
+
+def test_numeric_batch_fills_a_column_created_from_an_all_null_batch(
+    adapter: DuckDBAdapter,
+) -> None:
+    """The text fallback must not block the first real scalar: a numeric batch
+    into the VARCHAR column was refused as VARCHAR-versus-BIGINT drift."""
+    adapter.materialize_incremental(
+        "t", pl.DataFrame({"id": ["a"], "amount": [None]}), key_col="id"
+    )
+    adapter.materialize_incremental(
+        "t", pl.DataFrame({"id": ["b"], "amount": [3]}), key_col="id"
+    )
+    assert _rows(adapter, "SELECT id, amount FROM main.t ORDER BY id") == [
+        ("a", None),
+        ("b", "3"),
+    ]
+
+
+def test_integer_key_into_a_text_key_column_is_still_refused(
+    adapter: DuckDBAdapter,
+) -> None:
+    adapter.materialize_incremental(
+        "t", pl.DataFrame({"id": ["01"], "v": ["x"]}), key_col="id"
+    )
+    with pytest.raises(AdapterError, match=r"key column 'id'"):
+        adapter.materialize_incremental(
+            "t", pl.DataFrame({"id": [1], "v": ["y"]}), key_col="id"
+        )
+
+
+def test_numeric_chunk_after_an_all_null_first_chunk_fills_the_text_column(
+    adapter: DuckDBAdapter,
+) -> None:
+    adapter.materialize_full_chunks(
+        "t",
+        iter(
+            [
+                pl.DataFrame({"id": ["a"], "amount": [None]}),
+                pl.DataFrame({"id": ["b"], "amount": [3]}),
+            ]
+        ),
+    )
+    assert _rows(adapter, "SELECT id, amount FROM main.t ORDER BY id") == [
+        ("a", None),
+        ("b", "3"),
+    ]

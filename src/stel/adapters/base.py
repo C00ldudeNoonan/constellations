@@ -1314,8 +1314,14 @@ class SchemaChangePlan:
     columns_to_add: list[str]
 
 
-def null_columns_as_string(df: pl.DataFrame) -> pl.DataFrame:
+def null_columns_as_string(
+    df: pl.DataFrame, *, only: Collection[str] | None
+) -> pl.DataFrame:
     """`df` with every all-null (`Null` dtype) column cast to a string column.
+
+    `only` restricts the cast to the named columns (None means all). A
+    schema-update load that carries existing columns must pass just the ones
+    it creates, so an existing INT64 column is not advertised as STRING.
 
     A table created from a batch whose column holds no value would otherwise
     take a type nothing in the data justifies (DuckDB makes it INTEGER), and
@@ -1330,7 +1336,11 @@ def null_columns_as_string(df: pl.DataFrame) -> pl.DataFrame:
     # note above).
     import polars
 
-    nulls = [name for name, dtype in df.schema.items() if dtype == polars.Null]
+    nulls = [
+        name
+        for name, dtype in df.schema.items()
+        if dtype == polars.Null and (only is None or name in only)
+    ]
     if not nulls:
         return df
     return df.with_columns(polars.col(name).cast(polars.String) for name in nulls)

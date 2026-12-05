@@ -48,6 +48,7 @@ from .base import (
     TableReadRequest,
     TableReadSnapshot,
     TableSnapshotGenerationChangedError,
+    TypeDrift,
     WarehouseAdapter,
     WarehouseCapability,
     change_predicate,
@@ -130,6 +131,24 @@ def duckdb_types_compatible(staged_type: str, existing_type: str) -> bool:
         return True
     return staged == existing or existing in _DUCKDB_LOSSLESS_WIDENINGS.get(
         staged, frozenset()
+    )
+
+
+_DUCKDB_TEXT_FALLBACK_SOURCES = frozenset(
+    {"INTEGER", "FLOAT", "DECIMAL", "BOOLEAN", "DATE", "TIMESTAMP", "TIMESTAMPTZ"}
+)
+
+
+def _scalar_into_text(drift: TypeDrift) -> bool:
+    """True when a batch column of a scalar type lands in a text column.
+
+    A column created from an all-null batch is VARCHAR (issue #907), so the
+    first real value of any scalar type must be able to fill it; the cast to
+    text loses nothing. Not applied to the incremental key, whose comparison
+    across two types matches differently than it was stored."""
+    return (
+        _duckdb_type_family(drift.existing_type) == "VARCHAR"
+        and _duckdb_type_family(drift.staged_type) in _DUCKDB_TEXT_FALLBACK_SOURCES
     )
 
 
@@ -1342,12 +1361,16 @@ class DuckDBAdapter(WarehouseAdapter):
             list(df.columns),
             on_schema_change,
             table,
-            type_drift=find_type_drift(
-                self._relation_types(self.table_ref(table)),
-                staging_types,
-                duckdb_types_compatible,
-                skip=[c for c in df.columns if df[c].null_count() == df.height],
-            ),
+            type_drift=[
+                drift
+                for drift in find_type_drift(
+                    self._relation_types(self.table_ref(table)),
+                    staging_types,
+                    duckdb_types_compatible,
+                    skip=[c for c in df.columns if df[c].null_count() == df.height],
+                )
+                if drift.column == key_col or not _scalar_into_text(drift)
+            ],
             key_col=key_col,
         )
         for col in plan.columns_to_add:

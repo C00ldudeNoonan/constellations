@@ -6866,3 +6866,59 @@ def test_full_refresh_types_an_all_null_column_as_string() -> None:
 
     loaded = pl.read_parquet(io.BytesIO(client.loads[0][0]))
     assert loaded.schema["note"] == pl.String
+
+
+def _schema_load_dtypes(client: _FakeClient) -> dict[str, Any]:
+    """The Parquet schema of the zero-row ALLOW_FIELD_ADDITION load."""
+    payload, _, _config = next(
+        load for load in client.loads if load[2].schema_update_options
+    )
+    return dict(pl.read_parquet(io.BytesIO(payload)).schema)
+
+
+def test_schema_update_load_keeps_existing_column_types_and_types_only_new_nulls() -> None:
+    """The schema-only load carries existing columns too. Casting their null
+    dtype to STRING advertised an existing INT64 column as STRING, which
+    BigQuery rejects (#907 review)."""
+    client = _FakeClient()
+    client.tables["proj.ds.docs"] = [
+        SimpleNamespace(name="id", field_type="STRING", mode="NULLABLE"),
+        SimpleNamespace(name="amount", field_type="INT64", mode="NULLABLE"),
+    ]
+    adapter = _adapter(client)
+    df = pl.DataFrame({"id": ["a"], "amount": [None], "fresh": [None]})
+    adapter.materialize_incremental(
+        "docs", df, key_col="id", on_schema_change="append_new_columns"
+    )
+
+    dtypes = _schema_load_dtypes(client)
+    assert dtypes["amount"] != pl.String
+    assert dtypes["fresh"] == pl.String
+
+
+def test_replace_children_schema_update_keeps_existing_column_types() -> None:
+    client = _FakeClient()
+    client.tables["proj.ds.chunks"] = [
+        SimpleNamespace(name="parent_id", field_type="STRING", mode="NULLABLE"),
+        SimpleNamespace(name="child_id", field_type="STRING", mode="NULLABLE"),
+        SimpleNamespace(name="amount", field_type="INT64", mode="NULLABLE"),
+    ]
+    client.tables["proj.ds.stel_state"] = list(_STATE_V2_SCHEMA)
+    adapter = _adapter(client)
+    new_rows = pl.DataFrame(
+        {"parent_id": ["p"], "child_id": ["c"], "amount": [None], "fresh": [None]}
+    )
+    adapter.replace_children(
+        "chunks",
+        parent_key="parent_id",
+        parent_ids=["p"],
+        child_key="child_id",
+        new_rows=new_rows,
+        state_scope=StateScope("m"),
+        state_records=[StateRecord("p", "h", "v1")],
+        on_schema_change="append_new_columns",
+    )
+
+    dtypes = _schema_load_dtypes(client)
+    assert dtypes["amount"] != pl.String
+    assert dtypes["fresh"] == pl.String

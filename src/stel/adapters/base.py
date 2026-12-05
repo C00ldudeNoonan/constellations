@@ -231,6 +231,11 @@ SYNC_WATERMARK_TABLE = "stel_sync_watermark"
 # first write, best-effort like the watermark -- diagnostics, not core state.
 CODE_IDENTITY_TABLE = "stel_code_identity"
 
+# State-scope prefix of the rows in that table which record the code_version a
+# `full` ancestor had when a descendant last ran (issue #901). No real scope's
+# stage starts with it.
+CONSUMED_SCOPE_PREFIX = "consumed:"
+
 # Append-only record of `stel adopt` restamps: who moved which published rows
 # from which code_version to which, and when (issue #750).
 ADOPTION_LOG_TABLE = "stel_adoption_log"
@@ -2389,6 +2394,20 @@ to see the plan first."""
         Written after a clean run, so a later release that moves the version
         can be compared field by field. Replaces any earlier record for the
         same version: the fields are a pure function of it."""
+        table = self._ensure_code_identity_table()
+        key = [scope.model_name, scope.stage, scope.target_identity, code_version]
+        self.execute(
+            f"DELETE FROM {table} WHERE model_name = ? AND state_scope = ? "
+            "AND target_identity = ? AND code_version = ?",
+            key,
+        )
+        self.execute(
+            f"INSERT INTO {table} (model_name, state_scope, target_identity, "
+            "code_version, components, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [*key, json.dumps(dict(components), sort_keys=True), datetime.now(UTC)],
+        )
+
+    def _ensure_code_identity_table(self) -> str:
         table = f"{self.schema_ref}.{self.quote_ident(CODE_IDENTITY_TABLE)}"
         self.execute(
             f"""
@@ -2402,17 +2421,47 @@ to see the plan first."""
             )
             """
         )
-        key = [scope.model_name, scope.stage, scope.target_identity, code_version]
+        return table
+
+    def record_consumed_ancestor(
+        self, scope: StateScope, ancestor: str, code_version: str
+    ) -> None:
+        """Remember the code_version `ancestor` last ran under when `scope`
+        last ran cleanly (issue #901).
+
+        A `full` model keeps no state rows, so a descendant cannot see its
+        code change in any row it holds; the change shows only as a difference
+        between the version the ancestor last ran under and the one the
+        descendant last consumed. Kept in the identity table under a
+        `consumed:<ancestor>` state_scope, which no real scope can carry, so a
+        record never collides with `read_code_identity`. Replaces the earlier
+        record for the same ancestor."""
+        table = self._ensure_code_identity_table()
+        key = [scope.model_name, f"{CONSUMED_SCOPE_PREFIX}{ancestor}", scope.target_identity]
         self.execute(
             f"DELETE FROM {table} WHERE model_name = ? AND state_scope = ? "
-            "AND target_identity = ? AND code_version = ?",
+            "AND target_identity = ?",
             key,
         )
         self.execute(
             f"INSERT INTO {table} (model_name, state_scope, target_identity, "
             "code_version, components, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
-            [*key, json.dumps(dict(components), sort_keys=True), datetime.now(UTC)],
+            [*key, code_version, "{}", datetime.now(UTC)],
         )
+
+    def read_consumed_ancestors(self, scope: StateScope) -> dict[str, str]:
+        """Each ancestor `scope` has a consumed record for, with the
+        code_version it last ran under at that point. Empty when none was
+        recorded: a first run, or one before stel kept the record."""
+        if self.table_column_names(CODE_IDENTITY_TABLE) is None:
+            return {}
+        table = f"{self.schema_ref}.{self.quote_ident(CODE_IDENTITY_TABLE)}"
+        found = self.rows(
+            f"SELECT state_scope, code_version FROM {table} "
+            "WHERE model_name = ? AND target_identity = ? AND state_scope LIKE ?",
+            [scope.model_name, scope.target_identity, f"{CONSUMED_SCOPE_PREFIX}%"],
+        )
+        return {str(stage)[len(CONSUMED_SCOPE_PREFIX) :]: str(version) for stage, version in found}
 
     def read_code_identity(
         self, scope: StateScope, code_versions: Sequence[str]

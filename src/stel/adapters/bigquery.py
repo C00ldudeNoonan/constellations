@@ -265,6 +265,16 @@ _SEGMENT_KEY_TYPES = {"INTEGER": "INT64", "INT64": "INT64", "STRING": "STRING"}
 _UNQUOTED_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def _storage_table_path(table_id: str) -> str:
+    """The Storage Read resource path for a `project.dataset.table` id.
+
+    Split from the right: a dataset or table name cannot contain a dot, but a
+    legacy domain-scoped project id (`example.com:proj`) can (issue #899).
+    """
+    project, dataset, table = table_id.rsplit(".", 2)
+    return f"projects/{project}/datasets/{dataset}/tables/{table}"
+
+
 def _segment_literal(value: str, key_type: str) -> str:
     """A boundary value as a row-restriction literal.
 
@@ -1870,8 +1880,7 @@ class BigQueryAdapter(WarehouseAdapter):
         wide enough to trip it, upstream of either REST or Storage-API
         result-reading path (issue #441).
         """
-        project, dataset, table = table_id.split(".", 2)
-        table_path = f"projects/{project}/datasets/{dataset}/tables/{table}"
+        table_path = _storage_table_path(table_id)
         return self._create_read_session(table_path, selected_fields=selected_fields)
 
     def _segmented_key(
@@ -2011,8 +2020,7 @@ class BigQueryAdapter(WarehouseAdapter):
         does not split the read. The point's `completed` count records how many
         leading segments are fully yielded; a later attempt starts there.
         """
-        project, dataset, table = table_id.split(".", 2)
-        table_path = f"projects/{project}/datasets/{dataset}/tables/{table}"
+        table_path = _storage_table_path(table_id)
         selected_fields = list(request.columns) if request.columns is not None else None
         taken = datetime.fromisoformat(point.snapshot_time)
         segment_count = len(point.boundaries) + 1

@@ -1592,7 +1592,7 @@ class WarehouseAdapter(ABC):
         BigQuery overrides this with a claim table, because writes can outlive
         the caller. MotherDuck is the DuckDB adapter with an `md:` path: it has
         no file to lock and no claim, so this is a no-op there and one writer
-        per database is the operator's discipline (ADR-0073, #920).
+        per database is the operator's discipline (ADR-0074, #920).
         """
         yield
 

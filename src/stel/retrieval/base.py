@@ -220,6 +220,42 @@ class RetrievalPredicateOperator(StrEnum):
 
 RetrievalScalar = str | int | float | bool | date | datetime
 
+# The range both stores can compare. LanceDB's filter parser cannot read
+# INT64_MIN or anything past INT64_MAX as a literal; DuckDB can, so without a
+# shared bound the same filter ran on one store and raised on the other
+# (issue #922).
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
+
+
+def predicate_value_problem(value: Any) -> str | None:
+    """Why no retrieval store may be handed `value`, or None when it is fine.
+
+    The one place the stores' disagreements about literals are settled, so a
+    value the search layer accepts runs on every store or is refused with the
+    same words on all of them (issue #922). Messages never echo the value.
+    """
+    if isinstance(value, str) and "\x00" in value:
+        # DuckDB rejects a NUL in a string literal; LanceDB accepts it and
+        # matches nothing.
+        return "Search filter value must not contain a NUL character"
+    if isinstance(value, int) and not isinstance(value, bool):
+        if not _INT64_MIN <= value <= _INT64_MAX:
+            return "Search filter integer is outside the 64-bit range"
+    return None
+
+
+def canonical_predicate_value(value: Any) -> Any:
+    """`-0.0` becomes `0.0`: the stores order signed zeros differently.
+
+    DuckDB treats `-0.0 = 0.0`; LanceDB orders floats by IEEE total order, so
+    `-0.0 < 0.0`. Spelling the filter value as `0.0` is half of making them
+    agree; the LanceDB compiler normalises the stored side (issue #922).
+    """
+    if isinstance(value, float) and value == 0.0:
+        return 0.0
+    return value
+
 
 @dataclass(frozen=True, repr=False)
 class RetrievalPredicate:
@@ -254,6 +290,15 @@ class RetrievalPredicate:
             values = (self.value,)
         if any(not _is_retrieval_scalar(value) for value in values):
             raise RetrievalError("Retrieval predicate contains an unsupported value")
+        for value in values:
+            problem = predicate_value_problem(value)
+            if problem is not None:
+                raise RetrievalError(problem)
+        if isinstance(self.value, tuple):
+            canonical = tuple(canonical_predicate_value(item) for item in self.value)
+            object.__setattr__(self, "value", canonical)
+        else:
+            object.__setattr__(self, "value", canonical_predicate_value(self.value))
 
     def __repr__(self) -> str:
         return (

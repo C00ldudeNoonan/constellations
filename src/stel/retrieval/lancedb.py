@@ -1808,10 +1808,23 @@ def _sql_string(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _quote_field(name: str) -> str:
+    """A field name as a LanceDB filter identifier.
+
+    Unquoted, a field named `null`, `true`, `exists`, `interval` or
+    `current_date` parses as the keyword, not the column: `null = 'A'` matches
+    nothing and the others error (issue #922). Backticks keep the name literal
+    and case-exact; `_COLLECTION_RE` has already excluded a backtick.
+    """
+    if not _COLLECTION_RE.fullmatch(name):
+        raise RetrievalError("LanceDB field name is invalid")
+    return "`" + name + "`"
+
+
 def _id_filter(id_field: str, record_ids: Sequence[str]) -> str:
     if not _COLLECTION_RE.fullmatch(id_field):
         raise RetrievalError("LanceDB ID field is invalid")
-    return f"{id_field} IN ({', '.join(_sql_string(value) for value in record_ids)})"
+    return f"{_quote_field(id_field)} IN ({', '.join(_sql_string(value) for value in record_ids)})"
 
 
 def _validate_query_limit(limit: int) -> None:
@@ -1857,7 +1870,13 @@ def _compile_predicates(predicates: Sequence[RetrievalPredicate]) -> str | None:
     for predicate in predicates:
         if not _COLLECTION_RE.fullmatch(predicate.field):
             raise RetrievalError("Retrieval predicate field is invalid")
-        field = predicate.field
+        field = _quote_field(predicate.field)
+        sample = predicate.value[0] if isinstance(predicate.value, tuple) else predicate.value
+        if isinstance(sample, float):
+            # `-0.0 + 0.0` is `+0.0`: fold the stored signed zero so the column
+            # compares as DuckDB does (issue #922). Costs a scalar index on a
+            # float column, which a governed filter rarely has.
+            field = f"({field} + 0.0)"
         if predicate.operator == RetrievalPredicateOperator.IN:
             assert isinstance(predicate.value, tuple)
             values = ", ".join(_sql_literal(value) for value in predicate.value)
@@ -1876,7 +1895,9 @@ def _compile_predicates(predicates: Sequence[RetrievalPredicate]) -> str | None:
 
 def _sql_literal(value: Any) -> str:
     if isinstance(value, str):
-        return _sql_string(value)
+        # Not `_sql_string`: that one refuses "" because a record id cannot be
+        # empty, but an empty string is a legitimate stored value to filter on.
+        return "'" + value.replace("'", "''") + "'"
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     # Temporal values need a *typed* literal, not a quoted string (issue
@@ -1889,6 +1910,9 @@ def _sql_literal(value: Any) -> str:
         return f"TIMESTAMP {_sql_string(value.isoformat())}"
     if isinstance(value, date):
         return f"DATE {_sql_string(value.isoformat())}"
+    if isinstance(value, int) and not isinstance(value, bool) and value == -(2**63):
+        # LanceDB's parser cannot read the INT64_MIN literal itself.
+        return "(-9223372036854775807 - 1)"
     if isinstance(value, int | float):
         return str(value)
     raise RetrievalError("Retrieval predicate contains an unsupported value")

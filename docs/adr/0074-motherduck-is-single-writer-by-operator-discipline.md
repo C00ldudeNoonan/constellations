@@ -1,4 +1,4 @@
-# ADR-0073: MotherDuck is single-writer by operator discipline, not by a claim
+# ADR-0074: MotherDuck is single-writer by operator discipline, not by a claim
 
 - **Status:** accepted
 - **Date:** 2026-12-05

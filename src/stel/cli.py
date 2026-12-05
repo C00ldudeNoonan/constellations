@@ -1309,7 +1309,7 @@ def writer_claim() -> None:
 
 
 def _writer_claim_refusal(warehouse: object) -> str:
-    """Say why a non-BigQuery target has no writer claim (#920, ADR-0073)."""
+    """Say why a non-BigQuery target has no writer claim (#920, ADR-0074)."""
     if getattr(warehouse, "is_motherduck", False):
         return (
             "writer-claim requires a BigQuery target. A MotherDuck (md:) database has no "

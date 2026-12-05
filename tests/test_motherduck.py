@@ -177,7 +177,7 @@ def test_connect_without_token_lets_duckdb_read_its_own_env(
 # ─── credential-gated integration ───────────────────────────────────────────
 
 
-# --- writer coordination (#920, ADR-0073) -----------------------------------
+# --- writer coordination (#920, ADR-0074) -----------------------------------
 
 
 def _writer_claim_cli(tmp_path: Path, path: str, *words: str) -> Result:

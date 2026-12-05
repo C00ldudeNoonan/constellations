@@ -137,3 +137,21 @@ def test_text_extra_no_longer_declares_datasketch() -> None:
     )
     extras = pyproject["project"]["optional-dependencies"]
     assert not any("datasketch" in dep for deps in extras.values() for dep in deps)
+
+
+def _chain() -> dict[str, str]:
+    """A near B and B near C, but A not near C (Jaccard 33/39, 33/39, 30/42)."""
+    words = [f"w{i}" for i in range(40)]
+    return {
+        "A": " ".join(["x0", "x1", "x2", *words[3:]]),
+        "B": " ".join(words),
+        "C": " ".join([*words[:37], "y0", "y1", "y2"]),
+    }
+
+
+@pytest.mark.parametrize("order", ["ABC", "BAC", "CAB", "CBA", "ACB", "BCA"])
+def test_near_duplicates_chain_is_one_cluster_in_any_row_order(order: str) -> None:
+    """ALE-865 (#902): pivot clustering grouped a transitive chain by row order."""
+    texts = _chain()
+    clusters = near_duplicates([texts[name] for name in order], threshold=0.8, k=5)
+    assert clusters == [{0, 1, 2}]

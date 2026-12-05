@@ -162,5 +162,11 @@
       "transform_code_hash": "5cf5f1773b155e4e"
     }
   },
-  "intended_changes": []
+  "intended_changes": [
+    {
+      "case": "backend:llm",
+      "field": "extraction.backend_implementation",
+      "reason": "#901 added WarehouseAdapter.record_consumed_ancestor and read_consumed_ancestors to adapters/base.py, which the llm backend's source fingerprint covers; no llm output changes, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
+    }
+  ]
 }

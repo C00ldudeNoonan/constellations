@@ -73,6 +73,7 @@ from .plan import (
     ModelPlan,
     plan_models,
     price_plans,
+    record_consumed_ancestors,
     record_published_identity,
     run_log_relation,
 )
@@ -1380,6 +1381,33 @@ def _record_identity_safely(
         )
 
 
+def _record_consumed_safely(
+    model: ModelConfig,
+    *,
+    dag: ProjectDAG,
+    project: ProjectConfig,
+    adapter: WarehouseAdapter,
+    resolved: ResolvedProfile,
+) -> None:
+    """Record which version of each `full` ancestor this clean run consumed
+    (issue #901) without letting a failure reach the run.
+
+    An error boundary like `_record_identity_safely`. A lost record leaves the
+    next plan comparing against an older one, which can only over-report a
+    change, never hide one."""
+    try:
+        record_consumed_ancestors(
+            model, dag=dag, project=project, adapter=adapter, resolved=resolved
+        )
+    except Exception as error:
+        log.warning(
+            "%s: could not record the full ancestors it consumed [%s]; a later "
+            "plan may flag a change it already ran against",
+            model.name,
+            type(error).__name__,
+        )
+
+
 def _published_row_count_if_code_unchanged(
     model: ModelConfig,
     *,
@@ -1663,6 +1691,12 @@ def _run_model(
         # a run.
         _record_identity_safely(
             model, project=project, project_dir=project_dir, adapter=adapter, resolved=resolved
+        )
+    if not result.errors:
+        # Whatever the status: a model that found nothing to do still looked
+        # at every input as of now (issue #901).
+        _record_consumed_safely(
+            model, dag=dag, project=project, adapter=adapter, resolved=resolved
         )
     result.duration_seconds = round(time.monotonic() - start, 3)
     result.started_at = started_at

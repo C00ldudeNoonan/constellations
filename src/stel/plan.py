@@ -364,9 +364,16 @@ def plan_models(
         counts = adapter.state_code_version_counts(scope)
         changes, recorded = _moved_identity(adapter, scope, counts, identity)
         full_moved = False
-        if model.search is None and model.materialization == "full":
+        if _is_full(model):
             changes, full_moved = _full_model_moved(adapter, scope, identity)
-        caused_by = tuple(sorted(dag.ancestors(model.name) & roots))
+        caused_by = tuple(
+            sorted(
+                (dag.ancestors(model.name) & roots)
+                | _unconsumed_full_ancestors(
+                    model, dag=dag, adapter=adapter, project=project, resolved=resolved
+                )
+            )
+        )
         plan = _classify(
             model,
             code_version=code_version,
@@ -529,6 +536,73 @@ def _full_model_moved(
     return diff_identity(previous[1], identity.components), True
 
 
+def _is_full(model: ModelConfig) -> bool:
+    return model.search is None and model.materialization == "full"
+
+
+def _unconsumed_full_ancestors(
+    model: ModelConfig,
+    *,
+    dag: ProjectDAG,
+    adapter: WarehouseAdapter,
+    project: ProjectConfig,
+    resolved: ResolvedProfile,
+) -> set[str]:
+    """`full` ancestors whose code moved since `model` last ran, whatever
+    this run selects (issue #901).
+
+    The cascade roots above only see an ancestor selected alongside its
+    descendant. Run the changed full model as one job and its embed model as
+    another, and the second job finds neither the full model in its selection
+    nor any row of its own gone stale. What the descendant last consumed is
+    the record of what it saw, so the comparison is against that: the version
+    the ancestor last ran under, then and now. A `full` model never consumes
+    anything (it rebuilds every run), and no record on either side is not a
+    change -- a model last run before stel kept the record cannot be told
+    from a first run."""
+    if _is_full(model):
+        return set()
+    consumed = adapter.read_consumed_ancestors(
+        state_scope_for(model, project=project, resolved=resolved)
+    )
+    moved: set[str] = set()
+    for name in consumed.keys() & dag.ancestors(model.name):
+        ancestor = dag.models.get(name)
+        if ancestor is None or not _is_full(ancestor):
+            continue
+        latest = adapter.latest_code_identity(
+            state_scope_for(ancestor, project=project, resolved=resolved)
+        )
+        if latest is not None and latest[0] != consumed[name]:
+            moved.add(name)
+    return moved
+
+
+def record_consumed_ancestors(
+    model: ModelConfig,
+    *,
+    dag: ProjectDAG,
+    project: ProjectConfig,
+    adapter: WarehouseAdapter,
+    resolved: ResolvedProfile,
+) -> None:
+    """Keep the code_version each `full` ancestor last ran under, as of the
+    clean run `model` just finished, so a later plan can tell that one moved
+    while `model` was not selected (issue #901)."""
+    if _is_full(model):
+        return
+    scope = state_scope_for(model, project=project, resolved=resolved)
+    for name in sorted(dag.ancestors(model.name)):
+        ancestor = dag.models.get(name)
+        if ancestor is None or not _is_full(ancestor):
+            continue
+        latest = adapter.latest_code_identity(
+            state_scope_for(ancestor, project=project, resolved=resolved)
+        )
+        if latest is not None:
+            adapter.record_consumed_ancestor(scope, name, latest[0])
+
+
 def state_scope_for(
     model: ModelConfig, *, project: ProjectConfig, resolved: ResolvedProfile
 ) -> StateScope:
@@ -584,7 +658,7 @@ def _classify(
         count for version, count in counts.items() if version != code_version
     )
     upstream = ", ".join(caused_by)
-    if model.search is None and model.materialization == "full":
+    if _is_full(model):
         status: PlanStatus = "full"
         rows, upper_bound = 0, False
         reason = "materialization: full rebuilds from its input every run"

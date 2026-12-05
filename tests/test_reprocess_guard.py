@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from stel.adapters import WarehouseAdapter, create_adapter, parse_warehouse_config
 from stel.cli import cli
 from stel.config.model import EmbedConfig, LLMTransformConfig
 from stel.plan import ModelPlan, PlanStatus, plan_project
@@ -32,6 +33,13 @@ def rag_project(tmp_path: Path) -> Path:
         ignore=shutil.ignore_patterns("target", "__pycache__"),
     )
     return dst
+
+
+def _warehouse(project: Path) -> WarehouseAdapter:
+    config = parse_warehouse_config(
+        {"type": "duckdb", "path": str(project / "target" / "stel.duckdb"), "schema": "rag"}
+    )
+    return create_adapter(config, project_dir=project)
 
 
 def _replace_in_model(project_dir: Path, filename: str, old: str, new: str) -> None:
@@ -226,6 +234,136 @@ def test_code_change_in_a_full_model_roots_the_cascade(rag_project: Path) -> Non
     assert all(not r.errors for r in results)
     plans = {m.name: m for m in plan_project(rag_project).models}
     assert plans["chunk_embeddings"].status == "unchanged"
+
+
+def test_full_model_code_change_survives_a_separate_descendant_selection(
+    rag_project: Path,
+) -> None:
+    """Run the changed full model as one job and its paid descendants as the
+    next, and the second job must still refuse (issue #901). Before the fix the
+    first job moved the full model's identity record to the new version, so the
+    second found no ancestor selected and nothing stale in its own rows, and
+    re-sent every row unguarded."""
+    _replace_in_model(
+        rag_project,
+        "document_chunks.yml",
+        "materialization: incremental",
+        "materialization: full",
+    )
+    run_project(rag_project)
+    _replace_in_model(
+        rag_project, "document_chunks.yml", "chunk_size: 800", "chunk_size: 400"
+    )
+
+    # Job 1: the full model alone. It has no paid descendant in its selection.
+    results = run_project(rag_project, select="document_chunks")
+    assert all(not r.errors for r in results)
+
+    # Job 2: only the descendants. The full model is not selected and its
+    # record already carries the new version.
+    plans = {
+        m.name: m
+        for m in plan_project(rag_project, select="chunk_embeddings chunk_facts").models
+    }
+    for name in ("chunk_embeddings", "chunk_facts"):
+        assert plans[name].status == "cascade"
+        assert plans[name].caused_by == ("document_chunks",)
+    with pytest.raises(RunError) as excinfo:
+        run_project(rag_project, select="chunk_embeddings chunk_facts")
+    assert "Refusing to start" in str(excinfo.value)
+
+    # A descendant left out of the accepted run stays pending: the record is
+    # per model, not one flag the first accepted run clears for everyone.
+    results = run_project(
+        rag_project, select="chunk_embeddings", accept_reprocess=True
+    )
+    assert all(not r.errors for r in results)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "unchanged"
+    assert plans["chunk_facts"].status == "cascade"
+
+
+def test_full_model_edit_is_not_flagged_for_a_descendant_with_no_consumed_record(
+    rag_project: Path,
+) -> None:
+    """A descendant last run before stel kept consumed records cannot be told
+    from a first run, so the first edit after upgrading goes undetected until
+    both have run once (issue #901, a documented gap, pinned so it stays one)."""
+    _replace_in_model(
+        rag_project,
+        "document_chunks.yml",
+        "materialization: incremental",
+        "materialization: full",
+    )
+    run_project(rag_project)
+    with _warehouse(rag_project) as adapter:
+        adapter.execute(
+            f"DELETE FROM {adapter.schema_ref}.\"stel_code_identity\" "
+            "WHERE state_scope LIKE 'consumed:%'"
+        )
+    _replace_in_model(
+        rag_project, "document_chunks.yml", "chunk_size: 800", "chunk_size: 400"
+    )
+    run_project(rag_project, select="document_chunks")
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "unchanged"
+
+    # The next run of the descendants records what they consumed.
+    run_project(rag_project, accept_reprocess=True)
+    _replace_in_model(
+        rag_project, "document_chunks.yml", "chunk_size: 400", "chunk_size: 300"
+    )
+    run_project(rag_project, select="document_chunks")
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "cascade"
+
+
+def _full_chunks_then_edited(rag_project: Path) -> None:
+    """document_chunks as a full model, run once, then edited and run alone."""
+    _replace_in_model(
+        rag_project,
+        "document_chunks.yml",
+        "materialization: incremental",
+        "materialization: full",
+    )
+    run_project(rag_project)
+    _replace_in_model(
+        rag_project, "document_chunks.yml", "chunk_size: 800", "chunk_size: 400"
+    )
+    run_project(rag_project, select="document_chunks")
+
+
+def test_a_new_only_run_does_not_consume_a_full_ancestors_change(
+    rag_project: Path,
+) -> None:
+    """`--new-only` skips every published key, so the rows it leaves have not
+    seen the ancestor's new version; advancing the baseline would let the next
+    normal run re-embed them unguarded (issue #901, review of #906)."""
+    _full_chunks_then_edited(rag_project)
+    run_project(rag_project, select="chunk_embeddings", new_only=True)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "cascade"
+    with pytest.raises(RunError):
+        run_project(rag_project, select="chunk_embeddings")
+
+
+def test_a_descendant_does_not_consume_what_its_parent_has_not(
+    rag_project: Path,
+) -> None:
+    """full -> embed -> search: running the search model alone reads the embed
+    model's unchanged output, so it must not record the full model's new
+    version as consumed (issue #901, review of #906)."""
+    _full_chunks_then_edited(rag_project)
+    run_project(rag_project, select="chunk_search", accept_reprocess=True)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "cascade"
+    assert plans["chunk_search"].caused_by == ("document_chunks",)
+
+    # Once the embed model has run, the search model's next run consumes it.
+    run_project(rag_project, select="chunk_embeddings", accept_reprocess=True)
+    run_project(rag_project, select="chunk_search", accept_reprocess=True)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_search"].caused_by == ()
 
 
 def test_full_refresh_bypasses_the_guard(rag_project: Path) -> None:

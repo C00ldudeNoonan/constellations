@@ -650,6 +650,11 @@ def make_document_version_id(
     )
 
 
+def is_stable_id(value: object) -> bool:
+    """Whether `value` meets the 32-lowercase-hex id contract `_stable_id` enforces."""
+    return isinstance(value, str) and _ID_PATTERN.fullmatch(value) is not None
+
+
 def make_chunk_id(document_id: str, chunk_index: int, text: str) -> str:
     document_id = _stable_id(document_id, "document_id")
     if isinstance(chunk_index, bool) or not isinstance(chunk_index, int) or chunk_index < 0:

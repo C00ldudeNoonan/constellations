@@ -1201,6 +1201,13 @@ rest rather than silently swallowed. `run --threads N` runs independent models
 concurrently, so it falls back to the plain log-line channel even on a TTY
 (parallel bars on one terminal would interleave).
 
+Under `--threads N` models share one warehouse connection behind a lock. The
+lock covers every adapter call, the opening and closing of a table snapshot or
+a paged state reader, and an explicit `validate_unchanged()` on a snapshot.
+Reading pages and batches afterwards runs on the reader's own DuckDB cursor, a
+separate session that the engine lets another thread use concurrently, so a
+long streaming stage does not block other models (issue #923).
+
 `--json` is the machine path and goes quiet: the payload on stdout is the whole
 output, with no ledger on stderr. Add `-v` alongside it to get the log channel
 back while keeping stdout a single parseable payload.
@@ -3107,6 +3114,14 @@ run keeps successful earlier publications and their state, and the re-run picks
 up the remainder. With BigQuery `append_new_columns`, schema addition happens
 before the `MERGE`; a failed merge preserves all rows but can leave the new,
 nullable column in place.
+On DuckDB the schema addition runs inside the publish transaction for every
+incremental kind, so a failed merge leaves neither rows nor columns behind
+(issue #923). An extraction publish on an adapter with transactions
+(DuckDB) commits its rows and their state in one transaction; a crash can no
+longer leave published rows with no state, which source-deletion
+reconciliation, reading state alone, could never remove. A warehouse error
+while advancing or deleting extraction state fails the model, and `stel build`
+skips its descendants, rather than aborting the invocation.
 
 By default (`publish_every: 1`) every flush publishes on its own, so on
 BigQuery a run of many small flushes issues one billed `MERGE` per flush.

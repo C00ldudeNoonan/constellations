@@ -60,16 +60,19 @@ def snapshot_paths(paths: Sequence[Path]) -> Snapshot:
 def watch_changes(
     paths: Sequence[Path],
     *,
+    baseline: Snapshot,
     interval: float,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Iterator[None]:
     """Yield once each time the files under `paths` change, forever.
 
-    A change is held until the tree is unchanged for one full interval, so a
-    burst of writes (a copy in progress) yields once. KeyboardInterrupt raised
-    by `sleep` propagates to the caller.
+    `baseline` is the snapshot to compare against, taken by the caller before
+    the run it follows starts: an edit made during that run then differs from it
+    and yields (issue #908). A change is held until the tree is unchanged for
+    one full interval, so a burst of writes (a copy in progress) yields once.
+    KeyboardInterrupt raised by `sleep` propagates to the caller.
     """
-    previous = snapshot_paths(paths)
+    previous = baseline
     while True:
         sleep(interval)
         current = snapshot_paths(paths)
@@ -182,9 +185,14 @@ def run_watch(
         for line in format_rerun_lines(results):
             click.echo(line)
 
+    # Snapshot before the first run, not after: a file saved while it is in
+    # flight must differ from the baseline and trigger a re-run (issue #908).
+    baseline = snapshot_paths(watch_paths)
     _do_run()
     try:
-        for _ in watch_changes(watch_paths, interval=POLL_INTERVAL_SECONDS):
+        for _ in watch_changes(
+            watch_paths, baseline=baseline, interval=POLL_INTERVAL_SECONDS
+        ):
             click.echo("change detected, re-running...")
             _do_run()
     except KeyboardInterrupt:

@@ -10,16 +10,18 @@ alias to them.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
 from click.exceptions import ClickException
 
+from stel.cli_services import watch as watch_service
 from stel.cli_services.context import (
     ConfigClickError,
     load_project_or_click,
 )
-from stel.cli_services.watch import run_watch
+from stel.cli_services.watch import Snapshot, run_watch
 
 
 def test_config_click_error_exits_two() -> None:
@@ -125,3 +127,60 @@ def test_watch_validates_effective_options_before_source_access(
             select="raw_invoices",
             exclude=None,
         )
+
+
+def test_watch_reruns_for_an_edit_made_during_the_first_run(
+    tmp_path: Path, example_project_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit saved while the first run is in flight triggers a re-run (#908, RUN-11).
+
+    The baseline used to be snapshotted after the first run, so the edit was
+    already in it and never differed from it.
+    """
+    project = tmp_path / "proj"
+    shutil.copytree(
+        example_project_dir,
+        project,
+        ignore=shutil.ignore_patterns("data", "target", "__pycache__"),
+    )
+    source_file = project / "data" / "invoices" / "inv.json"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text('{"total": 100}', encoding="utf-8")
+
+    runs: list[int] = []
+
+    def fake_run_project(*_args: object, **_kwargs: object) -> list[object]:
+        runs.append(len(runs))
+        if len(runs) == 1:
+            source_file.write_text('{"total": 9999}', encoding="utf-8")
+        return []
+
+    real_watch_changes = watch_service.watch_changes
+    polls = 0
+
+    def bounded_sleep(_: float) -> None:
+        nonlocal polls
+        polls += 1
+        if polls > 6:
+            raise KeyboardInterrupt
+
+    def fast_watch_changes(
+        paths: Sequence[Path], *, baseline: Snapshot, interval: float
+    ) -> Iterator[None]:
+        return real_watch_changes(
+            paths, baseline=baseline, interval=interval, sleep=bounded_sleep
+        )
+
+    monkeypatch.setattr(watch_service, "run_project", fake_run_project)
+    monkeypatch.setattr(watch_service, "watch_changes", fast_watch_changes)
+
+    run_watch(
+        project,
+        profiles_dir=None,
+        target=None,
+        full_refresh=False,
+        select=None,
+        exclude=None,
+    )
+
+    assert len(runs) == 2

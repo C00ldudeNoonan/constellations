@@ -48,7 +48,9 @@ def _drive(root: Path, mutations: list[Callable[[], None] | None]) -> tuple[int,
             step()
 
     try:
-        for _ in watch_changes([root], interval=0.0, sleep=sleep):
+        for _ in watch_changes(
+            [root], baseline=snapshot_paths([root]), interval=0.0, sleep=sleep
+        ):
             yields.append(calls)
     except KeyboardInterrupt:
         pass
@@ -141,7 +143,11 @@ def test_keyboard_interrupt_propagates_out_of_the_loop(tmp_path: Path) -> None:
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        next(watch_changes([tmp_path], interval=0.0, sleep=sleep))
+        next(
+            watch_changes(
+                [tmp_path], baseline=snapshot_paths([tmp_path]), interval=0.0, sleep=sleep
+            )
+        )
 
 
 def test_symlinked_directory_is_not_followed(tmp_path: Path) -> None:

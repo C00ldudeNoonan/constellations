@@ -823,6 +823,35 @@ _BQ_INT_DTYPES = (
 )
 
 
+def _bq_scalar_type(dtype: pl.DataType) -> str | None:
+    """The BigQuery type of a scalar polars dtype, or None when it has none
+    (a nested dtype, an all-null column, a duration, a decimal wider than
+    NUMERIC). Checks membership rather than raising, so a caller that skips
+    unsupported dtypes cannot also skip an unexpected failure (issue #921)."""
+    if isinstance(dtype, pl.Datetime):
+        return "TIMESTAMP" if dtype.time_zone is not None else "DATETIME"
+    if isinstance(dtype, pl.Decimal):
+        precision = dtype.precision if dtype.precision is not None else 38
+        return "NUMERIC" if precision <= 38 and dtype.scale <= 9 else None
+    if isinstance(dtype, pl.Enum):
+        return "STRING"
+    if dtype == pl.Boolean:
+        return "BOOL"
+    if dtype in _BQ_INT_DTYPES:
+        return "INT64"
+    if dtype in (pl.Float32, pl.Float64):
+        return "FLOAT64"
+    if dtype in (pl.String, pl.Categorical):
+        return "STRING"
+    if dtype == pl.Date:
+        return "DATE"
+    if dtype == pl.Time:
+        return "TIME"
+    if dtype == pl.Binary:
+        return "BYTES"
+    return None
+
+
 class BigQueryWarehouseOptions(BaseModel):
     """Model-level `warehouse_options` for BigQuery (issue #91). Layout
     (partitioning/clustering) applies when a target table is (re)created; an
@@ -3353,12 +3382,9 @@ class BigQueryAdapter(WarehouseAdapter):
         }
         staged_types: dict[str, str] = {}
         for name, dtype in df.schema.items():
-            if dtype == pl.Null or isinstance(dtype, pl.Struct | pl.List | pl.Array):
-                continue
-            try:
-                staged_types[name] = self._bq_column_type(dtype)
-            except ValueError:
-                continue
+            scalar = _bq_scalar_type(dtype)
+            if scalar is not None:
+                staged_types[name] = scalar
         return find_type_drift(
             existing_types, staged_types, bigquery_types_compatible, skip=()
         )
@@ -3380,8 +3406,6 @@ class BigQueryAdapter(WarehouseAdapter):
                     "nested arrays are not supported in a BigQuery Iceberg column"
                 )
             return f"ARRAY<{self._bq_column_type(inner)}>"
-        if isinstance(dtype, pl.Datetime):
-            return "TIMESTAMP" if dtype.time_zone is not None else "DATETIME"
         if isinstance(dtype, pl.Decimal):
             precision = dtype.precision if dtype.precision is not None else 38
             if precision > 38 or dtype.scale > 9:
@@ -3389,23 +3413,9 @@ class BigQueryAdapter(WarehouseAdapter):
                     f"decimal(precision={precision}, scale={dtype.scale}) exceeds "
                     "BigQuery NUMERIC; BIGNUMERIC is not supported on Iceberg tables"
                 )
-            return "NUMERIC"
-        if isinstance(dtype, pl.Enum):
-            return "STRING"
-        if dtype == pl.Boolean:
-            return "BOOL"
-        if dtype in _BQ_INT_DTYPES:
-            return "INT64"
-        if dtype in (pl.Float32, pl.Float64):
-            return "FLOAT64"
-        if dtype in (pl.String, pl.Categorical):
-            return "STRING"
-        if dtype == pl.Date:
-            return "DATE"
-        if dtype == pl.Time:
-            return "TIME"
-        if dtype == pl.Binary:
-            return "BYTES"
+        scalar = _bq_scalar_type(dtype)
+        if scalar is not None:
+            return scalar
         raise ValueError(
             f"polars dtype {dtype} has no BigQuery Iceberg column type "
             "(unsupported: Duration/INTERVAL, JSON, Object, or an all-null column)"

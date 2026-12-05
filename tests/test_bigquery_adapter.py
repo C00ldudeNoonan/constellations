@@ -7082,6 +7082,46 @@ def test_replace_children_refuses_a_child_key_type_change_under_ignore() -> None
     assert client.loads == []
 
 
+def test_dataframe_drift_skips_dtypes_with_no_bigquery_type_and_checks_the_rest() -> None:
+    """A duration or a decimal wider than NUMERIC has no BigQuery type and is
+    left to the load; the comparison still runs on the other columns (#921)."""
+    client = _FakeClient()
+    _drift_target(client, document_id="STRING", amount="INT64", span="STRING")
+    adapter = _adapter(client)
+    batch = pl.DataFrame(
+        {
+            "document_id": ["a"],
+            "amount": [2.5],
+            "span": [timedelta(seconds=1)],
+            "wide": pl.Series([1], dtype=pl.Decimal(38, 10)),
+        }
+    )
+
+    drift = adapter._dataframe_type_drift(adapter._existing_table("docs"), batch)
+    assert [d.column for d in drift] == ["amount"]
+
+
+def test_dataframe_drift_does_not_swallow_an_unexpected_conversion_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unsupported dtypes are checked for explicitly. An error from the type
+    mapping itself is a defect, and must not read as permission to skip the
+    drift check (#921, Codex review)."""
+    import stel.adapters.bigquery as bigquery_module
+
+    def broken(dtype: Any) -> str:
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(bigquery_module, "_bq_scalar_type", broken)
+    client = _FakeClient()
+    _drift_target(client, document_id="STRING", amount="INT64")
+    adapter = _adapter(client)
+    batch = pl.DataFrame({"document_id": ["a"], "amount": [2.5]})
+
+    with pytest.raises(ValueError, match="unexpected"):
+        adapter._dataframe_type_drift(adapter._existing_table("docs"), batch)
+
+
 @pytest.mark.skipif(
     not _BQ_PROJECT, reason="set STEL_BQ_TEST_PROJECT to run BigQuery integration"
 )

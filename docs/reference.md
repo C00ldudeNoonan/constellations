@@ -210,7 +210,13 @@ sources:
 `external: true` permits the declared source root outside the project. It does
 not permit pattern traversal or symlinked source files. A Windows directory
 junction (any reparse point that redirects to another path) counts as a symlink:
-it is refused where a symlink is refused and skipped where one is skipped. Local discovery hashes
+it is refused where a symlink is refused and skipped where one is skipped. The same
+holds wherever a directory is walked or written through: `stel clean`'s target
+path and its `docs/`, `artifacts/` and `manifests/` directories, prompt
+directories, the golden-set and `stel promote` output paths, graph export and
+`graph-load` shard directories, ML artifact publication, and the dbt `models/`
+tree `stel suggest` edits. A guard on a single file needs no such check, because
+a junction is a directory and fails the regular-file test beside it. Local discovery hashes
 through no-follow file descriptors where the platform supports them; fetches
 are verified snapshots in per-run scratch space, so a path swap after discovery
 does not change the bytes sent to a parser or remote model.
@@ -4487,6 +4493,15 @@ Filters are repeatable `FIELD OP VALUE` triples. Operators are `eq`, `ne`,
 JSON array. Values are parsed against the attribute's declared type, and only
 attributes with `filter_role: user` can be supplied by a caller. Multiple
 filters are combined with AND.
+
+Both retrieval stores answer a filter the same way (#922, ADR-0073). A float
+`-0.0` is treated as `0.0`, so `score ge 0` keeps a row holding `-0.0` on
+DuckDB and LanceDB alike. A string value may be empty but may not contain a NUL
+character, and an integer value must fit in 64 bits; anything else is refused
+before a store is queried, with the same message whichever store is configured.
+An integer too large for a `float` attribute is the same invalid-value refusal.
+Attribute names are quoted for the store, so one named `null`, `exists` or
+`current_date` filters its own column.
 
 An `array[string]` attribute holds a list per row, so it is filtered by
 overlap and `array_contains_any` is the only operator accepted for it — the

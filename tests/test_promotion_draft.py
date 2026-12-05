@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from stel.cli_services import promote
 from stel.cli_services.promote import render_golden_set
 from stel.promotion.contract import UNCONFIRMED_QUERY_TEXT, PromotionError
 from stel.promotion.draft import CandidateRow, draft_golden_set
@@ -339,10 +340,7 @@ def test_the_symlink_walk_checks_every_path_component(tmp_path, monkeypatch) -> 
     (project / "golden_sets").mkdir(parents=True)
     linked = project / "golden_sets"
 
-    def fake_is_symlink(self: Path) -> bool:
-        return self == linked
-
-    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    monkeypatch.setattr(promote, "is_link", lambda path: path == linked)
 
     with pytest.raises(ConfigClickError, match="symlink"):
         _writable_output(Path("golden_sets/search.yml"), project)

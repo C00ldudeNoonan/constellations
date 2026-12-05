@@ -81,6 +81,9 @@ class ProjectDAG:
         self.nodes: dict[str, Node] = {}
         self.predecessors: dict[str, set[str]] = {}
         self.successors: dict[str, set[str]] = {}
+        # Every model, selected or not: a plan reads an unselected ancestor's
+        # configuration to find where its state lives (issue #901).
+        self.models: dict[str, ModelConfig] = {model.name: model for model in models}
 
         for source in sources:
             self._add_node(Node(source.name, NodeKind.SOURCE, frozenset(source.tags)))

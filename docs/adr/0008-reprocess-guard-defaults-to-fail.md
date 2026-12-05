@@ -40,7 +40,14 @@ and `--full-refresh` are the operator saying so; `new` and `full` models never
 trip it. The policy fields are excluded from `code_version`. A `full` model
 keeps no state rows, so a change to its own code is read from the identity
 record of the version it last ran under and roots the same cascade (#840); a
-first run, with no record, is not a change.
+first run, with no record, is not a change. The signal survives a
+separate selection (#901): every model records, after each clean
+run that is not `--new-only`, the version each `full` ancestor last ran under (through its parents' own
+baselines, so a model below an unrun parent does not consume the change), and the plan compares
+that with the ancestor's latest record, so running the changed full model as
+one job and its paid descendants as the next still refuses. A descendant last
+run before the record existed has nothing to compare, so the first edit after
+upgrading goes undetected for it until both have run once.
 
 ## Alternatives considered
 

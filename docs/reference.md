@@ -1506,7 +1506,9 @@ live experiment stays an explicit, budgeted act you run yourself.
    document-level bootstrap intervals, the observed Pareto frontier over
    precision, recall, cold cost and elapsed time, and which candidates clear
    the quality floors on their **lower** bound. It selects the cheapest of
-   those. Frontier members whose intervals overlap are listed as `tied`: the
+   those; equal cost is broken by higher precision, then higher recall, then
+   shorter cold elapsed time, then the name, so the selection is always a
+   frontier member. Frontier members whose intervals overlap are listed as `tied`: the
    frontier describes the sample and is not evidence that one is better.
 3. `validate_holdout` scores only that frozen selection on sources absent from
    development. It never picks a replacement; a failure is reported as failed.

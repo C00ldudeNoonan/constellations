@@ -113,21 +113,6 @@ def test_integer_batch_into_boolean_column_is_refused(adapter) -> None:
 # ── all-null batches ─────────────────────────────────────────────────────────
 
 
-def test_all_null_first_batch_then_text_is_refused(adapter) -> None:
-    """An all-null first batch creates an INTEGER column; a later batch of
-    strings used to be cast into it silently ('12' became 12)."""
-    adapter.materialize_incremental(
-        "t",
-        pl.DataFrame({"id": ["a"], "code": [None]}),
-        key_col="id",
-    )
-    with pytest.raises(AdapterError, match=r"'code' \(target "):
-        adapter.materialize_incremental(
-            "t", pl.DataFrame({"id": ["b"], "code": ["12"]}), key_col="id"
-        )
-    assert _rows(adapter, "SELECT id FROM main.t") == [("a",)]
-
-
 def test_all_null_batch_into_typed_column_is_not_drift(adapter) -> None:
     _seed_amount(adapter)
     adapter.materialize_incremental(
@@ -281,3 +266,26 @@ def test_type_names_in_errors_carry_no_enum_labels(adapter) -> None:
     assert "key column 'id'" in str(key_error.value)
     for error in (value_error, key_error):
         assert sentinel not in str(error.value)
+
+
+# ── an all-null first batch (issue #907, ALE-917) ────────────────────────────
+
+
+def test_all_null_first_batch_creates_a_string_column_a_later_text_batch_fills(
+    adapter: DuckDBAdapter,
+) -> None:
+    """An all-null column was created INTEGER, so the first real text value
+    failed to convert and needed `--full-refresh` or `ignore` (issue #907)."""
+    adapter.materialize_incremental(
+        "t", pl.DataFrame({"id": ["a"], "note": [None]}), key_col="id"
+    )
+    assert adapter.connection.execute("DESCRIBE main.t").fetchall()[1][1] == "VARCHAR"
+
+    adapter.materialize_incremental(
+        "t", pl.DataFrame({"id": ["b"], "note": ["hello"]}), key_col="id"
+    )
+
+    assert _rows(adapter, "SELECT id, note FROM main.t ORDER BY id") == [
+        ("a", None),
+        ("b", "hello"),
+    ]

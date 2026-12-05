@@ -1309,6 +1309,28 @@ class SchemaChangePlan:
     columns_to_add: list[str]
 
 
+def null_columns_as_string(df: pl.DataFrame) -> pl.DataFrame:
+    """`df` with every all-null (`Null` dtype) column cast to a string column.
+
+    A table created from a batch whose column holds no value would otherwise
+    take a type nothing in the data justifies (DuckDB makes it INTEGER), and
+    the first real text value to arrive would then fail to convert and need
+    `--full-refresh` (issue #907, ALE-917). VARCHAR/STRING takes a later value
+    of any scalar type without loss of information at read time. Used only
+    where a table is *created*: a batch loaded into an existing column keeps
+    its own dtype, so a null batch still fits whatever the target declares.
+    """
+    # Imported here, not at module level: this module is imported to validate a
+    # project, which must not load a dataframe library (see the TYPE_CHECKING
+    # note above).
+    import polars
+
+    nulls = [name for name, dtype in df.schema.items() if dtype == polars.Null]
+    if not nulls:
+        return df
+    return df.with_columns(polars.col(name).cast(polars.String) for name in nulls)
+
+
 @dataclass(frozen=True)
 class TypeDrift:
     """One column whose staged type differs from the target's.

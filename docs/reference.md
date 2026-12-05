@@ -2479,7 +2479,9 @@ incremental publish touches the target, each column both sides share is
 compared: the same type under any alias (`VARCHAR`/`TEXT`, `TIMESTAMP` at any
 precision) and a lossless widening (integers into a float or decimal column, a
 date into a timestamp) pass; anything else is a type change. An all-null column
-in the batch is not compared, since it carries no value to coerce.
+in the batch is not compared, since it carries no value to coerce. A table created from a batch with an all-null column gets a text
+(`VARCHAR`/`STRING`) column for it, so the first real value of any type can
+be loaded later without `--full-refresh`.
 
 | Policy | A non-key column changes type | The key column changes type |
 |---|---|---|

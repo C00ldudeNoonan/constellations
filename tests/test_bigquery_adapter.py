@@ -6844,3 +6844,25 @@ def test_a_dotted_project_id_round_trips_to_the_storage_read_table(
     assert adapter._bqstorage_client.sessions == [
         ("projects/example.com:proj/datasets/ds/tables/chunks", 1)
     ]
+
+
+def test_incremental_first_load_types_an_all_null_column_as_string() -> None:
+    """The first load creates the table, so an all-null column must be STRING
+    rather than an inferred INT64 a later text value cannot fill (#907)."""
+    client = _FakeClient()
+    adapter = _adapter(client)
+    df = pl.DataFrame({"id": ["a"], "note": [None]})
+    assert df.schema["note"] == pl.Null
+    adapter.materialize_incremental("docs", df, key_col="id")
+
+    loaded = pl.read_parquet(io.BytesIO(client.loads[0][0]))
+    assert loaded.schema["note"] == pl.String
+
+
+def test_full_refresh_types_an_all_null_column_as_string() -> None:
+    client = _FakeClient()
+    adapter = _adapter(client)
+    adapter.materialize_full("docs", pl.DataFrame({"id": ["a"], "note": [None]}))
+
+    loaded = pl.read_parquet(io.BytesIO(client.loads[0][0]))
+    assert loaded.schema["note"] == pl.String

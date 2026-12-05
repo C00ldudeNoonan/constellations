@@ -45,6 +45,7 @@ from .graph_export import (
 )
 from .graph_graphiti import read_records, require_graphiti, to_model
 from .optional_dependencies import OptionalDependencyError
+from .paths import is_link
 
 
 class GraphLoadError(Exception):
@@ -106,7 +107,7 @@ def _read_shard(export_dir: Path, kind: str, entry: dict[str, Any]) -> bytes:
         return b""
     path = _shard_path(export_dir, kind, entry["shard"], "graphiti")
     for part in (export_dir / kind, path.parent, path):
-        if part.is_symlink():
+        if is_link(part):
             raise GraphLoadError(f"{part} is a symlink; the load never follows symlinks")
     if not path.is_file():
         raise GraphLoadError(

@@ -31,6 +31,7 @@ from ..config.model import MLConfig, ModelConfig
 from ..config.project import ProjectConfig
 from ..hashing import HASH_DIGEST_SIZE
 from ..ml_contracts import MLContractError, validate_persisted_ml_options
+from ..paths import is_link
 from .contracts import ClassifierProvider, FeatureProvider
 
 ARTIFACT_SCHEMA_VERSION = 2
@@ -350,11 +351,11 @@ def _publish_staged_artifact(publication: ClassicMLArtifactPublication) -> None:
     final_path = publication.final_path
     staged_path = publication.staged_path
     registry_path = publication.registry_path
-    if not staged_path.is_dir() or staged_path.is_symlink():
+    if not staged_path.is_dir() or is_link(staged_path):
         raise ClassicMLArtifactError(
             f"staged artifact is missing or invalid at {staged_path}"
         )
-    if final_path.is_symlink() or (final_path.exists() and not final_path.is_dir()):
+    if is_link(final_path) or (final_path.exists() and not final_path.is_dir()):
         raise ClassicMLArtifactError(
             f"artifact path is not a regular directory: {final_path}"
         )
@@ -563,7 +564,7 @@ def _exclusive_file_lock(path: Path) -> Iterator[None]:
 
 
 def _remove_path(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
+    if is_link(path) or path.is_file():
         path.unlink(missing_ok=True)
     elif path.exists():
         shutil.rmtree(path)

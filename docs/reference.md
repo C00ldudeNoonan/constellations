@@ -210,7 +210,13 @@ sources:
 `external: true` permits the declared source root outside the project. It does
 not permit pattern traversal or symlinked source files. A Windows directory
 junction (any reparse point that redirects to another path) counts as a symlink:
-it is refused where a symlink is refused and skipped where one is skipped. Local discovery hashes
+it is refused where a symlink is refused and skipped where one is skipped. The same
+holds wherever a directory is walked or written through: `stel clean`'s target
+path and its `docs/`, `artifacts/` and `manifests/` directories, prompt
+directories, the golden-set and `stel promote` output paths, graph export and
+`graph-load` shard directories, ML artifact publication, and the dbt `models/`
+tree `stel suggest` edits. A guard on a single file needs no such check, because
+a junction is a directory and fails the regular-file test beside it. Local discovery hashes
 through no-follow file descriptors where the platform supports them; fetches
 are verified snapshots in per-run scratch space, so a path swap after discovery
 does not change the bytes sent to a parser or remote model.
@@ -1200,6 +1206,13 @@ how many lines it holds; if any are dropped, the count is printed before the
 rest rather than silently swallowed. `run --threads N` runs independent models
 concurrently, so it falls back to the plain log-line channel even on a TTY
 (parallel bars on one terminal would interleave).
+
+Under `--threads N` models share one warehouse connection behind a lock. The
+lock covers every adapter call, the opening and closing of a table snapshot or
+a paged state reader, and an explicit `validate_unchanged()` on a snapshot.
+Reading pages and batches afterwards runs on the reader's own DuckDB cursor, a
+separate session that the engine lets another thread use concurrently, so a
+long streaming stage does not block other models (issue #923).
 
 `--json` is the machine path and goes quiet: the payload on stdout is the whole
 output, with no ledger on stderr. Add `-v` alongside it to get the log channel
@@ -2500,10 +2513,18 @@ it is stored as text. The key column is still refused.
 The key is refused under every policy because a key compared across two types
 matches differently than it was stored (`'01'` and `1`), so the replace step
 would leave duplicates or delete a row the batch did not name. Run with
-`--full-refresh` to rebuild the target under the new type. DuckDB compares
-DataFrame and SQL incremental batches; BigQuery compares SQL incremental
-batches, and its DataFrame loads rely on the load job rejecting an
-incompatible column.
+`--full-refresh` to rebuild the target under the new type. DuckDB and
+BigQuery compare DataFrame and SQL incremental batches alike, before any write.
+
+On BigQuery a DataFrame batch's type comes from its polars dtype (integers are
+`INT64`, floats `FLOAT64`, a naive datetime `DATETIME`, a timezone-aware one
+`TIMESTAMP`, a decimal `NUMERIC`), compared with the target's column type under
+the same rules as above, with one difference from DuckDB: a scalar batch column
+into a `STRING` column is a type change, not stored as text. What the
+comparison leaves out is left to BigQuery: a nested (`STRUCT`) or repeated
+column, and a dtype with no BigQuery type (a `BIGNUMERIC`-sized decimal, a
+duration). BigQuery rejects a changed shape on those at load or MERGE time,
+after the staging load, with its own error.
 
 #### Enum fields: declare the label set once
 
@@ -3107,6 +3128,14 @@ run keeps successful earlier publications and their state, and the re-run picks
 up the remainder. With BigQuery `append_new_columns`, schema addition happens
 before the `MERGE`; a failed merge preserves all rows but can leave the new,
 nullable column in place.
+On DuckDB the schema addition runs inside the publish transaction for every
+incremental kind, so a failed merge leaves neither rows nor columns behind
+(issue #923). An extraction publish on an adapter with transactions
+(DuckDB) commits its rows and their state in one transaction; a crash can no
+longer leave published rows with no state, which source-deletion
+reconciliation, reading state alone, could never remove. A warehouse error
+while advancing or deleting extraction state fails the model, and `stel build`
+skips its descendants, rather than aborting the invocation.
 
 By default (`publish_every: 1`) every flush publishes on its own, so on
 BigQuery a run of many small flushes issues one billed `MERGE` per flush.
@@ -4472,6 +4501,15 @@ Filters are repeatable `FIELD OP VALUE` triples. Operators are `eq`, `ne`,
 JSON array. Values are parsed against the attribute's declared type, and only
 attributes with `filter_role: user` can be supplied by a caller. Multiple
 filters are combined with AND.
+
+Both retrieval stores answer a filter the same way (#922, ADR-0073). A float
+`-0.0` is treated as `0.0`, so `score ge 0` keeps a row holding `-0.0` on
+DuckDB and LanceDB alike. A string value may be empty but may not contain a NUL
+character, and an integer value must fit in 64 bits; anything else is refused
+before a store is queried, with the same message whichever store is configured.
+An integer too large for a `float` attribute is the same invalid-value refusal.
+Attribute names are quoted for the store, so one named `null`, `exists` or
+`current_date` filters its own column.
 
 An `array[string]` attribute holds a list per row, so it is filtered by
 overlap and `array_contains_any` is the only operator accepted for it — the

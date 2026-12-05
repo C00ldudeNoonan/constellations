@@ -68,7 +68,7 @@ from .manifest import (
     compute_modified_models,
     is_target_manifest_name,
 )
-from .paths import resolve_within_project
+from .paths import is_link, resolve_within_project
 from .plan import (
     ModelPlan,
     plan_models,
@@ -1833,7 +1833,7 @@ def clean_project(
     current = project_root
     for part in lexical_parts:
         current /= part
-        if current.is_symlink():
+        if is_link(current):
             raise RunError(
                 f"Refusing to clean target path with symlink component {current}."
             )
@@ -1854,7 +1854,7 @@ def clean_project(
 
     for dirname in ("docs", "artifacts"):
         artifact_dir = target_dir / dirname
-        if artifact_dir.is_symlink():
+        if is_link(artifact_dir):
             raise RunError(f"Refusing to clean symlinked artifact {artifact_dir}.")
         if artifact_dir.exists():
             if not artifact_dir.is_dir():
@@ -1881,7 +1881,7 @@ def _clean_target_manifests(target_dir: Path) -> None:
     `target_manifest_path` names them are (issue #760).
     """
     manifests_dir = target_dir / TARGET_MANIFESTS_DIRNAME
-    if manifests_dir.is_symlink():
+    if is_link(manifests_dir):
         raise RunError(f"Refusing to clean symlinked artifact {manifests_dir}.")
     if not manifests_dir.is_dir():
         return

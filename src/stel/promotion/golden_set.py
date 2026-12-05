@@ -43,6 +43,7 @@ from typing import Any
 import polars as pl
 
 from ..config import load_project
+from ..paths import is_link
 from ..transforms import TransformContext
 from .contract import GoldenSetFile, PromotionError, load_golden_set
 
@@ -135,7 +136,7 @@ def _golden_set_path(raw: str, project_dir: Path) -> Path:
     walked = root
     for part in candidate.relative_to(root).parts:
         walked = walked / part
-        if walked.is_symlink():
+        if is_link(walked):
             raise PromotionError(
                 f"golden_set `path: {raw}` is reached through a symlink "
                 f"({walked}); the reviewed promotion artifact must be a real "

@@ -71,6 +71,7 @@ from .config.vocabulary import Vocabulary, VocabularyTerm, declared_terms
 from .graph_graphiti import group_id_for, require_graphiti, serialize_document
 from .graph_rdf import RDF_FORMATS, require_rdflib, serialize_rows
 from .optional_dependencies import OptionalDependencyError
+from .paths import is_link
 
 GRAPH_EXPORT_SCHEMA = "stel.graph_export/v3"
 GRAPH_MANIFEST_FILENAME = "graph_manifest.json"
@@ -696,14 +697,14 @@ def _refuse_symlinked_trees(output_dir: Path) -> None:
     or the scratch directory is a symlink: every path below them would lead
     outside the export."""
     stage = output_dir / _STAGE_DIRNAME
-    if stage.is_symlink() or (stage.exists() and not stage.is_dir()):
+    if is_link(stage) or (stage.exists() and not stage.is_dir()):
         raise GraphExportError(
             f"{stage} is a symlink or not a directory; the export never follows symlinks. "
             "Remove it or export to another directory"
         )
     for kind in (NODES_DIRNAME, EDGES_DIRNAME):
         base = output_dir / kind
-        if base.is_symlink():
+        if is_link(base):
             raise GraphExportError(
                 f"{base} is a symlink; the export never follows symlinks. "
                 "Remove it or export to another directory"
@@ -711,7 +712,7 @@ def _refuse_symlinked_trees(output_dir: Path) -> None:
         if not base.is_dir():
             continue
         for prefix in base.iterdir():
-            if _PREFIX_NAME.fullmatch(prefix.name) and prefix.is_symlink():
+            if _PREFIX_NAME.fullmatch(prefix.name) and is_link(prefix):
                 raise GraphExportError(
                     f"{prefix} is a symlink; the export never follows symlinks. "
                     "Remove it or export to another directory"

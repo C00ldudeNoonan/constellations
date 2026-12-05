@@ -99,6 +99,7 @@ from .base import (
     TableReadRequest,
     TableReadSnapshot,
     TableSnapshotGenerationChangedError,
+    TypeDrift,
     WarehouseAdapter,
     WarehouseCapability,
     WarehouseIdentity,
@@ -820,6 +821,35 @@ _BQ_INT_DTYPES = (
     pl.UInt32,
     pl.UInt64,
 )
+
+
+def _bq_scalar_type(dtype: pl.DataType) -> str | None:
+    """The BigQuery type of a scalar polars dtype, or None when it has none
+    (a nested dtype, an all-null column, a duration, a decimal wider than
+    NUMERIC). Checks membership rather than raising, so a caller that skips
+    unsupported dtypes cannot also skip an unexpected failure (issue #921)."""
+    if isinstance(dtype, pl.Datetime):
+        return "TIMESTAMP" if dtype.time_zone is not None else "DATETIME"
+    if isinstance(dtype, pl.Decimal):
+        precision = dtype.precision if dtype.precision is not None else 38
+        return "NUMERIC" if precision <= 38 and dtype.scale <= 9 else None
+    if isinstance(dtype, pl.Enum):
+        return "STRING"
+    if dtype == pl.Boolean:
+        return "BOOL"
+    if dtype in _BQ_INT_DTYPES:
+        return "INT64"
+    if dtype in (pl.Float32, pl.Float64):
+        return "FLOAT64"
+    if dtype in (pl.String, pl.Categorical):
+        return "STRING"
+    if dtype == pl.Date:
+        return "DATE"
+    if dtype == pl.Time:
+        return "TIME"
+    if dtype == pl.Binary:
+        return "BYTES"
+    return None
 
 
 class BigQueryWarehouseOptions(BaseModel):
@@ -3328,6 +3358,37 @@ class BigQueryAdapter(WarehouseAdapter):
     # support CREATE OR REPLACE, so they need explicit column DDL. These helpers
     # build the column list and the `WITH CONNECTION … OPTIONS(…)` suffix.
 
+    def _dataframe_type_drift(
+        self, existing_table: Any, df: pl.DataFrame
+    ) -> list[TypeDrift]:
+        """Columns of a DataFrame batch whose BigQuery type the target cannot
+        take (issue #921, ALE-916), compared before any write.
+
+        A DataFrame batch is loaded to a staging table and MERGEd into the
+        target, so nothing else compares types ahead of the write: BigQuery
+        coerces an integer into a FLOAT64 column silently and fails the MERGE
+        on the rest with its own message, after the staging load. The batch's
+        type is derived from its polars dtype by the map Iceberg DDL uses.
+        Only scalar columns on both sides are compared: an all-null column
+        carries no value, and a nested or repeated column (or a dtype with no
+        BigQuery type) is left to the load job, which checks mode and shape."""
+        if existing_table is None:
+            return []
+        existing_types = {
+            str(f.name): str(f.field_type)
+            for f in existing_table.schema
+            if getattr(f, "mode", "NULLABLE") != "REPEATED"
+            and str(f.field_type).upper() not in ("RECORD", "STRUCT")
+        }
+        staged_types: dict[str, str] = {}
+        for name, dtype in df.schema.items():
+            scalar = _bq_scalar_type(dtype)
+            if scalar is not None:
+                staged_types[name] = scalar
+        return find_type_drift(
+            existing_types, staged_types, bigquery_types_compatible, skip=()
+        )
+
     def _bq_column_type(self, dtype: pl.DataType) -> str:
         """The BigQuery column type for a polars dtype, for explicit Iceberg DDL.
         Raises ValueError for dtypes BigQuery Iceberg cannot represent."""
@@ -3345,8 +3406,6 @@ class BigQueryAdapter(WarehouseAdapter):
                     "nested arrays are not supported in a BigQuery Iceberg column"
                 )
             return f"ARRAY<{self._bq_column_type(inner)}>"
-        if isinstance(dtype, pl.Datetime):
-            return "TIMESTAMP" if dtype.time_zone is not None else "DATETIME"
         if isinstance(dtype, pl.Decimal):
             precision = dtype.precision if dtype.precision is not None else 38
             if precision > 38 or dtype.scale > 9:
@@ -3354,23 +3413,9 @@ class BigQueryAdapter(WarehouseAdapter):
                     f"decimal(precision={precision}, scale={dtype.scale}) exceeds "
                     "BigQuery NUMERIC; BIGNUMERIC is not supported on Iceberg tables"
                 )
-            return "NUMERIC"
-        if isinstance(dtype, pl.Enum):
-            return "STRING"
-        if dtype == pl.Boolean:
-            return "BOOL"
-        if dtype in _BQ_INT_DTYPES:
-            return "INT64"
-        if dtype in (pl.Float32, pl.Float64):
-            return "FLOAT64"
-        if dtype in (pl.String, pl.Categorical):
-            return "STRING"
-        if dtype == pl.Date:
-            return "DATE"
-        if dtype == pl.Time:
-            return "TIME"
-        if dtype == pl.Binary:
-            return "BYTES"
+        scalar = _bq_scalar_type(dtype)
+        if scalar is not None:
+            return scalar
         raise ValueError(
             f"polars dtype {dtype} has no BigQuery Iceberg column type "
             "(unsupported: Duration/INTERVAL, JSON, Object, or an all-null column)"
@@ -4029,16 +4074,13 @@ class BigQueryAdapter(WarehouseAdapter):
             raise AdapterError(
                 f"Incremental target '{table}' is missing key column '{key_col}'"
             )
-        # Types are not compared on a DataFrame load: the Parquet load job
-        # rejects an incompatible column server-side rather than coercing it
-        # (issue #842 covers the DuckDB `INSERT ... BY NAME` and SQL paths).
         plan = plan_schema_change(
             existing,
             list(df.columns),
             on_schema_change,
             table,
-            type_drift=(),
-            key_col=None,
+            type_drift=self._dataframe_type_drift(existing_table, df),
+            key_col=key_col,
         )
         allow_field_addition = plan.allow_field_addition
         if plan.columns_to_load != list(df.columns):
@@ -4646,8 +4688,10 @@ SELECT deleted_count;
                 list(new_rows.columns),
                 on_schema_change,
                 table,
-                type_drift=(),
-                key_col=None,
+                type_drift=self._dataframe_type_drift(
+                    self._existing_table(table), new_rows
+                ),
+                key_col=child_key,
             )
             if plan.columns_to_load != list(new_rows.columns):
                 load_df = new_rows.select(plan.columns_to_load)

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from click.exceptions import ClickException
 
+from stel.cli_services import watch as watch_service
 from stel.cli_services.context import (
     ConfigClickError,
     load_project_or_click,
@@ -136,8 +137,6 @@ def test_watch_reruns_for_an_edit_made_during_the_first_run(
     The baseline used to be snapshotted after the first run, so the edit was
     already in it and never differed from it.
     """
-    from stel.cli_services import watch as watch_service
-
     project = tmp_path / "proj"
     shutil.copytree(
         example_project_dir,

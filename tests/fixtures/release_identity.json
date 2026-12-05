@@ -166,7 +166,7 @@
     {
       "case": "backend:llm",
       "field": "extraction.backend_implementation",
-      "reason": "#923 added WarehouseAdapter.materialize_incremental_with_state and TableReadSnapshot.guard_validation to adapters/base.py and changed adapters/serialized.py, which the llm backend's source fingerprint covers; no llm output changes, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
+      "reason": "Two changes to adapters/base.py, which the llm backend's source fingerprint covers; no llm output changes. #923 added WarehouseAdapter.materialize_incremental_with_state and TableReadSnapshot.guard_validation and changed adapters/serialized.py; #920 reworded the writer_claim() docstring. After upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
     }
   ]
 }

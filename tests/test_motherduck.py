@@ -11,11 +11,14 @@ credential-gated integration test exercises a real round-trip when
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
+from click.testing import CliRunner, Result
 
 from stel.adapters import AdapterError, create_adapter, parse_warehouse_config
 from stel.adapters.duckdb import DuckDBAdapter, DuckDBWarehouseConfig
+from stel.cli import cli
 from stel.credentials import CredentialReference
 
 
@@ -172,6 +175,41 @@ def test_connect_without_token_lets_duckdb_read_its_own_env(
 
 
 # ─── credential-gated integration ───────────────────────────────────────────
+
+
+# --- writer coordination (#920, ADR-0074) -----------------------------------
+
+
+def _writer_claim_cli(tmp_path: Path, path: str, *words: str) -> Result:
+    (tmp_path / "stel_project.yml").write_text(
+        "name: claim\nprofile: claim\n", encoding="utf-8"
+    )
+    (tmp_path / "profiles.yml").write_text(
+        "claim:\n  target: prod\n  outputs:\n    prod:\n      warehouse:\n"
+        f"        type: duckdb\n        path: {path}\n",
+        encoding="utf-8",
+    )
+    args = ["writer-claim", "--project-dir", str(tmp_path), "--profiles-dir", str(tmp_path)]
+    return CliRunner().invoke(cli, [*args, *words])
+
+
+def test_writer_claim_cli_says_motherduck_has_no_claim(tmp_path: Path) -> None:
+    """#920: `md:` has no claim, and the refusal must not just say "BigQuery"."""
+    result = _writer_claim_cli(tmp_path, "md:economic_data", "status")
+    assert result.exit_code != 0
+    assert "MotherDuck" in result.output and "one" in result.output
+    local = _writer_claim_cli(tmp_path, "./target/x.duckdb", "status")
+    assert local.exit_code != 0
+    assert "MotherDuck" not in local.output
+    assert "requires a BigQuery target" in local.output
+
+
+def test_motherduck_writer_claim_is_a_no_op_that_runs_no_sql() -> None:
+    """#920: the claim is documented as absent, so it must not touch the warehouse."""
+    adapter = create_adapter(_md_config())
+    assert isinstance(adapter, DuckDBAdapter)
+    with adapter.writer_claim():
+        assert adapter._con is None  # nothing connected, no claim table created
 
 
 @pytest.mark.skipif(

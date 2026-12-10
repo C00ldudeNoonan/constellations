@@ -84,6 +84,7 @@ history (issue #311).
 | [0072](0072-precision-at-k-divides-by-k-not-by-the-results-returned.md) | `precision@k` divides by k, not by the number of results returned | accepted |
 | [0073](0073-search-filters-are-normalised-once-before-either-store-sees-them.md) | Search filters are normalised once, before either store sees them | accepted |
 | [0074](0074-motherduck-is-single-writer-by-operator-discipline.md) | MotherDuck gets no writer claim; one writer per database is the operator's discipline | accepted |
+| [0075](0075-the-snowflake-adapter-declares-only-what-a-live-account-has-shown.md) | The Snowflake adapter declares only what a live account has shown; a scoping record | proposed |
 
 ## When to write one
 

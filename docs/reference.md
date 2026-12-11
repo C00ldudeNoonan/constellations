@@ -134,7 +134,7 @@ not published before its judge fails.
 | **Materialization**  | `full` (always replace) or `incremental` (skip unchanged input on re-runs).      |
 | **Tests**          | `not_null`, `unique`, `min_rows`, custom Python — with `severity: warn` if you want.|
 | **Profile**        | Warehouse + LLM + embedding-provider config, swappable per `--target dev|prod`. No credentials in models. |
-| **Artifacts**      | `target/manifest.json` (latest compile, run, or build) and `target/manifests/` (one per target, used by MCP), `target/run_results.json`, `target/sources.yml` (for dbt). |
+| **Artifacts**      | `target/manifest.json` (latest compile, run, or build) and `target/manifests/` (one per target, used by MCP), `target/run_results.json`, `target/runs/*.jsonl` (one event file per `run`/`build`), `target/sources.yml` (for dbt). |
 
 ## Backends
 
@@ -230,8 +230,8 @@ profiles file must be a regular file; pass `--profiles-dir` when intentionally
 using an operator-managed symlink.
 
 `stel clean` removes only known local artifacts under `target-path`
-(`manifest.json`, `run_results.json`, generated `sources.yml`, `docs/`, and
-classic-ML `artifacts/`). It preserves configured warehouse/cache files and
+(`manifest.json`, `run_results.json`, generated `sources.yml`, `docs/`, the
+`runs/*.jsonl` event files, and classic-ML `artifacts/`). It preserves configured warehouse/cache files and
 unknown files, never calls an adapter-level database/schema/dataset reset,
 rejects project-root or source/model/transform overlap, and refuses symlinked
 paths. There is no `--force` option.
@@ -7494,6 +7494,36 @@ run results under `target-path`:
   token accounting in `metrics` (API calls, cache hits, input/output/cache
   tokens, and `estimated_cost_usd` when the profile sets `pricing:`).
   `run`/`build` also accept `--json` to print this payload to stdout.
+  `metadata.invocation_id` (additive, ALE-1007) is the id of the invocation
+  that wrote it: the same id is on the run-event file's lines and in the
+  warehouse run log's `invocation_id`, so the three can be joined. It is
+  `null` only when a caller of `write_run_results` supplied none.
+
+- **`runs/<started_at>-<invocation_id>.jsonl`** — the run-event file
+  (`schema_version: 1`, ALE-1007, ADR-0076), written by `stel run`, `stel
+  build` and each re-run of `run --watch`, at the default, `-v` and `--json`
+  levels, one JSON object per line and flushed as it is written, so another
+  process can follow a run that has not finished (nothing else is durable
+  until it ends, and on DuckDB the warehouse cannot be opened while the run
+  holds it). Every line carries `schema_version`, `event`, `invocation_id` and
+  `ts`. Events: `run_started` (`command`, `started_at`, `pid`, `host`,
+  `target`, `warehouse`, `models_selected`, `models_in_project`,
+  `model_names`), `source_discovered` (`source`, `documents`),
+  `model_started` (`model`, `kind`), `model_progress` (`model`, `kind`,
+  `done`, `total`; at most one per model per second), `model_finished`
+  (`model`, `kind`, `rows`, `duration_seconds`, `status`, `failed`),
+  `model_skipped` (`model`, `reason`) and `run_finished` (`ok`, `errored`,
+  `skipped`). It mirrors the ledger: names, kinds, counts, durations and
+  statuses, and never `detail()` text, publication messages, error message
+  text, credentials or document content. A run that crashes leaves a file
+  with no `run_finished`; `pid` and `host` let a reader on the same machine
+  show whether the writer is still alive, for display only (ADR-0019). The
+  newest 20 files are kept (the oldest is removed when a new one is created),
+  `stel clean` removes them, and a file is created only once a run actually
+  starts, so a command refused by validation leaves none. A write failure
+  stops the file with one warning and never fails the run. The default stderr
+  ledger is unchanged (there is no "started" line). A new key on an event is
+  additive within version 1; a removed or renamed one is version 2.
 
   `embed:` and `search:` models add **wall-clock attribution** to `metrics`,
   as `seconds_<phase>` — for embed, `provider` (time waiting on the embedding

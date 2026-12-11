@@ -1548,6 +1548,7 @@ def run(
     from .cli_services.context import ConfigClickError
     from .cli_services.watch import run_watch as _run_watch
     from .manifest import write_run_results
+    from .run_events import new_invocation_id, record_run_events
     from .runner import RunError, run_project
     project_dir: Path = ctx.obj["project_dir"]
     profiles_dir = ctx.obj["profiles_dir"]
@@ -1593,26 +1594,29 @@ def run(
         return
 
     start = time.monotonic()
+    invocation_id = new_invocation_id()
     try:
-        results = run_project(
-            project_dir,
-            full_refresh=full_refresh,
-            reprocess_all=reprocess_all,
-            select=select,
-            exclude=exclude,
-            target=target,
-            profiles_dir=profiles_dir,
-            threads=threads,
-            state=state,
-            source_filter=source_filter,
-            read_filter=read_filter,
-            new_only=new_only,
-            deletion_approvals=deletion_approvals,
-            accept_reprocess=accept_reprocess,
-            accept_cost=accept_cost,
-            confirm_cost=_cost_confirmation(json_output),
-            persist_manifest=True,
-        )
+        with record_run_events(project_dir, command="run", invocation_id=invocation_id):
+            results = run_project(
+                project_dir,
+                full_refresh=full_refresh,
+                reprocess_all=reprocess_all,
+                select=select,
+                exclude=exclude,
+                target=target,
+                profiles_dir=profiles_dir,
+                threads=threads,
+                state=state,
+                source_filter=source_filter,
+                read_filter=read_filter,
+                new_only=new_only,
+                deletion_approvals=deletion_approvals,
+                accept_reprocess=accept_reprocess,
+                accept_cost=accept_cost,
+                confirm_cost=_cost_confirmation(json_output),
+                persist_manifest=True,
+                invocation_id=invocation_id,
+            )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
     except (RunError, AdapterError) as e:
@@ -1627,6 +1631,7 @@ def run(
         profiles_dir=profiles_dir,
         invocation="run",
         elapsed_seconds=elapsed,
+        invocation_id=invocation_id,
     )
 
     if json_output:
@@ -1846,6 +1851,7 @@ def build(
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
     from .manifest import write_run_results
+    from .run_events import new_invocation_id, record_run_events
     from .runner import RunError, build_project
     project_dir: Path = ctx.obj["project_dir"]
     profiles_dir = ctx.obj["profiles_dir"]
@@ -1853,26 +1859,29 @@ def build(
     deletion_approvals = _parse_deletion_approvals(deletion_approval_args)
     _configure_output(verbose, diagnostics_file=diagnostics_file, json_output=json_output)
     start = time.monotonic()
+    invocation_id = new_invocation_id()
     try:
-        result = build_project(
-            project_dir,
-            full_refresh=full_refresh,
-            reprocess_all=reprocess_all,
-            select=select,
-            exclude=exclude,
-            target=target,
-            profiles_dir=profiles_dir,
-            threads=threads,
-            store_failures=store_failures,
-            state=state,
-            source_filter=source_filter,
-            read_filter=read_filter,
-            deletion_approvals=deletion_approvals,
-            accept_reprocess=accept_reprocess,
-            accept_cost=accept_cost,
-            confirm_cost=_cost_confirmation(json_output),
-            persist_manifest=True,
-        )
+        with record_run_events(project_dir, command="build", invocation_id=invocation_id):
+            result = build_project(
+                project_dir,
+                full_refresh=full_refresh,
+                reprocess_all=reprocess_all,
+                select=select,
+                exclude=exclude,
+                target=target,
+                profiles_dir=profiles_dir,
+                threads=threads,
+                store_failures=store_failures,
+                state=state,
+                source_filter=source_filter,
+                read_filter=read_filter,
+                deletion_approvals=deletion_approvals,
+                accept_reprocess=accept_reprocess,
+                accept_cost=accept_cost,
+                confirm_cost=_cost_confirmation(json_output),
+                persist_manifest=True,
+                invocation_id=invocation_id,
+            )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
     except (RunError, AdapterError) as e:
@@ -1896,6 +1905,7 @@ def build(
         skipped=result.skipped,
         elapsed_seconds=elapsed,
         test_failures=test_failures,
+        invocation_id=invocation_id,
     )
 
     failed_tests = sum(1 for t in result.test_results if t.status == "fail")

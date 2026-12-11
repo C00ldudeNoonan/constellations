@@ -7,7 +7,6 @@ import os
 import shutil
 import threading
 import time
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -86,6 +85,7 @@ from .profile import (
 from .progress import get_reporter
 from .read_filters import parse_read_filters
 from .reprocess_guard import format_refusals, guard_reprocess
+from .run_events import RUN_EVENTS_DIRNAME, clean_run_events, new_invocation_id
 from .search_groups import model_partition_predicates
 from .sources import SourceError, get_document_source
 from .versioning import compute_model_code_version
@@ -254,6 +254,7 @@ def run_project(
     accept_cost: bool = False,
     confirm_cost: CostConfirmation | None = None,
     persist_manifest: bool = False,
+    invocation_id: str | None = None,
 ) -> list[ModelRunResult]:
     """Execute selected models; CLI callers also persist the captured manifest."""
     if new_only and (full_refresh or reprocess_all or deletion_approvals):
@@ -484,7 +485,7 @@ def run_project(
             resolved.run_log,
             run_log_rows(
                 [*results, *skipped_results],
-                invocation_id=uuid.uuid4().hex,
+                invocation_id=invocation_id or new_invocation_id(),
                 started_at=started_at,
                 completed_at=datetime.now(UTC).isoformat(),
                 profile_target=resolved.target_name,
@@ -523,6 +524,7 @@ def build_project(
     accept_cost: bool = False,
     confirm_cost: CostConfirmation | None = None,
     persist_manifest: bool = False,
+    invocation_id: str | None = None,
 ) -> BuildResult:
     """Run + test each model in dependency order. A model whose run errors or
     whose tests hard-fail blocks all its descendants, which are reported as
@@ -791,7 +793,7 @@ def build_project(
             resolved.run_log,
             run_log_rows(
                 [*out.run_results, *skipped_results],
-                invocation_id=uuid.uuid4().hex,
+                invocation_id=invocation_id or new_invocation_id(),
                 started_at=started_at,
                 completed_at=datetime.now(UTC).isoformat(),
                 profile_target=resolved.target_name,
@@ -1464,6 +1466,7 @@ def _run_model(
 ) -> ModelRunResult:
     kind = _model_kind_label(model)
     log.info("starting %s (%s)", model.name, kind)
+    get_reporter().model_started(model.name, kind)
     started_at = datetime.now(UTC).isoformat()
     start = time.monotonic()
     # The unchanged-scan skip (issue #611), two tiers. `state` is cheap (one
@@ -1864,6 +1867,11 @@ def clean_project(
             shutil.rmtree(artifact_dir)
 
     _clean_target_manifests(target_dir)
+    if is_link(target_dir / RUN_EVENTS_DIRNAME):
+        raise RunError(
+            f"Refusing to clean symlinked artifact {target_dir / RUN_EVENTS_DIRNAME}."
+        )
+    clean_run_events(target_dir)
 
     try:
         target_dir.rmdir()

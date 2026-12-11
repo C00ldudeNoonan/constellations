@@ -252,6 +252,7 @@ def build_run_results(
     skipped: list[str] | None = None,
     elapsed_seconds: float | None = None,
     test_failures: dict[str, list[str]] | None = None,
+    invocation_id: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the run_results.json payload: run-level metadata (target,
     counts, status) plus per-model status and the fully-qualified relation each
@@ -314,6 +315,9 @@ def build_run_results(
         RUN_RESULTS_VERSION_KEY: distribution_version(),
         "generated_at": _now(),
         "invocation": invocation,
+        # Joins this payload to the run-event file and the warehouse run log
+        # (ALE-1007). None when a caller did not mint one.
+        "invocation_id": invocation_id,
         "status": overall,
         "elapsed_seconds": elapsed_seconds,
         "target": target_block,
@@ -339,6 +343,7 @@ def write_run_results(
     skipped: list[str] | None = None,
     elapsed_seconds: float | None = None,
     test_failures: dict[str, list[str]] | None = None,
+    invocation_id: str | None = None,
 ) -> Path:
     project, _, _ = load_project(project_dir)
     target_dir = (project_dir / project.target_path).resolve()
@@ -352,6 +357,7 @@ def write_run_results(
         skipped=skipped,
         elapsed_seconds=elapsed_seconds,
         test_failures=test_failures,
+        invocation_id=invocation_id,
     )
     out = target_dir / RUN_RESULTS_FILENAME
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")

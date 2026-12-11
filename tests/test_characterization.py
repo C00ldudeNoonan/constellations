@@ -58,6 +58,7 @@ _EXPECTED_METADATA_KEYS = {
     "dbt_ml_version",
     "generated_at",
     "invocation",
+    "invocation_id",
     "status",
     "elapsed_seconds",
     "target",

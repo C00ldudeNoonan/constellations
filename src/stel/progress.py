@@ -33,12 +33,13 @@ reporter argument through every executor.
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from types import TracebackType
 from typing import Any, Protocol, Self, TextIO
 
@@ -79,6 +80,7 @@ class ProgressReporter(Protocol):
     ) -> None: ...
     def source_discovered(self, source_name: str, count: int) -> None: ...
     def model_task(self, model_name: str, kind: str, total: int) -> ProgressTask: ...
+    def model_started(self, model_name: str, kind: str) -> None: ...
     def model_finished(
         self,
         model_name: str,
@@ -128,6 +130,9 @@ class _NullReporter:
 
     def model_task(self, model_name: str, kind: str, total: int) -> ProgressTask:
         return _NullTask()
+
+    def model_started(self, model_name: str, kind: str) -> None:
+        return
 
     def model_finished(
         self,
@@ -320,6 +325,12 @@ class _TerminalReporter:
             self._echo(f"{label}: 0 documents (nothing to process)")
         return _TerminalTask(label, total, self._stream, reporter=self)
 
+    def model_started(self, model_name: str, kind: str) -> None:
+        # The ledger reports a model when it finishes, and its text is parsed by
+        # astrolabe, so a "started" line is not added here (ALE-1007). The event
+        # exists for the run-event file, which reaches it through the fan-out.
+        return
+
     def model_finished(
         self,
         model_name: str,
@@ -382,6 +393,110 @@ class _TerminalReporter:
         self._defer_or_echo(message)
 
 
+class _FanOutTask:
+    """Advances every wrapped task, entering and leaving them together."""
+
+    def __init__(self, tasks: Sequence[ProgressTask]) -> None:
+        self._tasks = tasks
+
+    def advance(self, n: int = 1) -> None:
+        for task in self._tasks:
+            task.advance(n)
+
+    def __enter__(self) -> Self:
+        for task in self._tasks:
+            task.__enter__()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        for task in reversed(self._tasks):
+            task.__exit__(exc_type, exc, tb)
+
+
+class _FanOutReporter:
+    """Sends every event to the operator-facing reporter and to a second one.
+
+    ``primary`` keeps owning the terminal, so what it prints is unchanged by
+    ``secondary`` existing (the stderr ledger is parsed by other programs).
+    ``detail`` and ``publication`` are forwarded too; a secondary that records
+    structured events ignores them.
+    """
+
+    def __init__(self, primary: ProgressReporter, secondary: ProgressReporter) -> None:
+        self.primary = primary
+        self._secondary = secondary
+
+    def run_started(
+        self,
+        total: int,
+        *,
+        target: str,
+        warehouse: str,
+        project_total: int,
+        model_names: Sequence[str],
+    ) -> None:
+        for reporter in (self.primary, self._secondary):
+            reporter.run_started(
+                total,
+                target=target,
+                warehouse=warehouse,
+                project_total=project_total,
+                model_names=model_names,
+            )
+
+    def source_discovered(self, source_name: str, count: int) -> None:
+        self.primary.source_discovered(source_name, count)
+        self._secondary.source_discovered(source_name, count)
+
+    def model_task(self, model_name: str, kind: str, total: int) -> ProgressTask:
+        return _FanOutTask(
+            [
+                self.primary.model_task(model_name, kind, total),
+                self._secondary.model_task(model_name, kind, total),
+            ]
+        )
+
+    def model_started(self, model_name: str, kind: str) -> None:
+        self.primary.model_started(model_name, kind)
+        self._secondary.model_started(model_name, kind)
+
+    def model_finished(
+        self,
+        model_name: str,
+        kind: str,
+        rows: int,
+        duration: float,
+        status: str | None,
+        *,
+        failed: bool,
+    ) -> None:
+        for reporter in (self.primary, self._secondary):
+            reporter.model_finished(
+                model_name, kind, rows, duration, status, failed=failed
+            )
+
+    def model_skipped(self, model_name: str, reason: str) -> None:
+        self.primary.model_skipped(model_name, reason)
+        self._secondary.model_skipped(model_name, reason)
+
+    def run_finished(self, *, ok: int, errored: int, skipped: int) -> None:
+        for reporter in (self.primary, self._secondary):
+            reporter.run_finished(ok=ok, errored=errored, skipped=skipped)
+
+    def publication(self, message: str) -> None:
+        self.primary.publication(message)
+        self._secondary.publication(message)
+
+    def detail(self, message: str) -> None:
+        self.primary.detail(message)
+        self._secondary.detail(message)
+
+
 def _format_duration(seconds: float) -> str:
     # round(.., 1) so 59.95 does not print "60.0s"; it falls through to "1m 0s".
     if round(seconds, 1) < 60:
@@ -405,6 +520,21 @@ def set_reporter(reporter: ProgressReporter | None) -> None:
     _reporter = reporter if reporter is not None else _NullReporter()
 
 
+@contextlib.contextmanager
+def also_report_to(secondary: ProgressReporter) -> Iterator[None]:
+    """Send every progress event to ``secondary`` as well, for the ``with`` body.
+
+    The reporter that was active stays active and unchanged; it is restored on
+    exit, including when the body raises.
+    """
+    previous = _reporter
+    set_reporter(_FanOutReporter(previous, secondary))
+    try:
+        yield
+    finally:
+        set_reporter(previous)
+
+
 def reporter_is_active() -> bool:
     """True when something is rendering run events to the operator.
 
@@ -412,7 +542,12 @@ def reporter_is_active() -> bool:
     renders should print from a log record too — see ``REPORTER_ECHO`` in
     ``logging_setup``.
     """
-    return not isinstance(_reporter, _NullReporter)
+    reporter = _reporter
+    # A fanned-out second reporter records events; it does not render them to
+    # the operator, so it must not make the log channel drop its copies.
+    if isinstance(reporter, _FanOutReporter):
+        reporter = reporter.primary
+    return not isinstance(reporter, _NullReporter)
 
 
 def configure_progress(

@@ -21,6 +21,7 @@ from ..execution import ModelRunResult
 from ..manifest import write_run_results
 from ..paths import is_link, resolve_within_project
 from ..profile import apply_source_path_overrides, resolve_profile
+from ..run_events import new_invocation_id, record_run_events
 from ..runner import RunError, run_project
 from ..table_layout import RERUN_NAME_MINIMUM, column_width
 from .context import CONFIG_ERRORS, ConfigClickError, load_project_or_click
@@ -160,27 +161,37 @@ def run_watch(
     click.echo(f"watching {len(watch_paths)} source path(s); Ctrl-C to stop")
 
     def _do_run() -> None:
+        # One invocation, one id, one event file per re-run.
+        invocation_id = new_invocation_id()
         try:
-            results = run_project(
-                project_dir,
-                full_refresh=full_refresh,
-                select=select,
-                exclude=exclude,
-                target=target,
-                profiles_dir=profiles_dir,
-                threads=threads,
-                source_filter=source_filter,
-                read_filter=read_filter,
-                accept_reprocess=accept_reprocess,
-                accept_cost=accept_cost,
-                confirm_cost=confirm_cost,
-                persist_manifest=True,
-            )
+            with record_run_events(
+                project_dir, command="run", invocation_id=invocation_id
+            ):
+                results = run_project(
+                    project_dir,
+                    full_refresh=full_refresh,
+                    select=select,
+                    exclude=exclude,
+                    target=target,
+                    profiles_dir=profiles_dir,
+                    threads=threads,
+                    source_filter=source_filter,
+                    read_filter=read_filter,
+                    accept_reprocess=accept_reprocess,
+                    accept_cost=accept_cost,
+                    confirm_cost=confirm_cost,
+                    persist_manifest=True,
+                    invocation_id=invocation_id,
+                )
         except (*CONFIG_ERRORS, RunError) as e:
             click.echo(f"error: {e}", err=True)
             return
         write_run_results(
-            project_dir, results, target=target, profiles_dir=profiles_dir
+            project_dir,
+            results,
+            target=target,
+            profiles_dir=profiles_dir,
+            invocation_id=invocation_id,
         )
         for line in format_rerun_lines(results):
             click.echo(line)

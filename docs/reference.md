@@ -453,7 +453,7 @@ stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
-stel docs serve [--port N]                               # local http.server over target/docs/
+stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
 stel emit-dbt-sources [--output PATH]                    # write dbt-compatible sources.yml
@@ -7571,7 +7571,18 @@ run results under `target-path`:
   `changed_rows` is null unless `--include-changed`. `schema_version: 1`. `--json` prints it.
 - **`sources.yml`** — only when you call `emit-dbt-sources`. dbt-shaped.
 - **`docs/`** — static HTML site (`stel docs generate`) with project overview,
-  Mermaid DAG, per-model pages. Serve locally with `stel docs serve`.
+  Mermaid DAG, per-model pages. Serve locally with `stel docs serve`, which binds
+  `127.0.0.1` only (the address is not configurable, and `--port` is the only
+  option) and shares its boundary with `stel concept-cloud --serve`
+  (`stel.loopback`): a request whose `Host` is not loopback or whose `Origin` is
+  cross-origin is refused with 403, no CORS header is sent, and replies are
+  `no-store` and `nosniff`. It serves a file by name from `target/docs/` and
+  nothing else: a directory URL (other than `/`, which is `index.html`) has no
+  listing and answers 404, as do a path with `..`, an encoded separator or a
+  drive marker, and any file reached through a symlink or Windows junction. It
+  refuses to start when `target/docs` is itself a link or resolves outside the
+  project. The pages carry the warehouse path and the last run's errors, which is
+  why a page on another origin must not be able to read them.
   `docs generate` re-validates `manifest.json` and `run_results.json` on read: a model
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.

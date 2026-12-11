@@ -39,6 +39,10 @@ gcs = ["google-cloud-storage>=2.16", "cryptography>=50.0.0", "certifi>=2026.10.1
 # discovery client: google-auth for ADC and the session, requests underneath.
 gdrive = ["google-auth>=2.23", "requests>=2.31", "cryptography>=50.0.0", "certifi>=2026.10.19"]
 vertex = ["google-genai>=1.28", "anyio>=4.14.2", "cryptography>=50.0.0", "certifi>=2026.10.19"]
+# Snowflake is the connector alone (ADR-0075): stel moves Arrow batches and runs its
+# own SQL, so Snowpark's extra packages buy nothing. cryptography is also what key-pair
+# authentication loads a PEM key with, so the floor matters beyond the advisory.
+snowflake = ["snowflake-connector-python>=3.12", "cryptography>=50.0.0", "certifi>=2026.10.19"]
 lancedb = ["lancedb>=0.34,<0.35"]
 # pyjwt[crypto] is for the network transport's JWT/JWKS token verifier
 # (issue #392), httpx for the RFC 7662 introspection verifier beside it
@@ -82,6 +86,7 @@ all = [
     "google-auth>=2.23",
     "requests>=2.31",
     "google-genai>=1.28",
+    "snowflake-connector-python>=3.12",
     "lancedb>=0.34,<0.35",
     "mcp>=2.3.0,<3",
     "fastmcp-slim[server]>=4.2.7,<5",

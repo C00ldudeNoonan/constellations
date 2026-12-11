@@ -17,7 +17,7 @@ explicitly out of scope through v0.2.
 
 | Role | Shipped | Active roadmap |
 |------|---------|----------------|
-| Warehouse | DuckDB, MotherDuck, BigQuery | [Snowflake](https://github.com/C00ldudeNoonan/dbt-ml/issues/187) |
+| Warehouse | DuckDB, MotherDuck, BigQuery | [Snowflake](https://github.com/C00ldudeNoonan/dbt-ml/issues/187) (`type: snowflake` is registered, not yet usable) |
 | Document source | local files, GCS | improvements within the same local/GCP scope |
 | Retrieval store | local LanceDB | production hardening of the portable LanceDB contract |
 | Embedded dbt execution | dbt-duckdb preview | remaining dbt-duckdb integration work |
@@ -2318,6 +2318,38 @@ lets a *transform* consume a dbt-built table, resolved by dbt in embedded
 rows, resolved by the active adapter in standalone mode. Source freshness
 reports row counts but no modification time — rows carry none a listing could
 read; a declared watermark column is future work.
+
+### Snowflake (registered, not yet usable)
+
+`type: snowflake` validates a profile block and nothing more: the adapter
+declares no capabilities, so every model that targets it is refused at compile
+time, and no connection is opened. Do not point a project at it yet. It is the
+first of a series of changes (ADR-0075) that each add a capability with its
+tests. The extra is `pip install 'stel[snowflake]'`; without it the profile
+still validates and the install hint appears only when a connection is built.
+
+```yaml
+warehouse:
+  type: snowflake
+  account: myorg-myaccount        # an identifier, not a URL
+  user: STEL_SERVICE
+  database: ANALYTICS
+  schema: stel                    # optional
+  warehouse: STEL_WH              # optional
+  role: STEL_ROLE                 # optional
+  private_key: "{{ env_var('SNOWFLAKE_PRIVATE_KEY') }}"   # PEM text
+```
+
+Authentication is `method: key-pair` (`private_key`, or `private_key_path`,
+and an optional `private_key_passphrase`), `pat` (a programmatic access token
+in `token`, or `token_file_path`), `oauth` (a bearer `token`) or
+`externalbrowser`. `method:` is inferred for a key and for `token_file_path`;
+a bare `token` needs `method: pat` or `oauth`, and `externalbrowser` must be
+named. Secret fields accept only an exact `{{ env_var('NAME') }}` reference.
+`externalbrowser` opens a browser, so it is refused without an interactive
+terminal and under `stel mcp serve`. Password and MFA authentication are not
+supported and are refused by name. The session `QUERY_TAG` is `stel:run=<id>`
+and carries nothing else. Identity-scoped serving is refused on this adapter.
 
 ### SaaS context: land, then render
 

@@ -2572,6 +2572,7 @@ def mcp_serve(
 
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
+    from .interactive_auth import refuse_interactive_auth
     from .mcp_server.authorization import AuthorizationError
     from .mcp_server.catalog import ArtifactCatalogError
     from .mcp_server.deployment import (
@@ -2618,6 +2619,8 @@ def mcp_serve(
                 "warehouse identity a caller reads as is a reserved grant, so "
                 "there is nowhere to look it up without a grants relation."
             )
+        # Nobody can complete a browser sign-in for a served process (#365).
+        refuse_interactive_auth()
         if transport == "stdio":
             if trust_proxy_principal_headers:
                 raise ConfigClickError(

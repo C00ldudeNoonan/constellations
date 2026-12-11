@@ -22,7 +22,7 @@ import pytest
 
 from stel.config import ConfigError
 from stel.docs import DocsError, docs_server, serve_docs
-from stel.loopback import StaticTree, bind_loopback
+from stel.loopback import LoopbackServer, StaticTree, bind_loopback
 
 _SECRET = b"warehouse path: /private/secret.duckdb"
 _PAGE = b"<!doctype html><title>docs</title>"
@@ -73,7 +73,7 @@ def project(tmp_path: Path) -> Path:
 @pytest.fixture
 def serving() -> Iterator[Callable[[Path], _Client]]:
     """Start `docs_server` for a project; every server is shut down afterwards."""
-    started: list[tuple[object, threading.Thread]] = []
+    started: list[tuple[LoopbackServer, threading.Thread]] = []
 
     def start(project: Path) -> _Client:
         httpd = docs_server(project, port=0)
@@ -84,9 +84,9 @@ def serving() -> Iterator[Callable[[Path], _Client]]:
 
     yield start
     for httpd, thread in started:
-        httpd.shutdown()  # type: ignore[attr-defined]
+        httpd.shutdown()
         thread.join(timeout=10)
-        httpd.server_close()  # type: ignore[attr-defined]
+        httpd.server_close()
 
 
 def test_the_site_is_served_at_the_root_and_by_name(

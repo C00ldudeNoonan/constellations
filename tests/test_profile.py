@@ -1102,12 +1102,12 @@ def test_unknown_warehouse_type_raises(tmp_path: Path) -> None:
         tmp_path,
         targets={
             "dev": {
-                "warehouse": {"type": "snowflake", "path": "./x", "schema": "s"}
+                "warehouse": {"type": "redshift", "path": "./x", "schema": "s"}
             }
         },
     )
     project, _, _ = load_project(tmp_path)
-    with pytest.raises(ProfileError, match="snowflake"):
+    with pytest.raises(ProfileError, match="redshift"):
         resolve_profile(project, tmp_path)
 
 

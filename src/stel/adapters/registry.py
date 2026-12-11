@@ -34,6 +34,7 @@ _REGISTRY: dict[str, type[WarehouseAdapter]] = {}
 _BUILTIN_ADAPTERS: dict[str, tuple[str, str]] = {
     "duckdb": (".duckdb", "DuckDBAdapter"),
     "bigquery": (".bigquery", "BigQueryAdapter"),
+    "snowflake": (".snowflake", "SnowflakeAdapter"),
 }
 _GENERIC_SECRET_REFERENCE_FIELDS = (
     "client_secret",

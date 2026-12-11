@@ -92,6 +92,24 @@ def _restore_adapter_registry() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _restore_interactive_auth() -> Iterator[None]:
+    """Undo `stel mcp serve` refusing browser sign-in for the process (ALE-992).
+
+    `refuse_interactive_auth` is process-global by nature: a served process
+    never opens a browser. A test that starts the server through the CLI would
+    otherwise leave it refused for every later test that builds a Snowflake
+    connection, and the failure would surface in an unrelated file.
+    """
+    from stel.interactive_auth import allow_interactive_auth
+
+    allow_interactive_auth()
+    try:
+        yield
+    finally:
+        allow_interactive_auth()
+
+
+@pytest.fixture(autouse=True)
 def _restore_nlp_provider_registry() -> Iterator[None]:
     """Undo whatever a test did to the NLP provider registry (issue #222).
 

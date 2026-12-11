@@ -74,14 +74,28 @@ _RUN_ONLY_STEL = (
 )
 _STORES = ("stel.retrieval.duckdb", "stel.retrieval.lancedb")
 _DATAFRAME_STACK = ("polars", "pyarrow", "numpy", "lancedb", "spacy")
-_WAREHOUSE_ADAPTERS = ("stel.adapters.duckdb", "stel.adapters.bigquery")
+_WAREHOUSE_ADAPTERS = (
+    "stel.adapters.duckdb",
+    "stel.adapters.bigquery",
+    "stel.adapters.snowflake",
+)
 
 _READS_A_PROJECT = _DATAFRAME_STACK + _WAREHOUSE_ADAPTERS + _STORES + _RUN_ONLY_STEL
 
 # Validating a project needs the active warehouse's capabilities, so that one
 # adapter is imported, and only that one. The dataframe stack arrives with it.
-_COMPILES_DUCKDB = ("stel.adapters.bigquery", *_STORES, *_RUN_ONLY_STEL)
-_COMPILES_BIGQUERY = ("stel.adapters.duckdb", *_STORES, *_RUN_ONLY_STEL)
+_COMPILES_DUCKDB = (
+    "stel.adapters.bigquery",
+    "stel.adapters.snowflake",
+    *_STORES,
+    *_RUN_ONLY_STEL,
+)
+_COMPILES_BIGQUERY = (
+    "stel.adapters.duckdb",
+    "stel.adapters.snowflake",
+    *_STORES,
+    *_RUN_ONLY_STEL,
+)
 
 # (id, argv, modules that must not be in sys.modules afterwards). argv may hold
 # "{project}", the example project's directory, which only a read-only command

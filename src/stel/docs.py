@@ -10,11 +10,20 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .config import load_project
 from .config.identifiers import validate_node_name
+from .loopback import (
+    LOOPBACK_HOST,
+    LoopbackServer,
+    StaticTree,
+    bind_loopback,
+    serve_until_interrupted,
+    static_handler,
+)
 from .manifest import (
     MANIFEST_FILENAME,
     RUN_RESULTS_FILENAME,
     write_manifest,
 )
+from .paths import is_link, resolve_within_project
 
 
 class DocsError(Exception):
@@ -78,30 +87,33 @@ def generate_docs(
     return DocsResult(output_dir=out_dir, pages_written=pages)
 
 
-def serve_docs(project_dir: Path, *, port: int = 8080) -> None:
-    """Serve the generated docs over HTTP. Blocking; Ctrl-C to stop."""
-    import http.server
-    import socketserver
+def docs_server(project_dir: Path, *, port: int) -> LoopbackServer:
+    """Bind the generated docs on loopback, refusing a directory stel does not own.
 
+    `target/docs` must exist, resolve inside the project, and not itself be a
+    link: a project that ships `target/docs` as a link to somewhere else would
+    otherwise have `docs serve` publish that place to the browser.
+    """
     project, _, _ = load_project(project_dir)
-    out_dir = (project_dir / project.target_path / "docs").resolve()
-    if not out_dir.exists():
-        raise DocsError(
-            f"No docs at {out_dir}. Run `stel docs generate` first."
-        )
+    docs_dir = project_dir / project.target_path / "docs"
+    if is_link(docs_dir):
+        raise DocsError(f"{docs_dir} is a link; stel serves only a docs directory it owns")
+    out_dir = resolve_within_project(
+        project.target_path / "docs", project_dir, surface="The docs directory"
+    )
+    if not out_dir.is_dir():
+        raise DocsError(f"No docs at {out_dir}. Run `stel docs generate` first.")
+    handler = static_handler(StaticTree(out_dir), name="stel-docs")
+    return bind_loopback(handler, port)
 
-    handler_cls = http.server.SimpleHTTPRequestHandler
 
-    class _Handler(handler_cls):  # type: ignore[valid-type, misc]
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            super().__init__(*args, directory=str(out_dir), **kwargs)
-
-    with socketserver.TCPServer(("127.0.0.1", port), _Handler) as httpd:
-        print(f"Serving {out_dir} at http://127.0.0.1:{port}/  (Ctrl-C to stop)")
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            print("\nstopped.")
+def serve_docs(project_dir: Path, *, port: int = 8080) -> None:
+    """Serve the generated docs on loopback. Blocking; Ctrl-C to stop."""
+    httpd = docs_server(project_dir, port=port)
+    serve_until_interrupted(
+        httpd,
+        f"Serving target/docs at http://{LOOPBACK_HOST}:{httpd.server_port}/  (Ctrl-C to stop)",
+    )
 
 
 def _jinja_env() -> Environment:

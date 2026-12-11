@@ -186,6 +186,8 @@ class RunEventWriter:
                 self._stop(error)
 
     def _stop(self, error: OSError) -> None:
+        if self._failed:
+            return  # one warning per file, however many writes fail after it
         self._failed = True
         # The errno class only: the message can carry a path, and the run is
         # not worth a diagnostic that leaks one.
@@ -208,14 +210,29 @@ class RunEventWriter:
         except OSError as error:
             self._stop(error)
             return None
-        prune_run_events(target_dir, keep=RUN_EVENTS_KEEP)
+        try:
+            prune_run_events(target_dir, keep=RUN_EVENTS_KEEP)
+        except OSError as error:
+            # Retention is part of writing the file: failing it must not abort
+            # the run, and the stream just opened must not be left dangling.
+            self._stop(error)
+            self._close_stream(stream)
+            return None
         return stream
 
     def close(self) -> None:
         with self._lock:
             stream, self._stream = self._stream, None
         if stream is not None:
+            self._close_stream(stream)
+
+    def _close_stream(self, stream: IO[str]) -> None:
+        # Closing flushes what a failed write left buffered, so a full disk
+        # raises here too; the run is not worth that.
+        try:
             stream.close()
+        except OSError as error:
+            self._stop(error)
 
     def progress(self, model_name: str, kind: str, done: int, total: int) -> None:
         now = self._clock()

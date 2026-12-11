@@ -7,6 +7,7 @@ carries nothing the ledger does not, and the rules for keeping and cleaning it.
 
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -114,7 +115,8 @@ def test_schema_v1_event_shapes_are_pinned(tmp_path: Path) -> None:
     assert RUN_EVENTS_SCHEMA_VERSION == 1
     assert {event["schema_version"] for event in events} == {1}
     assert {event["invocation_id"] for event in events} == {INVOCATION}
-    assert events[0]["pid"] > 0 and events[0]["host"]
+    assert isinstance(events[0]["pid"], int) and events[0]["pid"] > 0
+    assert events[0]["host"]
 
 
 def test_the_file_carries_no_detail_publication_or_error_text(tmp_path: Path) -> None:
@@ -174,6 +176,53 @@ def test_a_write_failure_stops_the_file_and_never_raises(
 
     assert "run event file stopped" in caplog.text
     assert str(tmp_path) not in caplog.text
+
+
+class _FullDisk(io.StringIO):
+    """A stream whose writes land in the buffer but whose flush and close fail."""
+
+    def flush(self) -> None:
+        raise OSError(28, "No space left on device /secret/path")
+
+    def close(self) -> None:
+        raise OSError(28, "No space left on device /secret/path")
+
+
+def test_a_flush_failure_does_not_make_the_final_close_raise(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Closing flushes what a failed write left buffered, so it fails the same
+    way; that must neither abort a successful run nor repeat the warning."""
+    writer = _writer(tmp_path)
+    _start(writer)
+    writer._stream = _FullDisk()  # the disk fills after the file was opened
+
+    writer.model_started("a", "extraction")
+    writer.run_finished(ok=1, errored=0, skipped=0)
+    writer.close()
+
+    assert caplog.text.count("run event file stopped") == 1
+    assert "/secret/path" not in caplog.text
+
+
+def test_a_retention_failure_disables_the_file_instead_of_aborting_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError(13, "denied /secret/path")
+
+    monkeypatch.setattr("stel.run_events.prune_run_events", refuse)
+    writer = _writer(tmp_path)
+
+    _start(writer)
+    writer.model_started("a", "extraction")
+    writer.run_finished(ok=1, errored=0, skipped=0)
+
+    assert caplog.text.count("run event file stopped") == 1
+    assert "/secret/path" not in caplog.text
+    # The stream opened for this run was closed, not left behind.
+    [path] = (tmp_path / RUN_EVENTS_DIRNAME).iterdir()
+    path.unlink()
 
 
 def _touch_event_files(target: Path, count: int) -> list[Path]:
@@ -315,8 +364,6 @@ def test_a_second_reporter_does_not_make_a_quiet_run_look_rendered() -> None:
 def test_the_ledger_text_is_identical_with_and_without_the_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import io
-
     # The footer prints elapsed time; hold it still so only the text is compared.
     monkeypatch.setattr("stel.progress.now_monotonic", lambda: 5.0)
 

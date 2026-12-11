@@ -1,6 +1,6 @@
 # ADR-0076: The operator web UI is a read-only loopback server over artifacts and a run-event file
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-10
 - **Prompted by:** #588 (ALE-303, theme ALE-54)
 

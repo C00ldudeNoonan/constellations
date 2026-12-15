@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}pending{% endblock %}
+{% block content %}
+<h1>Pending</h1>
+<p class="muted">From <code>target/pending.json</code>, written by <code>stel plan --pending</code> · {{ pending.metadata.generated_at }}</p>
+<p>{% for key, value in (pending.metadata.counts or {}).items() %}<span class="tag">{{ key }}: {{ value }}</span>{% endfor %}</p>
+<table>
+  <thead><tr><th>Model</th><th>Kind</th><th>Status</th><th>New rows</th><th>Deleted rows</th><th>Reason</th></tr></thead>
+  <tbody>
+  {% for m in pending.models %}
+    <tr>
+      <td><code>{{ m.name }}</code></td>
+      <td>{{ m.kind }}</td>
+      <td><code>{{ m.status }}</code></td>
+      <td>{{ m.new_rows }}</td>
+      <td>{{ m.deleted_rows }}</td>
+      <td>{{ m.reason }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

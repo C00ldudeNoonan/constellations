@@ -1,0 +1,277 @@
+"""`stel ui`: a read-only loopback view of what a run left under `target/` (ADR-0076).
+
+Server-rendered pages (the docs templates, plus a few of its own) and a JSON
+endpoint per artifact, all served through `loopback.py`. Two things it
+deliberately does not do: it never runs anything, and it never opens the
+warehouse. Every byte it shows comes from `manifest.json`, `run_results.json`,
+`plan.json` and `pending.json`, which the operator's own commands wrote.
+
+Pages refresh by polling `/api/status`, which reports each artifact's
+modification time; the vendored `static/poll.js` reloads when it moves. Live
+run following (the run-event file) is a later leaf.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from http import HTTPStatus
+from pathlib import Path
+from typing import Any
+from urllib.parse import ParseResult, unquote
+
+from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescape
+
+from .config import load_project
+from .docs import DocsError, read_json, read_manifest, read_run_results
+from .loopback import (
+    LOOPBACK_HOST,
+    LoopbackHandler,
+    LoopbackServer,
+    StaticTree,
+    bind_loopback,
+    serve_until_interrupted,
+)
+from .manifest import MANIFEST_FILENAME, RUN_RESULTS_FILENAME
+from .paths import is_link, resolve_within_project
+from .pending import PENDING_FILENAME
+from .plan import PLAN_FILENAME
+
+_TEMPLATES = Path(__file__).parent / "templates"
+_STATIC_DIR = _TEMPLATES / "ui" / "static"
+
+#: Every artifact the UI reads, in the order `/api/status` reports them.
+_ARTIFACTS = (MANIFEST_FILENAME, RUN_RESULTS_FILENAME, PLAN_FILENAME, PENDING_FILENAME)
+
+# Which command writes each artifact, for the "not there yet" notice.
+_PRODUCED_BY = {
+    MANIFEST_FILENAME: "stel compile",
+    RUN_RESULTS_FILENAME: "stel run",
+    PLAN_FILENAME: "stel plan",
+    PENDING_FILENAME: "stel plan --pending",
+}
+
+_MODEL_PAGE = re.compile(r"/model_([^/]+)\.html")
+_MODEL_API = re.compile(r"/api/models/([^/]+)")
+
+
+class UiError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class UiState:
+    """The project the UI shows: a name and the directory its artifacts live in."""
+
+    project_name: str
+    target_dir: Path
+
+    def artifact_path(self, filename: str) -> Path | None:
+        """The artifact file, or None if it does not exist. A link is refused."""
+        path = self.target_dir / filename
+        if is_link(path):
+            raise UiError(f"target/{filename} is a link; stel reads only files it wrote")
+        return path if path.is_file() else None
+
+    def read(self, filename: str) -> Any | None:
+        """The artifact parsed, or None if it has not been written yet."""
+        path = self.artifact_path(filename)
+        if path is None:
+            return None
+        try:
+            if filename == MANIFEST_FILENAME:
+                return read_manifest(path)
+            if filename == RUN_RESULTS_FILENAME:
+                return self._read_run(path)
+            return self._read_report(path)
+        except DocsError as error:
+            raise UiError(str(error)) from error
+
+    def _read_run(self, path: Path) -> dict[str, Any]:
+        results = read_run_results(path.parent)
+        data = read_json(path)
+        metadata = data.get("metadata") if isinstance(data, dict) else None
+        return {"metadata": metadata if isinstance(metadata, dict) else {}, "results": results}
+
+    def _read_report(self, path: Path) -> dict[str, Any]:
+        data = read_json(path)
+        if not (
+            isinstance(data, dict)
+            and isinstance(data.get("metadata"), dict)
+            and isinstance(data.get("models"), list)
+            and all(isinstance(m, dict) for m in data["models"])
+        ):
+            raise DocsError(f"{path} is malformed; re-run the command that writes it")
+        return data
+
+    def status(self) -> dict[str, Any]:
+        """Each artifact's modification time (ns), None when absent, and a digest of both."""
+        stamps: dict[str, int | None] = {}
+        for filename in _ARTIFACTS:
+            path = self.artifact_path(filename)
+            stamps[filename] = path.stat().st_mtime_ns if path is not None else None
+        digest = hashlib.sha256(repr(sorted(stamps.items())).encode("utf-8")).hexdigest()[:16]
+        return {"token": digest, "artifacts": stamps}
+
+
+def _jinja_env() -> Environment:
+    return Environment(
+        loader=ChoiceLoader(
+            [
+                FileSystemLoader(str(_TEMPLATES / "ui")),
+                FileSystemLoader(str(_TEMPLATES / "docs")),
+                # Gives `ui/base.html` its parent by the name `docs/base.html`.
+                FileSystemLoader(str(_TEMPLATES)),
+            ]
+        ),
+        autoescape=select_autoescape(["html"]),
+    )
+
+
+def _ui_handler(state: UiState, static: StaticTree) -> type[LoopbackHandler]:
+    env = _jinja_env()
+
+    class _Handler(LoopbackHandler):
+        server_version = "stel-ui"
+
+        def handle_get(self, parsed: ParseResult) -> None:
+            path = parsed.path
+            try:
+                if path.startswith("/static/"):
+                    static.respond(self, path.removeprefix("/static"))
+                elif path.startswith("/api/"):
+                    self._api(path)
+                else:
+                    self._page(path)
+            except UiError as error:
+                self.refuse(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
+
+        def _api(self, path: str) -> None:
+            if self.require_same_origin_fetch():
+                return
+            payload = _api_payload(state, path)
+            if isinstance(payload, tuple):
+                self.refuse(*payload)
+                return
+            self.send_json(HTTPStatus.OK, payload)
+
+        def _page(self, path: str) -> None:
+            page = _page_context(state, path)
+            if page is None:
+                self.refuse(HTTPStatus.NOT_FOUND, "no such path")
+                return
+            template, context = page
+            body = env.get_template(template).render(
+                ui_project=state.project_name, ui_token=state.status()["token"], **context
+            )
+            self.send_body(HTTPStatus.OK, "text/html; charset=utf-8", body.encode("utf-8"))
+
+    return _Handler
+
+
+def _missing(filename: str) -> tuple[HTTPStatus, str]:
+    return HTTPStatus.NOT_FOUND, f"target/{filename} does not exist; run `{_PRODUCED_BY[filename]}`"
+
+
+def _find_model(manifest: dict[str, Any], name: str) -> dict[str, Any] | None:
+    # Looked up by name in the manifest, never joined into a path.
+    return next((m for m in manifest["models"] if m["name"] == name), None)
+
+
+def _api_payload(state: UiState, path: str) -> dict[str, Any] | tuple[HTTPStatus, str]:
+    """The JSON for `path`, or the (status, message) to refuse it with."""
+    if path == "/api/status":
+        return state.status()
+    filename = {
+        "/api/project": MANIFEST_FILENAME,
+        "/api/models": MANIFEST_FILENAME,
+        "/api/lineage": MANIFEST_FILENAME,
+        "/api/run": RUN_RESULTS_FILENAME,
+        "/api/plan": PLAN_FILENAME,
+        "/api/pending": PENDING_FILENAME,
+    }.get(path)
+    model_match = _MODEL_API.fullmatch(path)
+    if model_match is not None:
+        filename = MANIFEST_FILENAME
+    if filename is None:
+        return HTTPStatus.NOT_FOUND, "no such path"
+    data = state.read(filename)
+    if data is None:
+        return _missing(filename)
+    if path == "/api/project":
+        keys = ("project", "target", "generated_at", "sources")
+        return {key: data[key] for key in keys if key in data}
+    if path == "/api/models":
+        return {"models": data["models"]}
+    if path == "/api/lineage":
+        return {"dag": data.get("dag", {})}
+    if model_match is not None:
+        model = _find_model(data, unquote(model_match.group(1)))
+        if model is None:
+            return HTTPStatus.NOT_FOUND, "no such model"
+        last = state.read(RUN_RESULTS_FILENAME)
+        runs = last["results"] if last else []
+        last_run = next((r for r in runs if r["model_name"] == model["name"]), None)
+        return {"model": model, "last_run": last_run}
+    return dict(data)
+
+
+def _page_context(state: UiState, path: str) -> tuple[str, dict[str, Any]] | None:
+    """The (template, context) for a page path, or None if no page has that path."""
+    report = {"/run.html": RUN_RESULTS_FILENAME, "/plan.html": PLAN_FILENAME,
+              "/pending.html": PENDING_FILENAME}
+    manifest_pages = {"/", "/index.html", "/lineage.html"}
+    model_match = _MODEL_PAGE.fullmatch(path)
+    if path not in manifest_pages and path not in report and model_match is None:
+        return None
+    filename = report.get(path, MANIFEST_FILENAME)
+    data = state.read(filename)
+    if data is None:
+        if model_match is not None:
+            return None
+        heading = {"/run.html": "Last run", "/plan.html": "Plan", "/pending.html": "Pending"}
+        return "missing.html", {
+            "heading": heading.get(path, "Project"),
+            "filename": filename,
+            "command": _PRODUCED_BY[filename],
+        }
+    if path in report:
+        return path.removeprefix("/"), {
+            path.removeprefix("/").removesuffix(".html"): data,
+            "model_names": _model_names(state),
+        }
+    if model_match is not None:
+        model = _find_model(data, unquote(model_match.group(1)))
+        if model is None:
+            return None
+        last = state.read(RUN_RESULTS_FILENAME)
+        runs = {r["model_name"]: r for r in last["results"]} if last else {}
+        return "model.html", {**data, "model": model, "last_run": runs.get(model["name"])}
+    template = "lineage.html" if path == "/lineage.html" else "index.html"
+    return template, dict(data)
+
+
+def _model_names(state: UiState) -> set[str]:
+    manifest = state.read(MANIFEST_FILENAME)
+    return {m["name"] for m in manifest["models"]} if manifest else set()
+
+
+def ui_server(project_dir: Path, *, port: int) -> LoopbackServer:
+    """Bind the UI on loopback. Reads the project config, opens no warehouse."""
+    project, _, _ = load_project(project_dir)
+    target_dir = resolve_within_project(
+        project.target_path, project_dir, surface="The target directory"
+    )
+    if not target_dir.is_dir():
+        raise UiError(f"No {target_dir}. Run `stel compile` first.")
+    state = UiState(project_name=project.name, target_dir=target_dir)
+    return bind_loopback(_ui_handler(state, StaticTree(_STATIC_DIR)), port)
+
+
+def serve_ui(project_dir: Path, *, port: int) -> None:
+    """Serve the operator UI on loopback. Blocking; Ctrl-C to stop."""
+    httpd = ui_server(project_dir, port=port)
+    serve_until_interrupted(
+        httpd,
+        f"stel ui at http://{LOOPBACK_HOST}:{httpd.server_port}/  (read-only; Ctrl-C to stop)",
+    )

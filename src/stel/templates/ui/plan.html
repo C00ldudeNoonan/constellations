@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}plan{% endblock %}
+{% block content %}
+<h1>Plan</h1>
+<p class="muted">From <code>target/plan.json</code>, written by <code>stel plan</code> · {{ plan.metadata.generated_at }}</p>
+<p>{% for key, value in (plan.metadata.counts or {}).items() %}<span class="tag">{{ key }}: {{ value }}</span>{% endfor %}</p>
+<table>
+  <thead><tr><th>Model</th><th>Kind</th><th>Status</th><th>Rows to reprocess</th><th>Est. cost (USD)</th><th>Reason</th></tr></thead>
+  <tbody>
+  {% for m in plan.models %}
+    <tr>
+      <td><code>{{ m.name }}</code></td>
+      <td>{{ m.kind }}</td>
+      <td><code>{{ m.status }}</code></td>
+      <td>{{ m.rows_to_reprocess }}</td>
+      <td>{{ m.estimated_cost_usd }}</td>
+      <td>{{ m.reason }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

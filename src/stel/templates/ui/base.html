@@ -1,0 +1,16 @@
+{% extends "docs/base.html" %}
+{% block head_extra %}
+  <meta name="stel-ui-token" content="{{ ui_token }}">
+  <script src="/static/poll.js" defer></script>
+{% endblock %}
+{% block nav %}<nav>
+    <a href="/index.html">overview</a>
+    <a href="/lineage.html">lineage</a>
+    <a href="/run.html">last run</a>
+    <a href="/plan.html">plan</a>
+    <a href="/pending.html">pending</a>
+  </nav>{% endblock %}
+{% block footer %}<footer>
+    <code>stel ui</code> (read-only) · project <code>{{ ui_project }}</code> ·
+    refreshes when <code>target/</code> artifacts change
+  </footer>{% endblock %}

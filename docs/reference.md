@@ -453,6 +453,7 @@ stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
+stel ui [--port N]                                       # read-only loopback operator view of target/ (no warehouse connection, runs nothing)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
@@ -7618,6 +7619,23 @@ run results under `target-path`:
   `docs generate` re-validates `manifest.json` and `run_results.json` on read: a model
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
+- **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
+  8765, `--port` is the only option), served through the same `stel.loopback` core
+  as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
+  `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
+  `/plan.html` (`plan.json`) and `/pending.html` (`pending.json`); the docs
+  templates are reused. JSON endpoints, each requiring `Sec-Fetch-Site: same-origin`:
+  `/api/status`, `/api/project`, `/api/models`, `/api/models/<name>`,
+  `/api/lineage`, `/api/run`, `/api/plan`, `/api/pending`. A page whose artifact
+  has not been written shows which command writes it, and an endpoint answers 404.
+  Pages poll `/api/status` every two seconds and reload when an artifact's
+  modification time moves; the script (`static/poll.js`) is vendored, and nothing
+  loads from a CDN. It is read-only: no run button, nothing is executed, no
+  warehouse connection is opened (so it works while a DuckDB run holds the file),
+  and it reads artifacts only when they are regular files inside the project's
+  `target/` (a link is refused). It does not follow a run in progress; that needs
+  the run-event file and is a later change. `stel docs generate` remains the
+  shareable static artifact.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on

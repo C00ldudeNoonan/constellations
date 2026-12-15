@@ -56,8 +56,8 @@ def generate_docs(
     # target/ artifacts are read back from disk and a repository can ship them, so
     # every name that reaches a path is validated, and every page path is checked,
     # before the first byte is written (ALE-885).
-    manifest = _read_manifest(target_dir / MANIFEST_FILENAME)
-    last_run_by_model = {r["model_name"]: r for r in _read_run_results(target_dir)}
+    manifest = read_manifest(target_dir / MANIFEST_FILENAME)
+    last_run_by_model = {r["model_name"]: r for r in read_run_results(target_dir)}
     model_pages = [_page_path(out_dir, model["name"]) for model in manifest["models"]]
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -129,16 +129,16 @@ def _write(path: Path, template: Any, context: dict[str, Any]) -> int:
     return 1
 
 
-def _read_json(path: Path) -> Any:
+def read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise DocsError(f"{path} is not readable JSON; run `stel compile` to rebuild it") from error
 
 
-def _read_manifest(path: Path) -> dict[str, Any]:
+def read_manifest(path: Path) -> dict[str, Any]:
     """Read target/manifest.json, refusing a shape or model name the pages cannot trust."""
-    data = _read_json(path)
+    data = read_json(path)
     if not (
         isinstance(data, dict)
         and isinstance(data.get("generated_at"), str)
@@ -165,11 +165,11 @@ def _page_path(out_dir: Path, name: str) -> Path:
     return page
 
 
-def _read_run_results(target_dir: Path) -> list[dict[str, Any]]:
+def read_run_results(target_dir: Path) -> list[dict[str, Any]]:
     p = target_dir / RUN_RESULTS_FILENAME
     if not p.exists():
         return []
-    data = _read_json(p)
+    data = read_json(p)
     results = data.get("results", []) if isinstance(data, dict) else None
     if not (
         isinstance(results, list)

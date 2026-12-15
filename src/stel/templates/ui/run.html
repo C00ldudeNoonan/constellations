@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}last run{% endblock %}
+{% block content %}
+<h1>Last run</h1>
+{% set meta = run.metadata or {} %}
+<p class="muted">
+  Status: <code>{{ meta.status }}</code> ·
+  Invocation: <code>{{ meta.invocation }}</code> ·
+  Finished: {{ meta.generated_at }}
+  {% if meta.elapsed_seconds is not none %} · {{ meta.elapsed_seconds }}s{% endif %}
+</p>
+{% if meta.counts %}
+<p>
+  {% for key, value in meta.counts.items() %}<span class="tag">{{ key }}: {{ value }}</span>{% endfor %}
+</p>
+{% endif %}
+<table>
+  <thead><tr><th>Model</th><th>Status</th><th>Processed</th><th>Skipped</th><th>Rows written</th><th>Seconds</th></tr></thead>
+  <tbody>
+  {% for r in run.results %}
+    <tr>
+      <td>{% if r.model_name in model_names %}<a href="/model_{{ r.model_name }}.html">{{ r.model_name }}</a>{% else %}<code>{{ r.model_name }}</code>{% endif %}</td>
+      <td><code>{{ r.status }}</code></td>
+      <td>{{ r.documents_processed }}</td>
+      <td>{{ r.documents_skipped }}</td>
+      <td>{{ r.rows_written }}</td>
+      <td>{{ r.duration_seconds }}</td>
+    </tr>
+    {% if r.errors %}<tr><td colspan="6"><pre><code>{{ r.errors | join('\n') }}</code></pre></td></tr>{% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

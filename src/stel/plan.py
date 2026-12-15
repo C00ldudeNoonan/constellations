@@ -29,8 +29,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-import polars as pl
-
 from .adapters import (
     AdapterError,
     ReadPredicate,
@@ -929,6 +927,10 @@ def _cost_per_provider_row(
         # A log from before a column existed is history the plan cannot read,
         # not a reason to fail one.
         return {}
+    # Read only when a plan prices a run: planning without cost history never
+    # pays for the dataframe library (issue #947, ALE-1034).
+    import polars as pl
+
     runs: dict[str, list[tuple[str, float, int]]] = {}
     with adapter.table_snapshot(
         relation,

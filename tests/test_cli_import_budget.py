@@ -83,7 +83,10 @@ _WAREHOUSE_ADAPTERS = (
 _READS_A_PROJECT = _DATAFRAME_STACK + _WAREHOUSE_ADAPTERS + _STORES + _RUN_ONLY_STEL
 
 # Validating a project needs the active warehouse's capabilities, so that one
-# adapter is imported, and only that one. The dataframe stack arrives with it.
+# adapter is imported, and only that one. Importing the DuckDB adapter is not
+# using its dataframe library: it imports polars and pyarrow where it builds a
+# frame (issue #947, ALE-1034). numpy is the dataframe stack's own dependency.
+_FRAME_LIBRARIES = ("polars", "pyarrow", "numpy")
 _COMPILES_DUCKDB = (
     "stel.adapters.bigquery",
     "stel.adapters.snowflake",
@@ -96,6 +99,10 @@ _COMPILES_BIGQUERY = (
     *_STORES,
     *_RUN_ONLY_STEL,
 )
+# `compile` and `plan` import each Python transform to check its contract, and a
+# transform is the project's own code, which imports polars. So a command row
+# cannot forbid `_FRAME_LIBRARIES` for a project with transforms; the IMPORTS
+# rows below hold the layers stel owns to it instead.
 
 # (id, argv, modules that must not be in sys.modules afterwards). argv may hold
 # "{project}", the example project's directory, which only a read-only command
@@ -111,6 +118,7 @@ ENTRY_POINTS: list[tuple[str, list[str], tuple[str, ...]]] = [
         ["--project-dir", "{bigquery_project}", "compile"],
         _COMPILES_BIGQUERY,
     ),
+    ("plan-duckdb", ["--project-dir", "{duckdb_project}", "plan"], _COMPILES_DUCKDB),
 ]
 
 _BIGQUERY_PROFILE = """\
@@ -239,6 +247,10 @@ def test_help_of_every_command_stays_under_budget() -> None:
 # is only as cheap as the lowest layer it touches, so the budget is also asserted
 # where the cost starts rather than only where a command ends (issue #823).
 IMPORTS: list[tuple[str, tuple[str, ...]]] = [
+    # An adapter module is importable without the library that builds its frames.
+    ("stel.adapters.duckdb", _FRAME_LIBRARIES),
+    ("stel.plan", _FRAME_LIBRARIES),
+    ("stel.pending", _FRAME_LIBRARIES),
     ("stel.config", ("polars", "pyarrow", "duckdb", "numpy")),
     (
         "stel.compiler",

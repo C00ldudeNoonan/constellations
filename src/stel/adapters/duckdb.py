@@ -7,12 +7,10 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from hashlib import blake2b
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 import duckdb
-import polars as pl
-import pyarrow as pa
 from pydantic import BaseModel, Field, model_validator
 
 from ..config.profile import WarehouseConfig
@@ -68,6 +66,10 @@ from .base import (
 from .base import STATE_TABLE as _STATE_TABLE
 from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
 from .registry import register
+
+if TYPE_CHECKING:
+    import polars as pl
+    import pyarrow as pa
 
 log = logging.getLogger(__name__)
 
@@ -284,6 +286,8 @@ def _update_arrow_digest(digest: Any, batch: pa.RecordBatch) -> None:
     # such a column as its validity plus its non-null values, both built by
     # Arrow kernels: a round trip through Python objects would refuse valid
     # dates past year 9999 and nanosecond timestamps.
+    import pyarrow as pa
+
     digest.update(b"\x01")
     for field, column in zip(batch.schema, batch.columns, strict=True):
         if column.null_count:
@@ -1845,6 +1849,8 @@ class DuckDBAdapter(WarehouseAdapter):
         created VARCHAR. Only the CREATE reads through here: the INSERT keeps
         the frame's own dtype, so an all-null batch still fits an existing
         column of any type."""
+        import polars as pl
+
         nulls = [n for n, dtype in frame.schema.items() if dtype == pl.Null]
         if not nulls:
             return f"SELECT * FROM {name}"
@@ -1953,6 +1959,8 @@ class DuckDBAdapter(WarehouseAdapter):
         self, scope: StateScope, records: Sequence[StateRecord]
     ) -> pl.DataFrame:
         """One window of state records as a frame, for a set-based write."""
+        import polars as pl
+
         return pl.DataFrame(
             {
                 "model_name": [scope.model_name] * len(records),

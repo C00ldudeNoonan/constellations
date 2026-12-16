@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from .base import (
     STATE_TABLE,
@@ -14,24 +14,42 @@ from .base import (
     WarehouseAdapter,
     WarehouseCapability,
 )
-from .bigquery import BigQueryAdapter, _bigquery_read_clauses
-from .duckdb import DuckDBAdapter, _duckdb_read_clauses
+
+if TYPE_CHECKING:
+    from .bigquery import BigQueryAdapter
+    from .duckdb import DuckDBAdapter
+
+
+def _is_adapter(adapter: WarehouseAdapter, module: str, name: str) -> bool:
+    """`isinstance(adapter, <class in stel.adapters.module>)` without importing it."""
+    return any(
+        cls.__module__ == f"{__package__}.{module}" and cls.__name__ == name
+        for cls in type(adapter).__mro__
+    )
 
 
 def _read_clauses(
     adapter: WarehouseAdapter, table: str, predicates: Sequence[ReadPredicate]
 ) -> tuple[list[str], list[Any]]:
-    if isinstance(adapter, DuckDBAdapter):
-        return _duckdb_read_clauses(adapter, predicates, qualifier="")
-    if isinstance(adapter, BigQueryAdapter):
+    # Each adapter module is imported only for the adapter in use: a plan of a
+    # BigQuery project must not load the DuckDB adapter, or the reverse
+    # (issue #947, ALE-1034).
+    if _is_adapter(adapter, "duckdb", "DuckDBAdapter"):
+        from .duckdb import _duckdb_read_clauses
+
+        return _duckdb_read_clauses(cast("DuckDBAdapter", adapter), predicates, qualifier="")
+    if _is_adapter(adapter, "bigquery", "BigQueryAdapter"):
+        from .bigquery import _bigquery_read_clauses
+
+        bigquery = cast("BigQueryAdapter", adapter)
         try:
-            metadata = adapter.client.get_table(adapter._table_id(table))
+            metadata = bigquery.client.get_table(bigquery._table_id(table))
         except Exception:
             raise AdapterError(f"Filtered read relation '{table}' is unavailable") from None
         types = {str(field.name): str(field.field_type).upper() for field in metadata.schema}
         if missing := sorted({predicate.column for predicate in predicates} - types.keys()):
             raise AdapterError("Read filter references missing column(s): " + ", ".join(missing))
-        return _bigquery_read_clauses(adapter, predicates, types, qualifier="")
+        return _bigquery_read_clauses(bigquery, predicates, types, qualifier="")
     raise AdapterError("This warehouse adapter does not support filtered pending plans")
 
 

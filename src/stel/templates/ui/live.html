@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}live run{% endblock %}
+{# Refetched by live.js rather than reloaded on an artifact change. #}
+{% block head_extra %}
+  <script src="/static/live.js" defer></script>
+{% endblock %}
+{% macro duration(seconds) -%}
+  {%- if seconds is none %}&ndash;
+  {%- elif seconds < 60 %}{{ "%.0f" | format(seconds) }}s
+  {%- else %}{{ (seconds // 60) | int }}m {{ (seconds % 60) | int }}s
+  {%- endif %}
+{%- endmacro %}
+{% block content %}
+<div id="live">
+<h1>Live run</h1>
+{% if run is none %}
+<p>No run has written an event file yet. Start <code>stel run</code> or <code>stel build</code>.</p>
+{% else %}
+<p>
+  {% if run.state == "finished" %}<span class="tag">finished</span>
+    {{ run.finished.ok }} ok, {{ run.finished.errored }} errored, {{ run.finished.skipped }} skipped
+  {% elif run.state == "running" %}<span class="tag">running</span> process alive (this host)
+  {% elif run.state == "stopped" %}<span class="tag">stopped without finishing</span>
+    process gone (this host): the run crashed or was interrupted
+  {% else %}<span class="tag">not finished</span> process state unknown (written on <code>{{ run.host }}</code>)
+  {% endif %}
+</p>
+{% if run.quiet %}
+<p><strong>No event for {{ (run.seconds_since_event // 60) | int }} minute(s),
+  process {{ run.process if run.process != "unknown" else "state unknown" }}</strong></p>
+{% endif %}
+<p class="muted">
+  <code>stel {{ run.command }}</code> · target <code>{{ run.target }}</code> ·
+  pid {{ run.pid }} · invocation <code>{{ run.invocation_id }}</code> ·
+  elapsed {{ duration(run.elapsed_seconds) }} ·
+  last event {{ duration(run.seconds_since_event) }} ago
+</p>
+<p>{{ run.models_completed }} of {{ run.models_selected if run.models_selected is not none else "?" }} models completed
+  {% for source in run.sources %}· <code>{{ source.name }}</code>: {{ source.documents }} documents {% endfor %}
+</p>
+<table>
+  <thead><tr><th>Model</th><th>Kind</th><th>Status</th><th>Progress</th><th>Time</th><th>Rows</th></tr></thead>
+  <tbody>
+  {% for m in run.models %}
+    <tr>
+      <td><code>{{ m.name }}</code></td>
+      <td>{{ m.kind }}</td>
+      <td><code>{{ m.status }}</code>{% if m.detail %} <span class="muted">{{ m.detail }}</span>{% endif %}</td>
+      <td>{% if m.total is not none and m.done is not none %}{{ m.done }} / {{ m.total }}{% endif %}</td>
+      <td>{{ duration(m.elapsed_seconds) }}</td>
+      <td>{% if m.rows is not none %}{{ m.rows }}{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if run.unreadable_lines %}<p class="muted">{{ run.unreadable_lines }} event line(s) could not be read.</p>{% endif %}
+{% endif %}
+</div>
+{% endblock %}
+{% block footer %}<footer>
+    <code>stel ui</code> (read-only) · project <code>{{ ui_project }}</code> ·
+    follows the newest run under <code>target/runs/</code>
+  </footer>{% endblock %}

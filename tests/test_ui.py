@@ -170,7 +170,7 @@ def test_pending_page(serve: _Client) -> None:
 
 def test_pages_have_no_run_control_and_no_external_script(serve: _Client) -> None:
     """The UI never runs anything and loads nothing from another origin."""
-    for path in ("/", "/run.html", "/plan.html", "/pending.html", "/lineage.html"):
+    for path in ("/", "/live.html", "/run.html", "/plan.html", "/pending.html", "/lineage.html"):
         page = serve.text(path)[1].lower()
         assert "<form" not in page and "<button" not in page
         assert "http://" not in page.replace("http://127.0.0.1", "")

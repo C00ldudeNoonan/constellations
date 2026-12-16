@@ -4,17 +4,21 @@ Server-rendered pages (the docs templates, plus a few of its own) and a JSON
 endpoint per artifact, all served through `loopback.py`. Two things it
 deliberately does not do: it never runs anything, and it never opens the
 warehouse. Every byte it shows comes from `manifest.json`, `run_results.json`,
-`plan.json` and `pending.json`, which the operator's own commands wrote.
+`plan.json`, `pending.json` and the run-event files, which the operator's own
+commands wrote.
 
 Pages refresh by polling `/api/status`, which reports each artifact's
-modification time; the vendored `static/poll.js` reloads when it moves. Live
-run following (the run-event file) is a later leaf.
+modification time; the vendored `static/poll.js` reloads when it moves. The
+live run page is different: elapsed and quiet time move when no file does, so
+`static/live.js` refetches the server-rendered page and swaps its body
+(`live_run.py` reads the events).
 """
 from __future__ import annotations
 
 import hashlib
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -24,6 +28,7 @@ from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescap
 
 from .config import load_project
 from .docs import DocsError, read_json, read_manifest, read_run_results
+from .live_run import LiveRunError, live_run
 from .loopback import (
     LOOPBACK_HOST,
     LoopbackHandler,
@@ -104,6 +109,13 @@ class UiState:
             raise DocsError(f"{path} is malformed; re-run the command that writes it")
         return data
 
+    def live(self) -> dict[str, Any] | None:
+        """The newest run-event file, or None if no run has written one."""
+        try:
+            return live_run(self.target_dir, now=datetime.now(UTC))
+        except LiveRunError as error:
+            raise UiError(str(error)) from error
+
     def status(self) -> dict[str, Any]:
         """Each artifact's modification time (ns), None when absent, and a digest of both."""
         stamps: dict[str, int | None] = {}
@@ -182,6 +194,8 @@ def _api_payload(state: UiState, path: str) -> dict[str, Any] | tuple[HTTPStatus
     """The JSON for `path`, or the (status, message) to refuse it with."""
     if path == "/api/status":
         return state.status()
+    if path == "/api/live":
+        return {"run": state.live()}
     filename = {
         "/api/project": MANIFEST_FILENAME,
         "/api/models": MANIFEST_FILENAME,
@@ -218,6 +232,8 @@ def _api_payload(state: UiState, path: str) -> dict[str, Any] | tuple[HTTPStatus
 
 def _page_context(state: UiState, path: str) -> tuple[str, dict[str, Any]] | None:
     """The (template, context) for a page path, or None if no page has that path."""
+    if path == "/live.html":
+        return "live.html", {"run": state.live()}
     report = {"/run.html": RUN_RESULTS_FILENAME, "/plan.html": PLAN_FILENAME,
               "/pending.html": PENDING_FILENAME}
     manifest_pages = {"/", "/index.html", "/lineage.html"}

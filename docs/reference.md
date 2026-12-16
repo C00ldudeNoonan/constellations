@@ -7685,9 +7685,23 @@ run results under `target-path`:
   loads from a CDN. It is read-only: no run button, nothing is executed, no
   warehouse connection is opened (so it works while a DuckDB run holds the file),
   and it reads artifacts only when they are regular files inside the project's
-  `target/` (a link is refused). It does not follow a run in progress; that needs
-  the run-event file and is a later change. `stel docs generate` remains the
-  shareable static artifact.
+  `target/` (a link is refused). `stel docs generate` remains the shareable
+  static artifact.
+
+  `/live.html` (and `/api/live`) follows the newest file under `target/runs/`,
+  so a `stel run` or `stel build` started in another terminal shows up without a
+  reload: each model's status, elapsed time and progress, and how many are
+  complete. The page refetches itself every two seconds (`static/live.js`). A
+  run with no `run_finished` is shown as **running** while its pid is alive,
+  **stopped without finishing** once it is gone, and "process state unknown"
+  when another host wrote the file. After 60 seconds with no event it says
+  "No event for N minute(s), process alive" or "dead", so a slow model and a
+  crashed run look different. That liveness answer is display only (ADR-0019):
+  nothing acts on it, a reused pid or a hostname shared by two containers can
+  mislead it, and under
+  `run --watch` a failed re-run stays "running" while the watcher lives. Lines
+  that do not parse are skipped and counted, and a half-written last line is
+  left for the next poll.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on

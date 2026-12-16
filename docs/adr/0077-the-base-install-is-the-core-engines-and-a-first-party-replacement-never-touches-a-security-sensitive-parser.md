@@ -49,7 +49,7 @@ would widen every install. Ruled out by the cost of one test.
 
 ## Consequences
 
-Adding a base dependency now means editing the pin test and this ADR's list,
-which is the review the change should get. The floor-only pins that remain
+Adding a base dependency now means editing the pin test and writing an ADR that
+supersedes this one, which is the review the change should get. The floor-only pins that remain
 (`anyio`, `certifi`, `soupsieve`) live in extras, where the package they
 floor is pulled.

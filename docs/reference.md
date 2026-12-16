@@ -1943,6 +1943,51 @@ drop or mutate the BigQuery dataset; it only removes known local target
 artifacts. `emit-dbt-sources` emits `database: <project>` / `schema: <dataset>`
 so a dbt-bigquery project can consume the tables directly.
 
+#### Writing a model or log to another dataset
+
+A target can place a model, the run log or the MCP query log in a dataset other
+than its own, so it can carry its own grants (issue #941, ADR-0078). The key
+is `relation_datasets` on BigQuery and `relation_schemas` on DuckDB and
+MotherDuck (BigQuery accepts both). It is per target, so dev and prod can name
+different datasets:
+
+```yaml
+economics:
+  target: prod
+  outputs:
+    prod:
+      warehouse:
+        type: bigquery
+        project: my-project
+        dataset: economics_documents
+        relation_datasets:            # relation name -> dataset
+          session_context_chunks: economics_sessions
+          stel_mcp_query_log: economics_sessions
+      mcp_query_log:
+        enabled: true
+```
+
+- A name is a model, or this target's `run_log` or `mcp_query_log` relation.
+  An unknown name, a search model (it publishes to a retrieval store) or an
+  adapter that cannot place (Snowflake) is refused before anything runs.
+- `ref()`, incremental runs, tests, logs and serving follow the placement. So
+  do the relation's staging tables, `--store-failures` tables and
+  `<model>__<suffix>` side tables. A model named `<placed>__something` must be
+  placed too.
+- A model is **not** placed because its parent is: a downstream model that
+  copies a placed model's text needs its own entry.
+- stel's state and ledger tables, which hold keys and hashes, stay in the
+  target's dataset.
+- **Create the BigQuery dataset first, in the target dataset's location, with
+  the grants you intend.** stel never creates a placed dataset, because a new
+  one inherits the project's grants. DuckDB and MotherDuck schemas are created.
+- The writer claim covers only the target's dataset: do not let two targets
+  with different datasets place relations in the same one.
+- **Moving a relation moves no data.** To keep it, copy the table into the new
+  dataset before the next run. Otherwise the model is rebuilt there, paid
+  provider calls included, and `stel plan` still reports it `unchanged` because
+  it reads state. Either way, drop the old table yourself.
+
 #### Partitioning & clustering (`warehouse_options`)
 
 Models may declare adapter-specific physical layout under
@@ -6543,6 +6588,8 @@ cd examples/dbt_consumer && uv sync && uv run dbt build --profiles-dir .
 `emit-dbt-sources` translates stel tables into a dbt-compatible `sources.yml`.
 Column tests carry over (`not_null`, single-column `unique`); composite unique
 becomes a `dbt_utils.unique_combination_of_columns` macro test.
+A dbt source has one schema, so models a target places in another one are
+emitted as a second source named `<source>__<schema>`.
 
 ### Embedded in one `dbt build` — `codegen` (dbt-duckdb)
 

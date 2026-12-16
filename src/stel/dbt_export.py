@@ -85,23 +85,35 @@ def build_dbt_sources(
     name = source_name or default_dbt_source_name(project.name)
     catalog = _derive_catalog(resolved.warehouse)
 
-    return {
-        "version": 2,
-        "sources": [
+    # A dbt source has one schema for all its tables, so a placed model needs a
+    # source of its own per schema (issue #941). The target's keeps the plain
+    # name, and an unplaced project's output is unchanged.
+    target_schema = resolved.warehouse.schema_name
+    by_schema: dict[str, list[ModelConfig]] = {}
+    for model in selected_models:
+        by_schema.setdefault(resolved.warehouse.schema_of(model.name), []).append(model)
+    if not by_schema:
+        by_schema[target_schema] = []
+
+    sources: list[dict[str, Any]] = []
+    for schema in sorted(by_schema, key=lambda s: (s != target_schema, s)):
+        source = name if schema == target_schema else f"{name}__{schema}"
+        sources.append(
             {
-                "name": name,
+                "name": source,
                 "description": (
                     f"Tables materialized by stel project '{project.name}'."
                 ),
                 "database": catalog,
-                "schema": resolved.warehouse.schema_name,
+                "schema": schema,
                 "tables": [
-                    _table_for_model(m, source_name=name, dagster_meta=dagster_meta)
-                    for m in selected_models
+                    _table_for_model(m, source_name=source, dagster_meta=dagster_meta)
+                    for m in by_schema[schema]
                 ],
             }
-        ],
-    }
+        )
+
+    return {"version": 2, "sources": sources}
 
 
 def write_dbt_sources(

@@ -87,6 +87,7 @@ history (issue #311).
 | [0075](0075-the-snowflake-adapter-declares-only-what-a-live-account-has-shown.md) | The Snowflake adapter declares only what a live account has shown; a scoping record | proposed |
 | [0076](0076-the-operator-web-ui-is-a-read-only-loopback-server-over-artifacts-and-a-run-event-file.md) | The operator web UI is a read-only stdlib loopback server over `target/` artifacts and a versioned run-event file; it never starts a run or reads the warehouse by default; a scoping record | accepted |
 | [0077](0077-the-base-install-is-the-core-engines-and-a-first-party-replacement-never-touches-a-security-sensitive-parser.md) | The base install is the core engines only, and a first-party replacement never stands in for a security-sensitive parser or verifier | accepted |
+| [0078](0078-a-relation-is-placed-in-another-dataset-by-the-target-not-the-model.md) | A model or log is placed in another dataset by the target's `relation_datasets`, not by model YAML; state stays with the target and stel never creates a placed BigQuery dataset | accepted |
 
 ## When to write one
 

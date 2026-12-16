@@ -23,16 +23,21 @@ from pydantic import ValidationError
 from .adapters import (
     AdapterConfigError,
     AdapterError,
+    WarehouseCapability,
+    adapter_capabilities,
     parse_warehouse_config,
     prepare_warehouse_profile_input,
 )
+from .adapters.base import owning_relation
 from .config.identifiers import (
     GLOBAL_PROFILES_DIRNAME,
     LEGACY_GLOBAL_PROFILES_DIRNAME,
 )
+from .config.loader import load_project
 from .config.model import ModelConfig
 from .config.profile import (
     DEFAULT_LLM_PROVIDER,
+    AppendLogConfig,
     EmbeddingProfileConfig,
     LLMConfig,
     ProfileConfig,
@@ -221,6 +226,12 @@ def resolve_profile(
                 f"'{target_name}' selects {e}"
             ) from e
     retrieval = _resolve_retrieval(selected.retrieval, project_dir, profiles_path)
+    _check_relation_schemas(
+        project_dir,
+        warehouse,
+        logs=(selected.run_log, selected.mcp_query_log),
+        where=f"{profiles_path}: profile '{project.profile}' target '{target_name}'",
+    )
     warehouse = warehouse.absolutize(project_dir)
     warehouse.bind_target_name(target_name)
     return ResolvedProfile(
@@ -236,6 +247,50 @@ def resolve_profile(
         source_paths=selected.source_paths,
         profiles_path=profiles_path,
     )
+
+
+def _check_relation_schemas(
+    project_dir: Path,
+    warehouse: WarehouseConfig,
+    *,
+    logs: tuple[AppendLogConfig | None, ...],
+    where: str,
+) -> None:
+    """Refuse a placement the adapter cannot honour or that names nothing.
+
+    Here rather than at each command, because every path to a warehouse comes
+    through profile resolution. A misspelled name would otherwise leave the
+    real relation in the target's schema -- the exposure the placement was
+    declared to remove (issue #941).
+    """
+    placed = warehouse.relation_schemas
+    if not placed:
+        return
+    if WarehouseCapability.RELATION_PLACEMENT not in adapter_capabilities(warehouse.type):
+        raise ProfileError(
+            f"{where}: the '{warehouse.type}' adapter cannot place a relation in "
+            "another schema; remove relation_schemas / relation_datasets."
+        )
+    _, _, models = load_project(project_dir)
+    # A search model publishes to a retrieval store, not to a warehouse table,
+    # so placing one would move nothing while reading as if it had.
+    known = {model.name for model in models if model.search is None}
+    known |= {log.relation for log in logs if log is not None}
+    unknown = sorted(set(placed) - known)
+    if unknown:
+        raise ProfileError(
+            f"{where}: relation_schemas / relation_datasets names {unknown}, which "
+            "is neither a model in this project nor the run_log or mcp_query_log "
+            "relation of this target. Search models cannot be placed."
+        )
+    for name in sorted(model.name for model in models):
+        owner = owning_relation(name, placed)
+        if owner is not None and name not in placed:
+            raise ProfileError(
+                f"{where}: model '{name}' would follow placed model '{owner}', "
+                "because stel names a model's side tables '<model>__<suffix>'. "
+                f"Place '{name}' explicitly as well."
+            )
 
 
 def _absolutize_llm(llm: LLMConfig | None, project_dir: Path) -> LLMConfig | None:

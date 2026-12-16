@@ -318,6 +318,28 @@ def staging_table_name(label: str) -> str:
     return f"{STAGING_TABLE_PREFIX}{label}__{uuid4().hex[:12]}"
 
 
+def owning_relation(table: str, placed: Iterable[str]) -> str | None:
+    """The placed relation `table` holds rows of, or None.
+
+    Staging tables, test-failure tables and a model's `<model>__<suffix>` side
+    tables hold rows derived from the relation, so they must be written where it
+    is: left in the target's schema they would copy the content the placement
+    moved out of it, and a DuckDB staging table could not be renamed over its
+    target (issue #941).
+    """
+    names = set(placed)
+    if table.startswith(TEST_FAILURES_TABLE_PREFIX):
+        rest = table.removeprefix(TEST_FAILURES_TABLE_PREFIX)
+        owners = [n for n in names if rest.startswith(f"{n.strip('_')}__")]
+        return max(owners, key=len, default=None)
+    if table.startswith(STAGING_TABLE_PREFIX):
+        table = table.removeprefix(STAGING_TABLE_PREFIX).rsplit("__", 1)[0]
+    if table in names:
+        return table
+    owners = [n for n in names if table.startswith(f"{n}__")]
+    return max(owners, key=len, default=None)
+
+
 _MAX_STATE_CURSOR_CHARS = 8192
 _MAX_STATE_PAGE_SIZE = 100_000
 _MAX_STATE_SUBSET_KEYS = 100_000
@@ -687,6 +709,9 @@ class WarehouseCapability(StrEnum):
     # replacement of such a table is not atomic — it is gated by this capability
     # instead of ATOMIC_FULL_REPLACE.
     ICEBERG_TABLE_FORMAT = "iceberg_table_format"
+    # A named relation can live in a schema other than the target's, via the
+    # profile's `relation_schemas` (issue #941).
+    RELATION_PLACEMENT = "relation_placement"
 
 
 @dataclass(frozen=True)
@@ -1792,6 +1817,18 @@ to see the plan first."""
             f"Warehouse adapter '{self.adapter_type()}' does not implement schema_ref"
         )
 
+    def schema_for(self, table: str) -> str:
+        """The schema holding `table`: the target's, unless the profile places it."""
+        placed = self.config.relation_schemas
+        if not placed:
+            return self.schema
+        owner = owning_relation(table, placed)
+        return self.schema if owner is None else placed[owner]
+
+    def placed_schemas(self) -> list[str]:
+        """Schemas other than the target's that the profile places relations in."""
+        return sorted(set(self.config.relation_schemas.values()) - {self.schema})
+
     def quote_ident(self, name: str) -> str:
         """Quote a single SQL identifier. ANSI rules (double quotes, embedded
         quotes doubled); adapters with other dialects override. Every table,
@@ -1804,7 +1841,13 @@ to see the plan first."""
             WarehouseCapability.SQL_QUERIES,
             operation="SQL table references",
         )
-        return f"{self.schema_ref}.{self.quote_ident(table)}"
+        schema = self.schema_for(table)
+        if schema == self.schema:
+            return f"{self.schema_ref}.{self.quote_ident(table)}"
+        return (
+            f"{self.quote_ident(self.catalog)}.{self.quote_ident(schema)}."
+            f"{self.quote_ident(table)}"
+        )
 
     # ─── SQL model materialization (#143) ─────────────────────────────────
 
@@ -2153,7 +2196,7 @@ to see the plan first."""
         validate_relation_name(qualified)
         parts = qualified.split(".")
         if len(parts) == 1:
-            return f"{self.schema_ref}.{self.quote_ident(parts[0])}"
+            return self.table_ref(parts[0])
         return ".".join(self.quote_ident(part) for part in parts)
 
     def _guard_relation_read(self, qualified: str, error: Exception) -> AdapterError:
@@ -2287,13 +2330,21 @@ to see the plan first."""
         """
 
     def list_tables(self) -> list[str]:
-        """Tables in the model namespace: everything stel does not own."""
-        return [
+        """Tables in the model namespace: everything stel does not own.
+
+        A placed relation is listed only when it is in the schema the profile
+        places it in. A copy left in the target's schema by an earlier profile
+        is not it, and reporting it would make incremental state look satisfied
+        by a table nothing writes to (issues #859, #941).
+        """
+        return sorted(
             name
-            for name in self.list_all_tables()
+            for schema in (self.schema, *self.placed_schemas())
+            for name in self.list_all_tables(None if schema == self.schema else schema)
             if name not in INTERNAL_TABLE_NAMES
             and not name.startswith(INTERNAL_TABLE_PREFIXES)
-        ]
+            and self.schema_for(name) == schema
+        )
 
     @abstractmethod
     def rename_table(self, old: str, new: str) -> None:

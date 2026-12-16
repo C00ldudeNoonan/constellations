@@ -453,6 +453,7 @@ stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
+stel ui [--port N]                                       # read-only loopback operator view of target/ (no warehouse connection, runs nothing)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
@@ -1941,6 +1942,51 @@ live in the configured dataset — no DuckDB involved. `stel clean` does not
 drop or mutate the BigQuery dataset; it only removes known local target
 artifacts. `emit-dbt-sources` emits `database: <project>` / `schema: <dataset>`
 so a dbt-bigquery project can consume the tables directly.
+
+#### Writing a model or log to another dataset
+
+A target can place a model, the run log or the MCP query log in a dataset other
+than its own, so it can carry its own grants (issue #941, ADR-0078). The key
+is `relation_datasets` on BigQuery and `relation_schemas` on DuckDB and
+MotherDuck (BigQuery accepts both). It is per target, so dev and prod can name
+different datasets:
+
+```yaml
+economics:
+  target: prod
+  outputs:
+    prod:
+      warehouse:
+        type: bigquery
+        project: my-project
+        dataset: economics_documents
+        relation_datasets:            # relation name -> dataset
+          session_context_chunks: economics_sessions
+          stel_mcp_query_log: economics_sessions
+      mcp_query_log:
+        enabled: true
+```
+
+- A name is a model, or this target's `run_log` or `mcp_query_log` relation.
+  An unknown name, a search model (it publishes to a retrieval store) or an
+  adapter that cannot place (Snowflake) is refused before anything runs.
+- `ref()`, incremental runs, tests, logs and serving follow the placement. So
+  do the relation's staging tables, `--store-failures` tables and
+  `<model>__<suffix>` side tables. A model named `<placed>__something` must be
+  placed too.
+- A model is **not** placed because its parent is: a downstream model that
+  copies a placed model's text needs its own entry.
+- stel's state and ledger tables, which hold keys and hashes, stay in the
+  target's dataset.
+- **Create the BigQuery dataset first, in the target dataset's location, with
+  the grants you intend.** stel never creates a placed dataset, because a new
+  one inherits the project's grants. DuckDB and MotherDuck schemas are created.
+- The writer claim covers only the target's dataset: do not let two targets
+  with different datasets place relations in the same one.
+- **Moving a relation moves no data.** To keep it, copy the table into the new
+  dataset before the next run. Otherwise the model is rebuilt there, paid
+  provider calls included, and `stel plan` still reports it `unchanged` because
+  it reads state. Either way, drop the old table yourself.
 
 #### Partitioning & clustering (`warehouse_options`)
 
@@ -6542,6 +6588,8 @@ cd examples/dbt_consumer && uv sync && uv run dbt build --profiles-dir .
 `emit-dbt-sources` translates stel tables into a dbt-compatible `sources.yml`.
 Column tests carry over (`not_null`, single-column `unique`); composite unique
 becomes a `dbt_utils.unique_combination_of_columns` macro test.
+A dbt source has one schema, so models a target places in another one are
+emitted as a second source named `<source>__<schema>`.
 
 ### Embedded in one `dbt build` — `codegen` (dbt-duckdb)
 
@@ -7618,6 +7666,23 @@ run results under `target-path`:
   `docs generate` re-validates `manifest.json` and `run_results.json` on read: a model
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
+- **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
+  8765, `--port` is the only option), served through the same `stel.loopback` core
+  as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
+  `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
+  `/plan.html` (`plan.json`) and `/pending.html` (`pending.json`); the docs
+  templates are reused. JSON endpoints, each requiring `Sec-Fetch-Site: same-origin`:
+  `/api/status`, `/api/project`, `/api/models`, `/api/models/<name>`,
+  `/api/lineage`, `/api/run`, `/api/plan`, `/api/pending`. A page whose artifact
+  has not been written shows which command writes it, and an endpoint answers 404.
+  Pages poll `/api/status` every two seconds and reload when an artifact's
+  modification time moves; the script (`static/poll.js`) is vendored, and nothing
+  loads from a CDN. It is read-only: no run button, nothing is executed, no
+  warehouse connection is opened (so it works while a DuckDB run holds the file),
+  and it reads artifacts only when they are regular files inside the project's
+  `target/` (a link is refused). It does not follow a run in progress; that needs
+  the run-event file and is a later change. `stel docs generate` remains the
+  shareable static artifact.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on

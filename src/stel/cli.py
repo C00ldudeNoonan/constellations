@@ -3219,6 +3219,29 @@ def docs_serve(ctx: click.Context, port: int) -> None:
         raise click.ClickException(str(e)) from e
 
 
+@cli.command("ui")
+@click.option("--port", default=8765, show_default=True, help="HTTP port (loopback only).")
+@_project_context_options
+@click.pass_context
+def ui(ctx: click.Context, port: int) -> None:
+    """Serve a read-only operator view of target/ on loopback. Ctrl-C to stop.
+
+    Shows the project, models and lineage, the last run, the plan and the
+    pending report from the artifacts under target/. It runs nothing and
+    opens no warehouse connection.
+    """
+    from .cli_services.context import ConfigClickError
+    from .config import ConfigError
+    from .ui import UiError, serve_ui
+    project_dir: Path = ctx.obj["project_dir"]
+    try:
+        serve_ui(project_dir, port=port)
+    except ConfigError as e:
+        raise ConfigClickError(str(e)) from e
+    except UiError as e:
+        raise click.ClickException(str(e)) from e
+
+
 @cli.group()
 @_project_context_options
 def source() -> None:

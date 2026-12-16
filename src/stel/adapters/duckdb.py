@@ -493,6 +493,7 @@ class DuckDBAdapter(WarehouseAdapter):
                 WarehouseCapability.ATOMIC_KEYED_UPSERT,
                 WarehouseCapability.ATOMIC_PARENT_CHILD_REPLACE,
                 WarehouseCapability.ATOMIC_STATE_SCOPE_REPLACE,
+                WarehouseCapability.RELATION_PLACEMENT,
                 WarehouseCapability.CHUNKED_WRITES,
                 WarehouseCapability.ORDERED_TABULAR_READS,
                 WarehouseCapability.PAGED_STATE_RECONCILIATION,
@@ -608,6 +609,11 @@ class DuckDBAdapter(WarehouseAdapter):
 
     def _ensure_schema(self) -> None:
         self.connection.execute(f"CREATE SCHEMA IF NOT EXISTS {self.schema_ref}")
+        for schema in self.placed_schemas():
+            self.connection.execute(
+                "CREATE SCHEMA IF NOT EXISTS "
+                f"{self.quote_ident(self.catalog)}.{self.quote_ident(schema)}"
+            )
 
     def _ensure_state_table(self) -> None:
         columns = self._state_columns(_STATE_TABLE)
@@ -709,7 +715,7 @@ class DuckDBAdapter(WarehouseAdapter):
             "SELECT column_name, data_type FROM information_schema.columns "
             "WHERE table_catalog = ? AND table_schema = ? AND table_name = ? "
             "ORDER BY ordinal_position",
-            [self.catalog, self.schema, table],
+            [self.catalog, self.schema_for(table), table],
         ).fetchall()
         if not rows:
             return None
@@ -796,7 +802,7 @@ class DuckDBAdapter(WarehouseAdapter):
             "FROM information_schema.columns "
             "WHERE table_catalog = ? AND table_schema = ? AND table_name = ? "
             "ORDER BY ordinal_position",
-            [self.catalog, self.schema, table],
+            [self.catalog, self.schema_for(table), table],
         ).fetchall()
         if not rows:
             return None
@@ -810,7 +816,7 @@ class DuckDBAdapter(WarehouseAdapter):
             "SELECT constraint_column_names FROM duckdb_constraints() "
             "WHERE database_name = ? AND schema_name = ? AND table_name = ? "
             "AND constraint_type = 'PRIMARY KEY'",
-            [self.catalog, self.schema, table],
+            [self.catalog, self.schema_for(table), table],
         ).fetchone()
         if row is None:
             return None
@@ -1385,7 +1391,7 @@ class DuckDBAdapter(WarehouseAdapter):
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_catalog = ? AND table_schema = ? AND table_name = ? "
             "ORDER BY ordinal_position",
-            [self.catalog, self.schema, table],
+            [self.catalog, self.schema_for(table), table],
         ).fetchall()
         if not rows:
             return None

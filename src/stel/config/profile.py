@@ -120,6 +120,22 @@ class WarehouseConfig(BaseModel):
 
     type: str = "duckdb"
     schema_name: str = Field(default=DEFAULT_SCHEMA_NAME, alias="schema")
+    # Relations (model names, the run log, the query log) that live in a
+    # schema other than `schema` (issue #941, ADR-0078). Operator-owned and per
+    # target, because a schema's grants are.
+    relation_schemas: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("relation_schemas")
+    @classmethod
+    def _validate_relation_schemas(cls, value: dict[str, str]) -> dict[str, str]:
+        for relation, schema in value.items():
+            validate_node_name(relation, kind="Placed relation")
+            validate_node_name(schema, kind="Placed schema")
+        return value
+
+    def schema_of(self, relation: str) -> str:
+        """The schema a relation is named in by emitted artifacts."""
+        return self.relation_schemas.get(relation, self.schema_name)
 
     def schema_is_default(self) -> bool:
         """True only when the operator never named a schema.

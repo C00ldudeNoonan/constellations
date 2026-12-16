@@ -1195,7 +1195,7 @@ def plan(
         return
     for line in format_plan_table(result):
         click.echo(line)
-    refusals = guard_reprocess(result.models)
+    refusals = guard_reprocess(result.models, reprocess_all=reprocess_all)
     if refusals:
         click.echo("")
         click.echo(

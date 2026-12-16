@@ -1152,18 +1152,16 @@ def _enforce_reprocess_guard(
     llm model has no warehouse-side reuse at all -- only the optional local
     `llm_cache.duckdb`, which a clean or another machine does not have -- so
     announcing the reprocess does not make it free, and it stays guarded.
-    `--accept-reprocess` remains the way to say yes to that one."""
+    `--accept-reprocess` remains the way to say yes to that one. An embed model
+    whose table is missing has nothing to read back, so `guard_reprocess` does
+    not release it (ALE-1039)."""
     if full_refresh or accept_reprocess:
         return None
     planned = [models_by_name[name] for name in selected]
     guarded = [
         model
         for model in planned
-        if (
-            model.embed is not None
-            and model.embed.on_code_change == "fail"
-            and not reprocess_all
-        )
+        if (model.embed is not None and model.embed.on_code_change == "fail")
         or (model.llm is not None and model.llm.on_code_change == "fail")
     ]
     if not guarded:
@@ -1178,7 +1176,7 @@ def _enforce_reprocess_guard(
         reprocess_all=reprocess_all,
         probe_input_identity=True,
     )
-    refusals = guard_reprocess(plans)
+    refusals = guard_reprocess(plans, reprocess_all=reprocess_all)
     if refusals:
         raise RunError(format_refusals(refusals))
     log.info(

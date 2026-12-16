@@ -61,13 +61,13 @@ def rag_project(tmp_path: Path) -> Path:
 def test_a_dropped_child_table_is_rebuilt_not_skipped(rag_project: Path, child: str) -> None:
     """RUN-02: the skip replaces a scan that would rebuild a missing target,
     so it may only engage while the target exists. Covers the chunk, embed
-    and llm stages."""
+    and llm stages. Rebuilding a paid one is accepted first (ALE-1039)."""
     run_project(rag_project)
     run_project(rag_project)  # second run: every child is now `unchanged`
     db = rag_project / "target" / "stel.duckdb"
     _drop(db, RAG_SCHEMA, child)
 
-    [result] = run_project(rag_project, select=child)
+    [result] = run_project(rag_project, select=child, accept_reprocess=True)
 
     assert result.status != "unchanged"
     assert child in _tables(db, RAG_SCHEMA)

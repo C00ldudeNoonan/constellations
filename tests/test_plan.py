@@ -10,7 +10,12 @@ from click.testing import CliRunner
 
 from stel.adapters import StateRecord, StateScope, create_adapter, parse_warehouse_config
 from stel.cli import cli
-from stel.plan import ModelPlan, plan_project
+from stel.plan import (
+    ModelPlan,
+    _rebuild_changes_output,
+    format_plan_table,
+    plan_project,
+)
 from stel.runner import run_project
 from stel.synth import generate_invoices
 
@@ -57,6 +62,107 @@ def _replace_in_model(project_dir: Path, filename: str, old: str, new: str) -> N
     text = path.read_text(encoding="utf-8")
     assert text.count(old) == 1, old
     path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _drop_table(project_dir: Path, schema: str, table: str) -> None:
+    config = parse_warehouse_config(
+        {
+            "type": "duckdb",
+            "path": str(project_dir / "target" / "stel.duckdb"),
+            "schema": schema,
+        }
+    )
+    with create_adapter(config, project_dir=project_dir) as adapter:
+        adapter.execute(f'DROP TABLE {adapter.schema_ref}."{table}"')
+
+
+def test_a_dropped_table_plans_a_rebuild_and_leaves_the_warehouse_alone(
+    rag_project: Path,
+) -> None:
+    """State alone said `unchanged` for a table the run would rebuild
+    (ALE-1039). The rebuild reproduces the same chunk ids, so nothing below it
+    is a cascade, and a search model, which has no table, is not flagged."""
+    run_project(rag_project)
+    _drop_table(rag_project, "rag", "document_chunks")
+
+    plan = plan_project(rag_project)
+    models = {m.name: m for m in plan.models}
+
+    chunks = models["document_chunks"]
+    assert chunks.status == "rebuild"
+    assert chunks.rows_to_reprocess == chunks.state_rows > 0
+    assert not chunks.reprocess_is_upper_bound
+    assert "its table is missing" in chunks.reason
+    for name in ("chunk_embeddings", "chunk_facts", "chunk_search"):
+        assert models[name].status == "unchanged", name
+    assert plan.counts()["rebuild"] == 1
+    assert f"{chunks.state_rows} to rebuild missing tables" in "\n".join(
+        format_plan_table(plan)
+    )
+    # The plan reported it and did not repair it.
+    assert _by_name(rag_project)["document_chunks"].status == "rebuild"
+
+
+def test_a_guarded_extraction_with_no_table_says_the_run_refuses(
+    invoice_project: Path,
+) -> None:
+    _replace_in_model(
+        invoice_project,
+        "raw_invoices.yml",
+        "    extraction:\n",
+        "    extraction:\n      on_source_deletion: guard\n",
+    )
+    run_project(invoice_project)
+    config = parse_warehouse_config(
+        {
+            "type": "duckdb",
+            "path": str(invoice_project / "target" / "stel.duckdb"),
+            "schema": "stel",
+        }
+    )
+    with create_adapter(config, project_dir=invoice_project) as adapter:
+        adapter.execute(f'DROP TABLE {adapter.schema_ref}."raw_invoices"')
+
+    raw = _by_name(invoice_project)["raw_invoices"]
+
+    assert raw.status == "rebuild"
+    assert "on_source_deletion: guard refuses the run" in raw.reason
+
+
+@pytest.mark.parametrize(
+    ("kind", "provider", "stale_rows", "expected"),
+    [
+        ("llm", "anthropic", 0, True),
+        ("chunk", None, 0, False),
+        ("embed", "vertex", 0, False),
+        ("chunk", None, 2, True),
+    ],
+)
+def test_which_rebuilds_reach_descendants(
+    kind: str, provider: str | None, stale_rows: int, expected: bool
+) -> None:
+    """A rebuild cascades only when it can produce different output: a
+    generative provider, or code that moved. Anything else would have the
+    guard refuse a run that pays nothing (ALE-1039)."""
+    plan = ModelPlan(
+        name="m",
+        kind=kind,
+        materialization="incremental",
+        status="rebuild",
+        code_version="cv",
+        state_rows=2,
+        stale_rows=stale_rows,
+        rows_to_reprocess=2,
+        reprocess_is_upper_bound=False,
+        caused_by=(),
+        estimated_provider_calls=None,
+        provider=provider,
+        provider_model=None,
+        reason="because",
+        estimated_cost_usd=None,
+    )
+
+    assert _rebuild_changes_output(plan) is expected
 
 
 # ─── the adapter read ───────────────────────────────────────────────────────
@@ -305,7 +411,7 @@ def test_cli_table_and_json(invoice_project: Path) -> None:
     result = runner.invoke(cli, ["--project-dir", str(invoice_project), "plan", "--json"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert payload["metadata"]["schema_version"] == 4
+    assert payload["metadata"]["schema_version"] == 5
     assert payload["metadata"]["invocation"] == "plan"
     assert payload["metadata"]["target"]["adapter_type"] == "duckdb"
     assert payload["metadata"]["counts"]["total"] == 3

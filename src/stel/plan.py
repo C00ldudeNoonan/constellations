@@ -4,9 +4,12 @@ Every incremental decision stel makes compares a stored (input_fingerprint,
 code_version) pair against a recomputed one. A configuration change moves
 code_version, so the published state already records exactly which rows the
 next run will refuse to skip -- one aggregate query per model says how many.
-Input changes need source discovery or an upstream read, which this command
-deliberately does not do: it connects to the warehouse, reads stel's own
-state table, and touches no model table, source, or provider.
+State also only counts while the table it describes exists: the run rebuilds a
+model whose table is gone, so the plan lists the warehouse's tables and says
+`rebuild` for one (ALE-1039). Input changes need source discovery or an
+upstream read, which this command deliberately does not do: it connects to the
+warehouse, reads stel's own state table and the table names, and reads no model
+table, source, or provider.
 
 A change cascades. A re-keyed chunk model gives its embed child new ids, and
 a re-run transform gives its child new input fingerprints, so a downstream
@@ -27,7 +30,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from .adapters import (
     AdapterError,
@@ -73,9 +76,11 @@ PLAN_FILENAME = "plan.json"
 # 3: `confirm_cost_above_usd` in metadata, the target's cost guard (issue #586).
 # 4: `identity_changes` and `identity_recorded` per model, the identity fields
 # behind a moved code_version (issue #750).
-PLAN_SCHEMA_VERSION = 4
+# 5: the `rebuild` status and its count, for published state whose table is gone
+# (ALE-1039).
+PLAN_SCHEMA_VERSION = 5
 
-PlanStatus = Literal["new", "unchanged", "changed", "cascade", "full"]
+PlanStatus = Literal["new", "unchanged", "changed", "cascade", "full", "rebuild"]
 
 # The batch an estimate is priced against. Providers split a batch by text
 # count (Vertex issues one call per text for some models), never by content
@@ -218,7 +223,7 @@ class ProjectPlan:
     confirm_cost_above_usd: float | None
 
     def counts(self) -> dict[str, int]:
-        counts = {status: 0 for status in ("new", "unchanged", "changed", "cascade", "full")}
+        counts = {status: 0 for status in get_args(PlanStatus)}
         for model in self.models:
             counts[model.status] += 1
         counts["total"] = len(self.models)
@@ -353,6 +358,9 @@ def plan_models(
     # both the complete propagation rule and the answer a reader wants.
     roots: set[str] = set()
     plans: list[ModelPlan] = []
+    # The run's own test for a target that is gone (issue #859), so a table
+    # moved by `relation_datasets` counts as gone here too.
+    tables = set(adapter.list_tables())
     for model in planned:
         identity = compute_model_code_identity(
             model, project, project_dir, resolved=resolved
@@ -380,6 +388,8 @@ def plan_models(
             identity_recorded=recorded,
             caused_by=caused_by,
             full_code_moved=full_moved,
+            # A search model publishes to a retrieval store, not a table.
+            table_missing=model.search is None and model.name not in tables,
             resolved=resolved,
             project=project,
             project_dir=project_dir,
@@ -400,10 +410,26 @@ def plan_models(
                 adapter=adapter,
                 resolved=resolved,
             )
-        if plan.status == "changed" or plan.code_moved:
+        if (
+            plan.status == "changed"
+            or plan.code_moved
+            or _rebuild_changes_output(plan)
+        ):
             roots.add(model.name)
         plans.append(plan)
     return plans
+
+
+def _rebuild_changes_output(plan: ModelPlan) -> bool:
+    """Whether rebuilding a missing table can hand descendants different input.
+
+    Unchanged code over unchanged input rebuilds the same ids and text, so
+    nothing below it reprocesses, and calling it a cascade would refuse a run
+    that pays for nothing. A moved code_version or a generative provider is the
+    exception. Vectors are reproducible, so an embed model is not."""
+    return plan.status == "rebuild" and (
+        plan.stale_rows > 0 or (plan.provider is not None and plan.kind != "embed")
+    )
 
 
 def _with_input_turnover(
@@ -671,6 +697,7 @@ def _classify(
     identity_recorded: bool | None,
     caused_by: tuple[str, ...],
     full_code_moved: bool,
+    table_missing: bool,
     resolved: ResolvedProfile,
     project: ProjectConfig,
     project_dir: Path,
@@ -695,6 +722,24 @@ def _classify(
         status = "new"
         rows, upper_bound = 0, False
         reason = "no published state: the first run processes every input"
+    elif table_missing and model.search is None:
+        # Every row the state lists is paid for again, whatever its
+        # code_version: there is no target to skip against or reuse from.
+        status = "rebuild"
+        rows, upper_bound = state_rows, bool(caused_by)
+        reason = (
+            f"its table is missing, so the run rebuilds it: {state_rows} "
+            "published rows process again"
+        )
+        if stale_rows:
+            reason += f"; code_version also differs for {stale_rows} of them"
+        if caused_by:
+            reason += f"; upstream {upstream} changed as well"
+        if (
+            model.extraction is not None
+            and model.extraction.on_source_deletion == "guard"
+        ):
+            reason += "; on_source_deletion: guard refuses the run until it is restored"
     elif reprocess_all and model.search is None:
         # A `search:` model is excluded, as it is from the unchanged-parent
         # skip: the runner does not pass the flag to `run_search_model`,
@@ -853,7 +898,9 @@ def price_plans(
         return plans
     rates = _cost_per_provider_row(adapter, relation=relation, models=wanted)
     code_changed = {
-        plan.name for plan in plans if plan.stale_rows > 0 or plan.code_moved
+        plan.name
+        for plan in plans
+        if plan.stale_rows > 0 or plan.code_moved or _rebuild_changes_output(plan)
     }
     return [
         _priced(
@@ -894,6 +941,8 @@ def _provider_rows(
     can move text."""
     if (
         reprocess_all
+        # A missing table holds no vectors to read back (ALE-1039).
+        and plan.status != "rebuild"
         and plan.kind == "embed"
         and code_changed.isdisjoint(plan.caused_by)
     ):
@@ -1050,12 +1099,13 @@ def format_plan_table(plan: ProjectPlan) -> list[str]:
 
 def _summary_line(plan: ProjectPlan) -> str:
     counts = plan.counts()
-    reprocessing = counts["changed"] + counts["cascade"]
+    reprocessing = counts["changed"] + counts["cascade"] + counts["rebuild"]
     parts = [
         f"{counts['total']} model(s) planned: "
         f"{counts['unchanged']} unchanged, {counts['changed']} changed, "
         f"{counts['cascade']} downstream of a change, {counts['new']} new, "
-        f"{counts['full']} rebuilt every run."
+        f"{counts['full']} rebuilt every run, "
+        f"{counts['rebuild']} with a missing table."
     ]
     if reprocessing:
         exact = sum(
@@ -1064,11 +1114,16 @@ def _summary_line(plan: ProjectPlan) -> str:
             if m.status == "changed" and not m.reprocess_is_upper_bound
         )
         bounded = sum(
-            m.rows_to_reprocess for m in plan.models if m.reprocess_is_upper_bound
+            m.rows_to_reprocess
+            for m in plan.models
+            if m.reprocess_is_upper_bound and m.status != "rebuild"
+        )
+        rebuilt = sum(
+            m.rows_to_reprocess for m in plan.models if m.status == "rebuild"
         )
         parts.append(
             f"Rows to reprocess: {exact} from code changes, "
-            f"up to {bounded} more downstream."
+            f"up to {bounded} more downstream, {rebuilt} to rebuild missing tables."
         )
         if cost := _cost_sentence(plan):
             parts.append(cost)

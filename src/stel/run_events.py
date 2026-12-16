@@ -80,7 +80,7 @@ def run_event_path(target_dir: Path, *, started_at: datetime, invocation_id: str
     return target_dir / RUN_EVENTS_DIRNAME / f"{stamp}-{invocation_id}.jsonl"
 
 
-def _event_files(runs_dir: Path) -> list[Path]:
+def run_event_files(runs_dir: Path) -> list[Path]:
     """Regular, non-linked files in ``runs_dir`` that this module named, oldest first."""
     if is_link(runs_dir) or not runs_dir.is_dir():
         return []
@@ -93,7 +93,7 @@ def _event_files(runs_dir: Path) -> list[Path]:
 
 def prune_run_events(target_dir: Path, *, keep: int) -> None:
     """Remove all but the newest ``keep`` event files."""
-    files = _event_files(target_dir / RUN_EVENTS_DIRNAME)
+    files = run_event_files(target_dir / RUN_EVENTS_DIRNAME)
     for stale in files[: max(0, len(files) - keep)]:
         stale.unlink(missing_ok=True)
 
@@ -104,7 +104,7 @@ def clean_run_events(target_dir: Path) -> None:
     A linked ``runs/`` is left alone; the caller refuses it, as it does ``docs/``.
     """
     runs_dir = target_dir / RUN_EVENTS_DIRNAME
-    for entry in _event_files(runs_dir):
+    for entry in run_event_files(runs_dir):
         entry.unlink()
     if runs_dir.is_dir() and not is_link(runs_dir):
         with contextlib.suppress(OSError):

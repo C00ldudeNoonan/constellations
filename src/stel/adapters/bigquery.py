@@ -434,6 +434,14 @@ def _not_found_error() -> type[Exception]:
     return NotFound
 
 
+def _forbidden_error() -> type[Exception]:
+    try:
+        from google.api_core.exceptions import Forbidden
+    except ImportError as e:
+        raise AdapterError(_INSTALL_HINT) from e
+    return Forbidden
+
+
 # dbt-bigquery's default scopes, kept identical so profiles port over unchanged.
 DEFAULT_SCOPES = (
     "https://www.googleapis.com/auth/bigquery",
@@ -489,6 +497,10 @@ class BigQueryWarehouseConfig(WarehouseConfig):
         serialization_alias="schema",
     )
     location: str | None = None
+    relation_schemas: dict[str, str] = Field(
+        default_factory=dict,
+        validation_alias=AliasChoices("relation_datasets", "relation_schemas"),
+    )
 
     # ─── auth (dbt-bigquery parity) ───────────────────────────────────────
     method: AuthMethod | None = None
@@ -1648,6 +1660,7 @@ class BigQueryAdapter(WarehouseAdapter):
                 WarehouseCapability.TABULAR_PREDICATE_PUSHDOWN,
                 WarehouseCapability.TABULAR_READS,
                 WarehouseCapability.TYPED_EMPTY_RELATIONS,
+                WarehouseCapability.RELATION_PLACEMENT,
             }
         )
 
@@ -1660,7 +1673,7 @@ class BigQueryAdapter(WarehouseAdapter):
             return _bigquery_default_options(
                 self._cfg.warehouse_defaults,
                 target_name=self._cfg.target_name or "default",
-                schema_name=self.schema,
+                schema_name=self.schema_for(model_name),
                 model_name=model_name,
             )
         except ValueError as error:
@@ -2256,6 +2269,38 @@ class BigQueryAdapter(WarehouseAdapter):
         if self._cfg.location:
             dataset.location = self._cfg.location
         self.client.create_dataset(dataset, exists_ok=True)
+        self._verify_placed_datasets()
+
+    def _verify_placed_datasets(self) -> None:
+        """Refuse a placement naming a dataset that is absent or elsewhere.
+
+        Never created here: a new dataset inherits the project's grants, and a
+        placement exists to give a relation grants of its own (ADR-0078). A
+        principal that may not see the dataset is let through -- a served,
+        narrowed reader is meant not to, and a write it cannot make fails.
+        """
+        placed = self.placed_schemas()
+        if not placed:
+            return
+        target = self.client.get_dataset(f"{self._cfg.project}.{self.schema}")
+        for schema in placed:
+            dataset_id = f"{self._cfg.project}.{schema}"
+            try:
+                dataset = self.client.get_dataset(dataset_id)
+            except _forbidden_error():
+                continue
+            except _not_found_error():
+                raise AdapterError(
+                    f"relation_datasets names dataset '{dataset_id}', which does "
+                    "not exist. stel never creates a placed dataset: create it, "
+                    "with the grants you intend, then re-run."
+                ) from None
+            if dataset.location != target.location:
+                raise AdapterError(
+                    f"relation_datasets names dataset '{dataset_id}' in "
+                    f"{dataset.location}, but the target dataset is in "
+                    f"{target.location}; BigQuery cannot query across locations."
+                )
 
     def _ensure_state_table(self) -> None:
         columns = self._state_columns(_STATE_TABLE)
@@ -2579,7 +2624,7 @@ class BigQueryAdapter(WarehouseAdapter):
 
     def _table_id(self, table: str) -> str:
         """Unquoted `project.dataset.table` id for client API calls."""
-        return f"{self._cfg.project}.{self.schema}.{table}"
+        return f"{self._cfg.project}.{self.schema_for(table)}.{table}"
 
     # ─── querying ────────────────────────────────────────────────────────
 

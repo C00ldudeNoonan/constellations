@@ -534,6 +534,15 @@ def run_extraction_model(
     existing_tables = set(adapter.list_tables()) if is_incremental else set()
     if is_incremental and model.extraction.on_source_deletion == "guard":
         _guard_extraction_baseline(adapter, model.name, processed_state, existing_tables)
+    # State describing a target that is gone, the rule the other incremental
+    # kinds already apply (issue #859): trusting it would skip every document
+    # and publish nothing. Dropping a table does this, and so does moving a
+    # model to another schema (issue #941). Cleared rather than ignored, so a
+    # filtered run cannot rebuild one slice and leave the rest marked done.
+    if processed_state and model.name not in existing_tables:
+        adapter.clear_state(state_scope)
+        processed_state = {}
+        skip_state = {}
     empty_incremental_target = (
         is_incremental
         and not processed_state

@@ -482,7 +482,7 @@ def _model_dict(
             **contract_descriptor(model.agent_context.grain),
             "relation": _relation(
                 resolved.warehouse.catalog_name(),
-                resolved.warehouse.schema_name,
+                resolved.warehouse.schema_of(model.name),
                 model.name,
             ),
             "unique_id": f"model.{project.name}.{model.name}",
@@ -616,7 +616,7 @@ def _model_dict_v2(
             "type": "warehouse_relation",
             "relation": _relation(
                 resolved.warehouse.catalog_name(),
-                resolved.warehouse.schema_name,
+                resolved.warehouse.schema_of(model.name),
                 model.name,
             ),
         }

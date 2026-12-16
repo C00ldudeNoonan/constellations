@@ -20,10 +20,11 @@ from dataclasses import dataclass
 
 from .plan import ModelPlan, format_usd
 
-# The two statuses under which published rows are paid for again. `new` is a
+# The statuses under which published rows are paid for again. `new` is a
 # first build and `full` rebuilds every run by declaration; neither is a
-# surprise the guard exists to catch.
-_GUARDED_STATUSES = frozenset({"changed", "cascade"})
+# surprise the guard exists to catch. `rebuild` is: the rows were published and
+# their table is gone.
+_GUARDED_STATUSES = frozenset({"changed", "cascade", "rebuild"})
 
 
 @dataclass(frozen=True)
@@ -59,8 +60,14 @@ class Refusal:
         )
 
 
-def guard_reprocess(plans: Sequence[ModelPlan]) -> list[Refusal]:
-    """The planned models `on_code_change: fail` refuses to run, in plan order."""
+def guard_reprocess(
+    plans: Sequence[ModelPlan], *, reprocess_all: bool
+) -> list[Refusal]:
+    """The planned models `on_code_change: fail` refuses to run, in plan order.
+
+    `--reprocess-all` releases an embed model, which reads its vectors back out
+    of its own target (issue #655) -- except one whose table is missing, which
+    has nothing to read back and pays for every row (ALE-1039)."""
     return [
         Refusal(plan)
         for plan in plans
@@ -68,6 +75,7 @@ def guard_reprocess(plans: Sequence[ModelPlan]) -> list[Refusal]:
         and plan.reprocess_limit is not None
         and plan.status in _GUARDED_STATUSES
         and plan.rows_to_reprocess > plan.reprocess_limit
+        and not (reprocess_all and plan.kind == "embed" and plan.status != "rebuild")
     ]
 
 

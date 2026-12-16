@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
-from stel.adapters import AdapterError
+from stel.adapters import AdapterError, create_adapter, parse_warehouse_config
 from stel.cli import cli
 from stel.cost_guard import CostProjection, project_cost
 from stel.execution.contracts import RunError
@@ -273,6 +273,29 @@ def test_reprocess_all_prices_every_row_when_an_upstream_model_changed(
 
     with pytest.raises(RunError, match=r"about \$33\.00, over"):
         run_project(project, reprocess_all=True)
+    assert provider.texts == []
+
+
+def test_a_dropped_embed_table_is_priced_in_full_under_reprocess_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the table gone there are no vectors to read back, so the recovery
+    run that is otherwise free pays for every row (ALE-1039)."""
+    project = _project(tmp_path)
+    config = parse_warehouse_config(
+        {"type": "duckdb", "path": str(project / "target" / "db.duckdb"), "schema": "docs"}
+    )
+    with create_adapter(config, project_dir=project) as adapter:
+        adapter.execute(f'DROP TABLE {adapter.schema_ref}."document_embeddings"')
+    provider = _Provider(monkeypatch)
+
+    plan = plan_project(project, select="document_embeddings", reprocess_all=True)
+    (embed,) = plan.models
+    assert (embed.status, embed.priced_rows) == ("rebuild", 3)
+
+    for reprocess_all in (False, True):
+        with pytest.raises(RunError, match=r"about \$33\.00, over"):
+            run_project(project, reprocess_all=reprocess_all)
     assert provider.texts == []
 
 

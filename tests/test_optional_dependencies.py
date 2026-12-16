@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -349,6 +350,54 @@ def test_heavy_dependencies_live_only_in_extras() -> None:
         "text",
     }
 
+
+# The base install (ADR-0077). Adding to this set is a decision, not a convenience.
+_BASE_DEPENDENCIES = {"click", "duckdb", "jinja2", "polars", "pyarrow", "pydantic", "pyyaml"}
+# Declared for the platform, not imported: Windows has no IANA zone database.
+_BASE_PLATFORM_DEPENDENCIES = {"tzdata"}
+
+
+def _base_requirements() -> list[Requirement]:
+    pyproject_path = Path(__file__).parents[1] / "pyproject.toml"
+    project = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"]
+    return [Requirement(item) for item in project["dependencies"]]
+
+
+def test_base_install_is_exactly_the_core_engines() -> None:
+    """A new base dependency lands in every install; make it a reviewed decision (ALE-625)."""
+    declared = {canonicalize_name(req.name) for req in _base_requirements()}
+
+    assert declared == _BASE_DEPENDENCIES | _BASE_PLATFORM_DEPENDENCIES
+
+
+def test_every_base_dependency_is_imported_by_stel() -> None:
+    """No base dependency may be only a version floor for a package stel never imports (ALE-625)."""
+    source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (Path(__file__).parents[1] / "src" / "stel").rglob("*.py")
+    )
+    import_names = {"pyyaml": "yaml"}
+
+    for name in sorted(_BASE_DEPENDENCIES):
+        module = import_names.get(name, name)
+        assert re.search(rf"^\s*(?:import|from) {module}\b", source, re.MULTILINE), name
+
+
+def test_base_dependencies_do_not_pull_optional_packages_by_name() -> None:
+    """The base list names nothing that an extra owns (ALE-625)."""
+    pyproject_path = Path(__file__).parents[1] / "pyproject.toml"
+    extras = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
+    owned = {
+        canonicalize_name(Requirement(item).name)
+        for name, items in extras.items()
+        if name != "all"
+        for item in items
+    }
+    declared = {canonicalize_name(req.name) for req in _base_requirements()}
+
+    assert not declared & owned
 
 def test_cryptography_security_floor_is_declared_on_affected_extras() -> None:
     """Keep published extras past CVE-2026-69247 without burdening base installs (ALE-626)."""

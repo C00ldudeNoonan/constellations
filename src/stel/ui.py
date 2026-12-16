@@ -12,12 +12,16 @@ modification time; the vendored `static/poll.js` reloads when it moves. The
 live run page is different: elapsed and quiet time move when no file does, so
 `static/live.js` refetches the server-rendered page and swaps its body
 (`live_run.py` reads the events).
+
+A star map is served as `stel concept-cloud` wrote it into `target/star_map/`,
+and only beside a bundle that validates (`star_map.py`). The UI never runs the
+export.
 """
 from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -41,6 +45,14 @@ from .manifest import MANIFEST_FILENAME, RUN_RESULTS_FILENAME
 from .paths import is_link, resolve_within_project
 from .pending import PENDING_FILENAME
 from .plan import PLAN_FILENAME
+from .star_map import (
+    STAR_MAP_DIRNAME,
+    StarMap,
+    StarMapError,
+    list_star_maps,
+    read_star_map,
+    stamps,
+)
 
 _TEMPLATES = Path(__file__).parent / "templates"
 _STATIC_DIR = _TEMPLATES / "ui" / "static"
@@ -58,6 +70,19 @@ _PRODUCED_BY = {
 
 _MODEL_PAGE = re.compile(r"/model_([^/]+)\.html")
 _MODEL_API = re.compile(r"/api/models/([^/]+)")
+_STAR_MAP_PAGE = re.compile(r"/star_map/([^/]+)\.html")
+_STAR_MAP_API = re.compile(r"/api/star_maps/([^/]+)")
+
+# A star map is one self-contained page that draws bundle text. It may run its
+# own inline script and talk to this server, and load nothing from anywhere else
+# (ADR-0076), which also turns off the viewer's CDN fallback.
+_STAR_MAP_POLICY = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "img-src data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+        "frame-ancestors 'none'"
+    )
+}
 
 
 class UiError(Exception):
@@ -116,14 +141,32 @@ class UiState:
         except LiveRunError as error:
             raise UiError(str(error)) from error
 
+    @property
+    def star_map_dir(self) -> Path:
+        return self.target_dir / STAR_MAP_DIRNAME
+
+    def star_maps(self) -> list[dict[str, Any]]:
+        try:
+            return [asdict(entry) for entry in list_star_maps(self.star_map_dir)]
+        except StarMapError as error:
+            raise UiError(str(error)) from error
+
+    def star_map(self, name: str) -> StarMap | None:
+        try:
+            return read_star_map(self.star_map_dir, name)
+        except StarMapError as error:
+            raise UiError(str(error)) from error
+
     def status(self) -> dict[str, Any]:
         """Each artifact's modification time (ns), None when absent, and a digest of both."""
-        stamps: dict[str, int | None] = {}
+        found: dict[str, int | None] = {}
         for filename in _ARTIFACTS:
             path = self.artifact_path(filename)
-            stamps[filename] = path.stat().st_mtime_ns if path is not None else None
-        digest = hashlib.sha256(repr(sorted(stamps.items())).encode("utf-8")).hexdigest()[:16]
-        return {"token": digest, "artifacts": stamps}
+            found[filename] = path.stat().st_mtime_ns if path is not None else None
+        for filename, mtime in stamps(self.star_map_dir).items():
+            found[f"{STAR_MAP_DIRNAME}/{filename}"] = mtime
+        digest = hashlib.sha256(repr(sorted(found.items())).encode("utf-8")).hexdigest()[:16]
+        return {"token": digest, "artifacts": found}
 
 
 def _jinja_env() -> Environment:
@@ -168,6 +211,10 @@ def _ui_handler(state: UiState, static: StaticTree) -> type[LoopbackHandler]:
             self.send_json(HTTPStatus.OK, payload)
 
         def _page(self, path: str) -> None:
+            map_match = _STAR_MAP_PAGE.fullmatch(path)
+            if map_match is not None:
+                self._star_map(unquote(map_match.group(1)))
+                return
             page = _page_context(state, path)
             if page is None:
                 self.refuse(HTTPStatus.NOT_FOUND, "no such path")
@@ -177,6 +224,15 @@ def _ui_handler(state: UiState, static: StaticTree) -> type[LoopbackHandler]:
                 ui_project=state.project_name, ui_token=state.status()["token"], **context
             )
             self.send_body(HTTPStatus.OK, "text/html; charset=utf-8", body.encode("utf-8"))
+
+        def _star_map(self, name: str) -> None:
+            found = state.star_map(name)
+            if found is None:
+                self.refuse(HTTPStatus.NOT_FOUND, "no such star map")
+                return
+            self.send_body(
+                HTTPStatus.OK, "text/html; charset=utf-8", found.html, _STAR_MAP_POLICY
+            )
 
     return _Handler
 
@@ -196,6 +252,14 @@ def _api_payload(state: UiState, path: str) -> dict[str, Any] | tuple[HTTPStatus
         return state.status()
     if path == "/api/live":
         return {"run": state.live()}
+    if path == "/api/star_maps":
+        return {"star_maps": state.star_maps()}
+    map_match = _STAR_MAP_API.fullmatch(path)
+    if map_match is not None:
+        found = state.star_map(unquote(map_match.group(1)))
+        if found is None:
+            return HTTPStatus.NOT_FOUND, "no such star map"
+        return found.bundle.model_dump(mode="json", by_alias=True)
     filename = {
         "/api/project": MANIFEST_FILENAME,
         "/api/models": MANIFEST_FILENAME,
@@ -234,6 +298,8 @@ def _page_context(state: UiState, path: str) -> tuple[str, dict[str, Any]] | Non
     """The (template, context) for a page path, or None if no page has that path."""
     if path == "/live.html":
         return "live.html", {"run": state.live()}
+    if path == "/star_map.html":
+        return "star_map.html", {"star_maps": state.star_maps()}
     report = {"/run.html": RUN_RESULTS_FILENAME, "/plan.html": PLAN_FILENAME,
               "/pending.html": PENDING_FILENAME}
     manifest_pages = {"/", "/index.html", "/lineage.html"}

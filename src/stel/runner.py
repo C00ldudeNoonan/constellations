@@ -88,6 +88,7 @@ from .reprocess_guard import format_refusals, guard_reprocess
 from .run_events import RUN_EVENTS_DIRNAME, clean_run_events, new_invocation_id
 from .search_groups import model_partition_predicates
 from .sources import SourceError, get_document_source
+from .star_map import STAR_MAP_DIRNAME, clean_star_maps
 from .versioning import compute_model_code_version
 from .vocabulary_sources import has_warehouse_vocabularies, resolve_warehouse_vocabularies
 
@@ -1872,6 +1873,11 @@ def clean_project(
             f"Refusing to clean symlinked artifact {target_dir / RUN_EVENTS_DIRNAME}."
         )
     clean_run_events(target_dir)
+    if is_link(target_dir / STAR_MAP_DIRNAME):
+        raise RunError(
+            f"Refusing to clean symlinked artifact {target_dir / STAR_MAP_DIRNAME}."
+        )
+    clean_star_maps(target_dir / STAR_MAP_DIRNAME)
 
     try:
         target_dir.rmdir()

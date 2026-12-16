@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}star map{% endblock %}
+{% block content %}
+<h1>Star maps</h1>
+<p class="muted">From <code>target/star_map/</code>, written by <code>stel concept-cloud</code>. Opening one runs no export and reads no warehouse.</p>
+{% if star_maps %}
+<table>
+  <thead><tr><th>Map</th><th>Project</th><th>Concepts</th><th>Exported</th></tr></thead>
+  <tbody>
+  {% for m in star_maps %}
+    <tr>
+    {% if m.problem %}
+      <td><code>{{ m.name }}</code></td>
+      <td colspan="3">{{ m.problem }}</td>
+    {% else %}
+      <td><a href="/star_map/{{ m.name | urlencode }}.html"><code>{{ m.name }}</code></a></td>
+      <td>{{ m.project }}</td>
+      <td>{{ m.concepts }}</td>
+      <td>{{ m.generated_at }}</td>
+    {% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No star map yet. Run <code>stel concept-cloud --linking-model &lt;model&gt;</code>
+(or <code>--demo</code>); this page reloads when one appears.</p>
+{% endif %}
+{% endblock %}

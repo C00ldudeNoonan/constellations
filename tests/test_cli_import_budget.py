@@ -250,7 +250,9 @@ IMPORTS: list[tuple[str, tuple[str, ...]]] = [
     # An adapter module is importable without the library that builds its frames.
     ("stel.adapters.duckdb", _FRAME_LIBRARIES),
     ("stel.plan", _FRAME_LIBRARIES),
-    ("stel.pending", _FRAME_LIBRARIES),
+    # A filtered pending plan imports only the active adapter's read clauses:
+    # neither adapter loads until a target picks one (#947).
+    ("stel.pending", (*_FRAME_LIBRARIES, "stel.adapters.duckdb", "stel.adapters.bigquery")),
     ("stel.config", ("polars", "pyarrow", "duckdb", "numpy")),
     (
         "stel.compiler",

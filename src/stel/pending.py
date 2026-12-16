@@ -34,8 +34,6 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-import polars as pl
-
 from .adapters import AdapterError, StateScope, WarehouseAdapter, create_adapter
 from .adapters.base import PendingUpstreamRequest, ReadPredicate
 from .adapters.pending import estimate_table_read_bytes, pending_upstream
@@ -48,8 +46,6 @@ from .config.loader import load_project
 from .config.model import ModelConfig
 from .dag import parse_ref
 from .execution import RunError
-from .execution.chunk import chunk_input_hash
-from .execution.embed import embed_input_fingerprint
 from .execution.warehouse import warehouse_options
 from .plan import PlanError
 from .profile import resolve_profile, validate_inference_dependencies
@@ -178,6 +174,10 @@ def pending_source(model: ModelConfig, *, project_dir: Path) -> PendingSource | 
     if model.embed is not None:
         if not model.depends_on or len(model.depends_on) != 1:
             return "embed model does not declare exactly one upstream"
+        # The embed runner imports polars, which a plan of any other model kind
+        # never needs (issue #947, ALE-1034).
+        from .execution.embed import embed_input_fingerprint
+
         return PendingSource(
             parse_ref(model.depends_on[0]),
             model.embed.id_field,
@@ -186,6 +186,10 @@ def pending_source(model: ModelConfig, *, project_dir: Path) -> PendingSource | 
     if model.chunk is not None:
         if not model.depends_on:
             return "chunk model declares no upstream"
+        # The chunk runner imports polars, which a plan of any other model kind
+        # never needs (issue #947, ALE-1034).
+        from .execution.chunk import chunk_input_hash
+
         text_field = model.chunk.text_field
         return PendingSource(
             parse_ref(model.depends_on[0]),
@@ -249,6 +253,8 @@ def _pending_for_model(
             f"Model '{model.name}': upstream '{source.upstream}' has no "
             f"`{source.key_column}` column. Available: {sorted(available)}"
         )
+    import polars as pl  # a plan that reads no upstream never pays for it (#947)
+
     key_type = schema.schema[source.key_column]
     if not (key_type == pl.String or key_type.is_integer()):
         # State keys are Python `str(value)`; only strings and integers have
@@ -356,6 +362,8 @@ def _count_changed(
 
     Streams matching upstream rows one batch at a time. The state is read
     whole, which the runners do too. Keys with no state row are `new`, not `changed`."""
+    import polars as pl  # a plan that reads no upstream never pays for it (#947)
+
     assert source.fingerprint is not None
     state = adapter.fetch_state(StateScope(model.name))
     changed = 0

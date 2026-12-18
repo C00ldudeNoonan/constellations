@@ -138,8 +138,8 @@ def test_redact_pii_overlapping_spans_keeps_higher_score(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Presidio sometimes returns overlapping entities (e.g. EMAIL_ADDRESS
-    containing a URL). The redactor should keep the highest-score one per
-    cluster so character offsets don't get mangled."""
+    containing a URL). They collapse to one marker labelled with the
+    highest-scoring member, so character offsets don't get mangled."""
     text = "email alex@example.com here"
     email_start = text.index("alex@example.com")
     url_start = text.index("example.com")
@@ -161,6 +161,73 @@ def test_redact_pii_overlapping_spans_keeps_higher_score(
     assert redacted == "email [EMAIL_ADDRESS] here"
     assert len(kept) == 1
     assert kept[0].type == "EMAIL_ADDRESS"
+
+
+@pytest.mark.parametrize(
+    "spans",
+    [
+        pytest.param(
+            # Real Presidio on this text: a URL detection with a higher-scoring
+            # PERSON inside it. Keeping only the PERSON left the rest of the
+            # URL, path included, in clear.
+            [("URL", "https://example.com/profile/john-smith-home-address", 0.5),
+             ("PERSON", "john-smith", 0.85)],
+            id="higher-score-span-inside-lower",
+        ),
+        pytest.param(
+            # The lower-scoring span starts inside the higher one and runs past
+            # its end; dropping it left the tail in clear.
+            [("URL", "https://example.com", 1.0),
+             ("LOCATION", "example.com/profile/john-smith-home-address", 0.5)],
+            id="lower-score-span-runs-past-higher",
+        ),
+        pytest.param(
+            # A chain: each span overlaps the next, the first and last do not.
+            [("PERSON", "https://example.com/pro", 0.6),
+             ("URL", "com/profile/john", 0.9),
+             ("LOCATION", "john-smith-home-address", 0.7)],
+            id="chain-of-three",
+        ),
+    ],
+)
+def test_redact_pii_overlapping_spans_redact_their_union(
+    monkeypatch: pytest.MonkeyPatch, spans: list[tuple[str, str, float]]
+) -> None:
+    """No character inside any detected span survives redaction (issue #964,
+    audit PARSE-01). Overlapping spans collapse to one marker covering their
+    union, labelled with the highest-scoring member."""
+    text = "see https://example.com/profile/john-smith-home-address today"
+    _mock_analyzer(monkeypatch, [
+        {
+            "entity_type": entity,
+            "start": text.index(fragment),
+            "end": text.index(fragment) + len(fragment),
+            "score": score,
+        }
+        for entity, fragment, score in spans
+    ])
+    best = max(spans, key=lambda s: s[2])[0]
+    redacted, kept = redact_pii(text)
+    assert redacted == f"see [{best}] today"
+    assert len(kept) == 1
+    assert kept[0].type == best
+    assert kept[0].start == min(text.index(f) for _, f, _ in spans)
+    assert kept[0].text == text[kept[0].start : kept[0].end]
+
+
+def test_redact_pii_adjacent_spans_stay_separate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spans that touch but do not overlap leak nothing as two markers, and
+    keep their own types."""
+    text = "id alex@example.com555-123-4567 end"
+    email = text.index("alex@example.com")
+    phone = text.index("555-123-4567")
+    _mock_analyzer(monkeypatch, [
+        {"entity_type": "EMAIL_ADDRESS", "start": email, "end": phone, "score": 0.9},
+        {"entity_type": "PHONE_NUMBER", "start": phone, "end": phone + 12, "score": 0.7},
+    ])
+    redacted, kept = redact_pii(text)
+    assert redacted == "id [EMAIL_ADDRESS][PHONE_NUMBER] end"
+    assert [e.type for e in kept] == ["EMAIL_ADDRESS", "PHONE_NUMBER"]
 
 
 def test_pii_entity_to_dict() -> None:

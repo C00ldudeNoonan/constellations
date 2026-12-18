@@ -161,8 +161,8 @@ def redact_pii(
         return text, []
 
     # Presidio can emit overlapping spans (e.g. EMAIL_ADDRESS containing a URL).
-    # Collapse to highest-score per cluster so replacement offsets don't corrupt.
-    merged = _merge_overlapping(detected)
+    # Collapse each cluster to one span so replacement offsets don't corrupt.
+    merged = _merge_overlapping(detected, text)
 
     out = text
     for e in sorted(merged, key=lambda x: x.start, reverse=True):
@@ -171,18 +171,33 @@ def redact_pii(
     return out, merged
 
 
-def _merge_overlapping(spans: list[PIIEntity]) -> list[PIIEntity]:
-    """Collapse overlapping spans, keeping the highest-scoring one per cluster."""
+def _merge_overlapping(spans: list[PIIEntity], text: str) -> list[PIIEntity]:
+    """Collapse each cluster of overlapping spans into one covering their union.
+
+    The merged span takes the type and score of the cluster's highest-scoring
+    member. Its extent is the union, never that member's own extent: anything
+    narrower leaves detected characters unredacted (issue #964). Spans that only
+    touch stay separate, since two adjacent markers leak nothing.
+    """
     if not spans:
         return spans
     ordered = sorted(spans, key=lambda s: (s.start, -s.score))
-    out: list[PIIEntity] = [ordered[0]]
+    clusters: list[list[PIIEntity]] = [[ordered[0]]]
+    cluster_end = ordered[0].end
     for s in ordered[1:]:
-        last = out[-1]
-        if s.start < last.end:
-            # Overlap — keep whichever has higher score
-            if s.score > last.score:
-                out[-1] = s
+        if s.start < cluster_end:
+            clusters[-1].append(s)
+            cluster_end = max(cluster_end, s.end)
         else:
-            out.append(s)
-    return out
+            clusters.append([s])
+            cluster_end = s.end
+    return [_union(cluster, text) for cluster in clusters]
+
+
+def _union(cluster: list[PIIEntity], text: str) -> PIIEntity:
+    if len(cluster) == 1:
+        return cluster[0]
+    best = max(cluster, key=lambda s: s.score)
+    start = min(s.start for s in cluster)
+    end = max(s.end for s in cluster)
+    return PIIEntity(type=best.type, start=start, end=end, score=best.score, text=text[start:end])

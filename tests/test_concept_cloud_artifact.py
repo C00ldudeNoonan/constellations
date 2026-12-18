@@ -632,6 +632,17 @@ def test_a_diff_row_selects_its_concept_on_the_map() -> None:
     assert 'row.addEventListener("click", () => selectConceptById(row.dataset.id)));' in html
 
 
+def test_the_sky_backdrop_does_not_depend_on_the_three_namespace() -> None:
+    """The vendored 3d-force-graph build does not expose THREE, so the 3D
+    starfield never runs there and the page was a flat dark rectangle. The 2D
+    backdrop is drawn unconditionally, outside the `if (THREE)` block."""
+    html = render_concept_cloud(_timed_export())
+
+    assert '<canvas id="backdrop"' in html
+    call = html.index('drawBackdrop(document.getElementById("backdrop"));')
+    assert call < html.index("if (THREE) {", call)
+
+
 def test_the_search_box_suggests_matching_concepts_as_you_type() -> None:
     """Typing lists ranked matches under the box instead of flying the camera to
     the first hit on every keystroke; a pick (click or Enter) selects. Names come

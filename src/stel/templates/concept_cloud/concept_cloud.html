@@ -19,11 +19,19 @@
       /* Deep-space ground with faint nebula tints; the WebGL canvas renders
          transparent on top so the scene floats in this sky. */
       background:
-        radial-gradient(1100px 700px at 78% 18%, rgba(64, 90, 160, 0.16), transparent 60%),
-        radial-gradient(900px 600px at 15% 85%, rgba(96, 60, 140, 0.12), transparent 60%),
-        radial-gradient(700px 500px at 40% 40%, rgba(40, 120, 130, 0.07), transparent 65%),
-        var(--bg);
+        radial-gradient(1200px 800px at 80% 12%, rgba(70, 100, 190, 0.26), transparent 62%),
+        radial-gradient(1000px 700px at 10% 90%, rgba(120, 60, 170, 0.22), transparent 62%),
+        radial-gradient(800px 560px at 45% 45%, rgba(30, 130, 150, 0.12), transparent 66%),
+        radial-gradient(600px 400px at 92% 78%, rgba(190, 90, 120, 0.09), transparent 70%),
+        linear-gradient(180deg, #070b19 0%, var(--bg) 55%, #03040a 100%);
     }
+    /* Vignette over the canvas, under the chrome: pulls the eye to the centre
+       and makes the edges recede, which is most of what reads as depth. */
+    body::before { content: ""; position: fixed; inset: 0; z-index: 1;
+      pointer-events: none;
+      background: radial-gradient(ellipse at 50% 46%, transparent 38%,
+        rgba(2, 3, 8, .55) 100%); }
+    #backdrop { position: fixed; inset: 0; width: 100%; height: 100%; }
     #graph { position: fixed; inset: 0; }
     header { position: fixed; top: 0; left: 0; right: 0; z-index: 10;
       display: flex; gap: 16px; align-items: center; padding: 12px 18px;
@@ -174,6 +182,7 @@
   </aside>
   <aside id="detail"></aside>
   <aside id="diffpanel" style="display:none"></aside>
+  <canvas id="backdrop" aria-hidden="true"></canvas>
   <div id="graph"></div>
   <footer>drag to orbit · scroll to zoom · click a star · lineage mode traces beams</footer>
 
@@ -771,42 +780,123 @@
       return sprite;
     }
 
+    function makeDotTexture(THREE) {
+      // Soft round point sprite; PointsMaterial draws squares otherwise.
+      const size = 64;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      const g = ctx.createRadialGradient(size/2, size/2, 0, size/2, size/2, size/2);
+      g.addColorStop(0, "rgba(255,255,255,1)");
+      g.addColorStop(0.35, "rgba(255,255,255,.55)");
+      g.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      const texture = new THREE.Texture(canvas);
+      texture.needsUpdate = true;
+      return texture;
+    }
+
     function addStarfield(THREE, scene) {
-      // Two faint shells of distant stars, drifting at slightly different
-      // speeds — the "slightly moving faded star background". Far enough out
-      // that the graph never intersects them; additive blending keeps them
-      // luminous but unobtrusive.
+      // Layered distant stars, tinted and drifting at different speeds -- the
+      // "slightly moving faded star background". Far enough out that the graph
+      // never intersects them. fog is off for them: FogExp2 at this distance
+      // would erase them entirely. Three shells give parallax; a tilted,
+      // dense band of dim stars stands in for a galactic plane.
+      const dot = makeDotTexture(THREE);
+      const tints = [[0.80, 0.88, 1.0], [1.0, 0.95, 0.85], [0.75, 0.80, 1.0],
+                     [1.0, 0.82, 0.78]];
+      const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
       const shells = [];
-      for (const [count, radius, size, opacity] of
-           [[1400, 2600, 3.2, 0.28], [700, 1700, 2.2, 0.18]]) {
+      const specs = [
+        // count, radius, px size, opacity, band (0 = whole sky)
+        [900, 2600, 4.0, 0.55, 0], [500, 1700, 3.0, 0.45, 0],
+        [260, 1300, 5.5, 0.8, 0], [1800, 2400, 2.4, 0.3, 1],
+      ];
+      for (const [count, radius, size, opacity, band] of specs) {
         const positions = new Float32Array(count * 3);
+        const colors = new Float32Array(count * 3);
         for (let i = 0; i < count; i++) {
-          // Uniform on a sphere shell with a little radial jitter.
-          const u = Math.random() * 2 - 1;
+          // Whole-sky shells are uniform on a sphere; the band hugs a plane.
+          const u = band ? gauss() * 0.16 : Math.random() * 2 - 1;
           const theta = Math.random() * Math.PI * 2;
           const r = radius * (0.85 + Math.random() * 0.3);
           const s = Math.sqrt(1 - u * u);
           positions[i * 3] = r * s * Math.cos(theta);
           positions[i * 3 + 1] = r * u;
           positions[i * 3 + 2] = r * s * Math.sin(theta);
+          const [cr, cg, cb] = tints[Math.floor(Math.random() * tints.length)];
+          const dim = 0.55 + Math.random() * 0.45;
+          colors[i * 3] = cr * dim; colors[i * 3 + 1] = cg * dim; colors[i * 3 + 2] = cb * dim;
         }
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
         const material = new THREE.PointsMaterial({
-          color: 0xcfe0f5, size, transparent: true, opacity,
-          sizeAttenuation: false, depthWrite: false,
+          size, map: dot, vertexColors: true, transparent: true, opacity,
+          sizeAttenuation: false, depthWrite: false, fog: false,
+          blending: THREE.AdditiveBlending,
         });
         const points = new THREE.Points(geometry, material);
+        if (band) points.rotation.z = 0.5;
         scene.add(points);
-        shells.push(points);
+        shells.push({ points, material, opacity });
       }
       let last = performance.now();
       (function drift(now) {
         const dt = Math.min(100, now - last); last = now;
-        shells[0].rotation.y += dt * 0.0000045;
-        shells[1].rotation.y -= dt * 0.0000030;
-        shells[1].rotation.x += dt * 0.0000012;
+        shells[0].points.rotation.y += dt * 0.0000045;
+        shells[1].points.rotation.y -= dt * 0.0000030;
+        shells[1].points.rotation.x += dt * 0.0000012;
+        shells[2].points.rotation.y += dt * 0.0000075;
+        shells[3].points.rotation.y += dt * 0.0000020;
+        // Slow twinkle on the bright shell only: cheap, and enough to feel alive.
+        shells[2].material.opacity = shells[2].opacity * (0.8 + 0.2 * Math.sin(now / 1800));
         requestAnimationFrame(drift);
+      })(last);
+    }
+
+    function drawBackdrop(canvas) {
+      // Three depth layers of stars behind the transparent WebGL canvas. Far
+      // layers are dimmer, smaller and slower, which reads as parallax; a few
+      // tinted stars twinkle. Plain 2D so it works without THREE.
+      const ctx = canvas.getContext("2d");
+      const tints = ["207,224,245", "255,243,217", "191,204,255", "255,209,199"];
+      const layers = [
+        { n: 220, r: [0.4, 0.9], a: [0.15, 0.4], v: 0.4 },
+        { n: 110, r: [0.7, 1.3], a: [0.25, 0.6], v: 0.9 },
+        { n: 36, r: [1.2, 2.0], a: [0.5, 0.9], v: 1.6 },
+      ].map(L => ({ ...L, stars: Array.from({ length: L.n }, () => ({
+        x: Math.random(), y: Math.random(), tint: tints[Math.floor(Math.random() * tints.length)],
+        r: L.r[0] + Math.random() * (L.r[1] - L.r[0]),
+        a: L.a[0] + Math.random() * (L.a[1] - L.a[0]),
+        phase: Math.random() * Math.PI * 2,
+      })) }));
+      let w = 0, h = 0;
+      const size = () => {
+        const dpr = window.devicePixelRatio || 1;
+        w = window.innerWidth; h = window.innerHeight;
+        canvas.width = w * dpr; canvas.height = h * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      };
+      size();
+      window.addEventListener("resize", size);
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      let last = performance.now();
+      (function frame(now) {
+        const dt = Math.min(100, now - last); last = now;
+        ctx.clearRect(0, 0, w, h);
+        for (const L of layers) {
+          for (const st of L.stars) {
+            if (!reduced) st.x = (st.x + dt * L.v * 0.0000012) % 1;
+            const tw = reduced ? 1 : 0.75 + 0.25 * Math.sin(now / 1400 + st.phase);
+            ctx.fillStyle = `rgba(${st.tint},${(st.a * tw).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(st.x * w, st.y * h, st.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        requestAnimationFrame(frame);
       })(last);
     }
 
@@ -1061,6 +1151,9 @@
           selected = null; refreshSelection();
         });
 
+      // The vendored build does not expose THREE, so the 3D starfield below is
+      // not always available; the 2D backdrop gives every build the same sky.
+      drawBackdrop(document.getElementById("backdrop"));
       if (THREE) {
         // Depth cue: far stars fade toward the sky color.
         Graph.scene().fog = new THREE.FogExp2(0x05070f, 0.00075);

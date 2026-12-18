@@ -728,3 +728,41 @@ def test_document_ranking_refuses_an_incomplete_ranking_at_the_ceiling(
     with pytest.raises(RetrievalEvalError, match="span only 1 distinct document"):
         run_retrieval_evaluation(_document_project(tmp_path))
     assert limits == [8, 32, 128, 512, 1000]
+
+
+# ── advisory: an index published without its golden set run (ALE-1074) ───────
+
+def _search_warnings(results: list[Any]) -> dict[str, int]:
+    return next(r for r in results if r.model_name == "release_search").warnings
+
+
+def test_publish_names_the_unrun_golden_set_and_how_to_run_it(tmp_path: Path) -> None:
+    """ALE-1074: `run` activates the index it publishes without consulting
+    `retrieval_tests`; the run must say so, and say how to score it, without
+    naming the test, the golden set or anything configured."""
+    project = _write_project(tmp_path, retrieval_tests_yaml=_RETRIEVAL_TESTS_YAML)
+
+    first = _search_warnings(run_project(project))
+
+    assert len(first) == 1
+    (message,) = first
+    assert "`stel eval --select release_search`" in message
+    assert "never blocks activation" in message
+    assert "release_search_quality" not in message
+    assert "search_golden" not in message
+    assert message.isascii()
+
+
+def test_unchanged_publish_does_not_repeat_the_advisory(tmp_path: Path) -> None:
+    """A rerun that published nothing has nothing new to say; repeating the
+    line on every run would teach the operator to ignore it."""
+    project = _write_project(tmp_path, retrieval_tests_yaml=_RETRIEVAL_TESTS_YAML)
+    run_project(project)
+
+    assert _search_warnings(run_project(project)) == {}
+
+
+def test_search_model_without_a_golden_set_gets_no_advisory(tmp_path: Path) -> None:
+    project = _write_project(tmp_path)
+
+    assert _search_warnings(run_project(project)) == {}

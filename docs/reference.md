@@ -1406,6 +1406,8 @@ variant owns a table, a state scope, and a collection. And every variant
 carries its own `code_version`, so a number can always be tied back to the
 configuration that produced it.
 
+**Eval is advisory, never a gate.** `retrieval_tests` are scored only by `stel eval`. `stel run` and `stel build` publish and activate a search index without consulting them, so a rebuilt index serves queries before its golden set has been run. When a publish changes the index of a model that declares `retrieval_tests`, the run says so under that model's row (`WARNING: search model 'X': the index was published and is serving, and its golden set has not been run against it. `stel eval --select X` scores it; ...`) and in `run_results.json` under `warnings`. A rerun that changed nothing, and a search model with no `retrieval_tests`, stay silent. The line names the model only: no test name, golden-set reference, prompt or credential. It never changes the exit code, and nothing holds activation back; a gate that keeps the previous generation serving until the golden set passes is deferred (ALE-1074) and would need its own decision record first.
+
 **Which one is better.** `stel eval --compare` runs the ordinary per-model
 evaluation for every selected variant and lines the results up against one
 baseline: a column per model, a row per metric at each cutoff, each variant's

@@ -74,6 +74,7 @@ from ..retrieval.retention import (
 from ..retrieval.servability import (
     exact_advisory_row_threshold,
     exact_search_advisory,
+    golden_set_advisory,
     index_build_advisory,
     index_build_advisory_row_threshold,
     index_build_is_estimated,
@@ -1168,6 +1169,11 @@ def _run_search_model(
         trained_rows=trained,
         extended_rows=extended,
     )
+    golden_advisory = golden_set_advisory(
+        model=model.name,
+        test_count=len(model.retrieval_tests),
+        rows_changed=inserted + updated + deleted,
+    )
     return ModelRunResult(
         model_name=model.name,
         materialization=model.materialization,
@@ -1186,7 +1192,9 @@ def _run_search_model(
         # run_results.json, where an operator looks after a monthly publish
         # (issue #683). Never a retrain: that is the whole-corpus cost #619
         # removed, and the operator's call.
-        warnings={advisory: 1} if advisory is not None else {},
+        warnings={
+            message: 1 for message in (advisory, golden_advisory) if message is not None
+        },
         serving_resource={
             "type": "retrieval_index",
             "store_type": store_config.type,

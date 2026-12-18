@@ -17,8 +17,12 @@ from .schema import ConceptCloudExport
 _TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates" / "concept_cloud"
 _TEMPLATE = _TEMPLATE_DIR / "concept_cloud.html"
 _VENDOR_LIB = _TEMPLATE_DIR / "vendor" / "3d-force-graph.min.js"
+# three.js is inlined first: 3d-force-graph uses `window.THREE` when it exists,
+# and the star glow, labels and fog are built from it.
+_VENDOR_THREE = _TEMPLATE_DIR / "vendor" / "three.min.js"
 _DATA_SENTINEL = "__CONCEPT_CLOUD_DATA__"
 _LIB_SENTINEL = "/*__CONCEPT_CLOUD_LIB__*/"
+_THREE_SENTINEL = "/*__CONCEPT_CLOUD_THREE__*/"
 _TITLE_SENTINEL = "__CONCEPT_CLOUD_TITLE__"
 _SUBTITLE_SENTINEL = "__CONCEPT_CLOUD_SUBTITLE__"
 _DEFAULT_TITLE = "stel star map"
@@ -52,6 +56,8 @@ def render_concept_cloud(
     html = html.replace(_DATA_SENTINEL, _embed_json(export), 1)
     if inline_lib and _VENDOR_LIB.exists():
         html = html.replace(_LIB_SENTINEL, _VENDOR_LIB.read_text(encoding="utf-8"), 1)
+        if _VENDOR_THREE.exists():
+            html = html.replace(_THREE_SENTINEL, _VENDOR_THREE.read_text(encoding="utf-8"), 1)
     return html
 
 

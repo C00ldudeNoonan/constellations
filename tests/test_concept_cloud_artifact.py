@@ -316,7 +316,7 @@ def test_baked_positions_pin_concept_nodes() -> None:
 
     html = render_concept_cloud(demo_export())
     assert "node.fx = c.position.x" in html
-    assert "node.fy = c.position.y + Y_OFFSET" in html
+    assert "node.fy = c.position.y * SPACING + Y_OFFSET" in html
 
 
 def test_render_carries_the_star_motif() -> None:
@@ -651,6 +651,28 @@ def test_nodes_are_smooth_lit_balls_even_without_the_three_namespace() -> None:
 
     assert ".nodeResolution(32)" in html
     assert "light.position.set(-0.6, 0.8, 1);" in html
+
+
+def test_three_is_inlined_before_the_graph_library_so_stars_get_glow_and_labels() -> None:
+    """3d-force-graph only uses the real `window.THREE` when it exists at load,
+    and the glow, labels and fog are built from it; without it the page falls
+    back to plain spheres. So three.js must be inlined first, and as a global."""
+    html = render_concept_cloud(_timed_export())
+
+    assert "/*__CONCEPT_CLOUD_THREE__*/" not in html
+    assert html.startswith("<!DOCTYPE html>")
+    three = html.index("var THREE=")
+    assert three < html.index("window.THREE?window.THREE:")  # the library reads it at load
+    assert "Timer" in html[three : three + 800_000]  # r179+, which the library needs
+
+
+def test_concept_positions_are_spaced_out_at_load_not_in_the_bundle() -> None:
+    """Spacing is a drawing concern: the export keeps one coordinate system with
+    the DAG plane, and the viewer scales the baked positions when it pins them."""
+    html = render_concept_cloud(_timed_export())
+
+    assert "node.fx = c.position.x * SPACING;" in html
+    assert "node.fz = c.position.z * SPACING;" in html
 
 
 def test_the_search_box_suggests_matching_concepts_as_you_type() -> None:

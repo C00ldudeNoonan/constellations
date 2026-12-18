@@ -189,6 +189,7 @@
   <!-- The 3d-force-graph library is inlined here at render time so the artifact
        is fully self-contained (works offline, no CDN). If it is ever stripped,
        the script below falls back to fetching it from a CDN. -->
+  <script>/*__CONCEPT_CLOUD_THREE__*/</script>
   <script>/*__CONCEPT_CLOUD_LIB__*/</script>
   <script id="cc-data" type="application/json">__CONCEPT_CLOUD_DATA__</script>
   <script>
@@ -909,6 +910,10 @@
       // vertical offset lifts the cloud above the plane so lineage mode reads
       // as sky-over-ground.
       const Y_OFFSET = 160;
+      // Baked positions are scaled out from the centre at load: the export keeps
+      // one coordinate system with the DAG plane, and this only changes how far
+      // apart the stars are drawn, so a cluster is not one overlapping clump.
+      const SPACING = 1.7;
       const nodes = [];
       const links = [];
       const dagNodes = DATA.dag_plane.nodes;
@@ -938,9 +943,9 @@
           breakdowns: c.breakdowns || {},
         };
         if (c.position) {
-          node.fx = c.position.x;
-          node.fy = c.position.y + Y_OFFSET;
-          node.fz = c.position.z;
+          node.fx = c.position.x * SPACING;
+          node.fy = c.position.y * SPACING + Y_OFFSET;
+          node.fz = c.position.z * SPACING;
         } else {
           node.y = Y_OFFSET - 40 + Math.random() * 80;
         }
@@ -1266,17 +1271,22 @@
           (best, n) => (!best || n.frequency > best.frequency ? n : best), null);
       }
       let fitted = false;
-      Graph.onEngineStop(() => {
+      // Every concept with a baked position is pinned, so the simulation may
+      // settle before (or never fire) its stop event; the timer guarantees the
+      // opening frame is fitted either way, with room for the side panel.
+      const settle = () => {
         if (fitted) return;
         fitted = true;
-        Graph.zoomToFit(400, 60);
+        Graph.zoomToFit(400, 140);
         const entry = entryNode();
         if (entry && entry.fx !== undefined) {
           selected = entry.id; recomputeTouching(); showDetail(entry); fullRefresh();
           setTimeout(() => Graph.cameraPosition(
-            { x: entry.fx, y: entry.fy + 40, z: entry.fz + 140 }, entry, 900), 500);
+            { x: entry.fx, y: entry.fy + 70, z: entry.fz + 260 }, entry, 900), 500);
         }
-      });
+      };
+      Graph.onEngineStop(settle);
+      setTimeout(settle, 1500);
 
       // Search as you type: a ranked list of matching concepts under the box.
       // Choosing one (click, or Enter on the highlighted row) selects it; typing

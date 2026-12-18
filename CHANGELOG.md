@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Star map nodes now render as glowing stars with labels, and sit further apart (ALE-1010, theme ALE-54). The vendored 3d-force-graph build only draws glow, labels and fog when `window.THREE` exists, and it did not, so every export fell back to plain spheres; three.js 0.179.1 is now vendored (bundled to a global, MIT, +~680 KB per export) and inlined first. Positions are drawn 1.7x apart and the opening view is fitted even when the simulation never signals it has settled.
 - Star map nodes render as smooth, side-lit balls rather than faceted blobs (ALE-1010, theme ALE-54): a 32-segment mesh and a key light from the upper left in place of the library's overhead light.
 - The star map has a deeper sky (ALE-1010, theme ALE-54): richer nebula tints, a vignette, and a three-layer drifting starfield drawn in 2D. The vendored 3d-force-graph build does not expose THREE, so the existing 3D starfield, glow and fog never ran; the 3D path now also draws its stars unfogged and tinted.
 - The star map's search box suggests matching concepts as you type (ALE-1010, theme ALE-54): a ranked list (prefix, then word start, then substring; busier concepts first) with arrow keys and Enter. Typing no longer flies the camera to the first hit on every keystroke; picking a row selects it. Maps exported before this change need `stel concept-cloud` re-run to get it.

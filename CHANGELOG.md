@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `stel eval --against PATH [--tolerance FALL]` compares a run with a recorded `retrieval_eval.json` (#957, ALE-1072, theme ALE-48). Thresholds are absolute floors, so a chunk-size, embedding or index change that took recall@10 from 0.94 to 0.81 still passed. `--against` reports per test and metric@k the delta, the paired-bootstrap interval and the queries that moved (the `--compare` code, not a second implementation), and `--tolerance` makes the run exit 1 when a metric falls by more than that amount; without it the comparison only reports. It is refused, writing nothing, when the golden-set hash, the `query_id` sets, the granularity or the cutoffs differ. `retrieval_eval.json` is schema version 3: an `against` block appears only on a run made with the flag.
+
 - Star map nodes render as smooth, side-lit balls rather than faceted blobs (ALE-1010, theme ALE-54): a 32-segment mesh and a key light from the upper left in place of the library's overhead light.
 - The star map has a deeper sky (ALE-1010, theme ALE-54): richer nebula tints, a vignette, and a three-layer drifting starfield drawn in 2D. The vendored 3d-force-graph build does not expose THREE, so the existing 3D starfield, glow and fog never ran; the 3D path now also draws its stars unfogged and tinted.
 - The star map's search box suggests matching concepts as you type (ALE-1010, theme ALE-54): a ranked list (prefix, then word start, then substring; busier concepts first) with arrow keys and Enter. Typing no longer flies the camera to the first hit on every keystroke; picking a row selects it. Maps exported before this change need `stel concept-cloud` re-run to get it.

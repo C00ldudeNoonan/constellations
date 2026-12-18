@@ -430,6 +430,7 @@ stel run [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--
 stel test [--select EXPR] [--exclude EXPR] [--store-failures] [--state DIR]
 stel eval [--select EXPR] [--exclude EXPR] [--json]      # golden-set retrieval evaluation (recall/precision/MRR/NDCG@k)
 stel eval --compare EXPR [--baseline MODEL] [--json]     # score variants on one golden set: deltas, and the queries that moved
+stel eval --against PATH [--tolerance FALL] [--json]     # compare with a recorded retrieval_eval.json; exit 1 on a fall past FALL
 stel build [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--accept-reprocess] [--accept-cost] [--threads N] [--store-failures] [--state DIR] [--source-filter GLOB] [-v] [--diagnostics-file PATH]
 stel ls [--select EXPR] [--resource-type {model,source,search_index,all}] [--output {name,json}] [--orphans]
 stel plan [--select EXPR] [--exclude EXPR] [--reprocess-all] [--json]  # what the next run would reprocess, before it spends anything
@@ -1444,6 +1445,42 @@ carries the bootstrap settings, each variant's metric/cutoff confidence
 intervals, each side's `code_version`, and query ids with the ids each side ranked, and
 never chunk text or anything from a profile; the per-model
 `retrieval_eval.json` is written alongside.
+
+**Did this edit make search worse.** The thresholds on a `retrieval_tests` entry
+are absolute floors, so a rebuild that takes recall@10 from 0.94 to 0.81 still
+passes a loose one. `stel eval --against PATH` compares the run with an earlier
+`retrieval_eval.json`: per test and metric@k the prior and current value, the
+delta, the same paired-bootstrap interval `--compare` reports, and the queries
+that moved with the ranking on both sides.
+
+```
+stel eval                                           # the run you accept
+cp target/retrieval_eval.json eval_baseline.json    # keep it outside target/
+# ...change chunk.size, the embedding model or the index type, rebuild...
+stel eval --against eval_baseline.json --tolerance 0.02
+```
+
+`--tolerance FALL` is an absolute amount: the run exits 1 when any metric@k is
+lower than the recorded run by more than `FALL` (`0` fails on any fall), and
+marks those rows `REGRESSED`. Without it the comparison only reports and the
+exit code is the plain form's. A metric that rose never fails. The flag is on
+the command, not on `retrieval_tests`, so the same golden set can be held to a
+strict tolerance in CI and a loose one by hand.
+
+The comparison is refused, with nothing written, when it would measure two
+things: the golden set's content hash differs (a label, query or filter
+changed), the `query_id` sets differ, or `granularity` or the metrics and
+cutoffs (`at`) differ. Record a new baseline with a plain `stel eval` after
+such a change. Every test evaluated now must exist in the recorded file; a
+recorded test you did not select (`--select`) is ignored. The file is read
+before the run, because `target/retrieval_eval.json` is overwritten each time:
+pointing `--against` at it compares with the previous run, which a failing run
+then replaces, so copy an accepted run elsewhere for a lasting baseline.
+`--against` does not combine with `--compare`, and it reads only artifacts of
+version 2 or later. With `--against`, `retrieval_eval.json` (version 3) gains
+an `against` block (tolerance, whether anything regressed, bootstrap settings,
+and per test the deltas, intervals, regressions and moved query ids with their
+rankings); runs without it are unchanged.
 
 One thing to know about the golden set: its `relevant_ids` name records by
 the index's `id_field`, and chunk ids are content-hashed, so two chunk sizes

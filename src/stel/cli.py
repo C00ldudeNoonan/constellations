@@ -2706,9 +2706,13 @@ def mcp_serve(
     "-o",
     "--output",
     type=click.Path(dir_okay=False, path_type=Path),
-    default=Path("concept_cloud.html"),
-    show_default=True,
-    help="Where to write the self-contained HTML artifact.",
+    default=None,
+    help=(
+        "Where to write the self-contained HTML artifact. By default "
+        "target/star_map/, with the bundle beside it, where `stel ui` shows it "
+        "again (concept_cloud.html, demo.html or placeholder.html; the current "
+        "directory when there is no project)."
+    ),
 )
 @click.option(
     "--placeholder",
@@ -2872,7 +2876,7 @@ def mcp_serve(
 @click.pass_context
 def concept_cloud(
     ctx: click.Context,
-    output: Path,
+    output: Path | None,
     placeholder: bool,
     demo: bool,
     linking_model: str | None,
@@ -2917,8 +2921,8 @@ def concept_cloud(
         demo_export,
         export_concept_cloud,
         placeholder_export,
-        write_concept_cloud,
     )
+    from .star_map import star_map_dir
     _configure_output(verbose, diagnostics_file=diagnostics_file)
     # Checked before the export, which reads the warehouse and can run for
     # hours: being told the flags do not combine is worth nothing afterwards.
@@ -2939,9 +2943,18 @@ def concept_cloud(
             "not apply to the built-in --placeholder or --demo bundle. "
             "Export with --linking-model to reach a project's own concepts."
         )
+    # Resolved before the export too: a project that does not load should say so
+    # now, not after a long warehouse read.
+    try:
+        maps = star_map_dir(ctx.obj["project_dir"])
+    except _CONFIG_ERRORS as e:
+        raise ConfigClickError(str(e)) from e
+    if output is None:
+        stem = "demo" if demo else "placeholder" if placeholder else "concept_cloud"
+        output = (maps or Path()) / f"{stem}.html"
     if placeholder or demo:
         bundle = demo_export() if demo else placeholder_export()
-        written = write_concept_cloud(bundle, output, title=title, subtitle=subtitle)
+        written = _write_star_map(bundle, output, maps, title=title, subtitle=subtitle)
         click.echo(
             f"Wrote {'demo' if demo else 'placeholder'} concept-cloud artifact "
             f"({len(bundle.concepts)} concepts) to {written}"
@@ -2977,12 +2990,36 @@ def concept_cloud(
         )
     except (ConceptCloudExportError, AdapterError, *_CONFIG_ERRORS) as e:
         raise ConfigClickError(str(e)) from e
-    written = write_concept_cloud(export, output, title=title, subtitle=subtitle)
+    written = _write_star_map(export, output, maps, title=title, subtitle=subtitle)
     click.echo(
         f"Wrote concept-cloud artifact ({len(export.concepts)} concepts) to {written}"
     )
     if serve:
         _serve_concept_cloud(ctx, export, written, port=port)
+
+
+def _write_star_map(
+    export: ConceptCloudExport,
+    output: Path,
+    maps: Path | None,
+    *,
+    title: str | None,
+    subtitle: str | None,
+) -> Path:
+    """Write the HTML, with the bundle beside it when it lands in `maps`."""
+    from .concept_cloud import write_concept_cloud
+    from .star_map import StarMapError, bundle_destination
+
+    try:
+        bundle = bundle_destination(output, maps)
+    except StarMapError as e:
+        raise click.ClickException(str(e)) from e
+    if bundle is not None:
+        # First, so an interrupted write never leaves a map `stel clean` cannot
+        # recognize as its own.
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        bundle.write_text(export.to_json(), encoding="utf-8")
+    return write_concept_cloud(export, output, title=title, subtitle=subtitle)
 
 
 def _serve_concept_cloud(

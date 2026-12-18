@@ -3258,22 +3258,39 @@ def docs_serve(ctx: click.Context, port: int) -> None:
 
 @cli.command("ui")
 @click.option("--port", default=8765, show_default=True, help="HTTP port (loopback only).")
+@click.option(
+    "--sentences",
+    is_flag=True,
+    help=(
+        "Let a star map's cards fetch `Show me a sentence`. Builds this "
+        "project's governed context service, so it reads the warehouse and "
+        "writes a query-log row per click. Off by default."
+    ),
+)
 @_project_context_options
 @click.pass_context
-def ui(ctx: click.Context, port: int) -> None:
+def ui(ctx: click.Context, port: int, sentences: bool) -> None:
     """Serve a read-only operator view of target/ on loopback. Ctrl-C to stop.
 
     Shows the project, models and lineage, the last run, the plan and the
     pending report from the artifacts under target/. It runs nothing and
-    opens no warehouse connection.
+    opens no warehouse connection, unless `--sentences` is passed.
     """
+    from .adapters import AdapterError
     from .cli_services.context import ConfigClickError
     from .config import ConfigError
+    from .mcp_server.catalog import ArtifactCatalogError
     from .ui import UiError, serve_ui
     project_dir: Path = ctx.obj["project_dir"]
     try:
-        serve_ui(project_dir, port=port)
-    except ConfigError as e:
+        serve_ui(
+            project_dir,
+            port=port,
+            sentences=sentences,
+            target=ctx.obj["target"],
+            profiles_dir=ctx.obj["profiles_dir"],
+        )
+    except (ConfigError, AdapterError, ArtifactCatalogError) as e:
         raise ConfigClickError(str(e)) from e
     except UiError as e:
         raise click.ClickException(str(e)) from e

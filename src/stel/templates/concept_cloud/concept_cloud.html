@@ -284,6 +284,11 @@
     // from disk, or shared with someone, must not offer a button that cannot
     // work.
     const SOURCE_MODEL = DATA.source_access?.model || null;
+    // `stel concept-cloud --serve` answers at the root. `stel ui` serves many
+    // maps, so a request names its map by the page's own path:
+    // /star_map/<name>.html asks /star_map/<name>/_stel/source.
+    const SOURCE_BASE = (location.pathname.match(/^\/star_map\/[^/]+(?=\.html$)/) || [""])[0]
+      + "/_stel/source";
     // Per concept, for this page view only, and deliberately not persisted:
     // fetching on click is what keeps governed document text from coming to
     // rest in the artifact or the browser.
@@ -296,7 +301,7 @@
 
     function probeSource() {
       if (!SOURCE_MODEL) return;
-      fetch("/_stel/source/health", { headers: { Accept: "application/json" } })
+      fetch(SOURCE_BASE + "/health", { headers: { Accept: "application/json" } })
         .then(r => (r.ok ? r.json() : null))
         .then(body => {
           sourceReady = Boolean(body && body.ok);
@@ -670,7 +675,7 @@
       SENTENCES.set(id, { state: "pending" });
       redrawDetail();
       const land = entry => { SENTENCES.set(id, entry); redrawDetail(); };
-      fetch("/_stel/source?concept=" + encodeURIComponent(id),
+      fetch(SOURCE_BASE + "?concept=" + encodeURIComponent(id),
             { headers: { Accept: "application/json" } })
         .then(r => r.json().then(body => ({ ok: r.ok, body })))
         .then(({ ok, body }) => {

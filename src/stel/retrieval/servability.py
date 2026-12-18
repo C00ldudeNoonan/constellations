@@ -306,3 +306,27 @@ def index_extension_advisory(
         "private generation while the live index keeps serving; `stel eval` "
         "shows whether it is worth doing."
     )
+
+
+def golden_set_advisory(
+    *,
+    model: str,
+    test_count: int,
+    rows_changed: int,
+) -> str | None:
+    """The note a publish that changed the live index owes when its golden set
+    was not run (ALE-1074).
+
+    `stel run` and `stel build` activate the index they publish without
+    consulting `retrieval_tests`; only `stel eval` scores them, and that is
+    never a gate. None when the model declares no retrieval test, or when the
+    publish changed nothing (an unchanged rerun says nothing new). Names only
+    the model: no prompt, golden-set row, test name or credential reference.
+    """
+    if test_count <= 0 or rows_changed <= 0:
+        return None
+    return (
+        f"search model '{model}': the index was published and is serving, "
+        "and its golden set has not been run against it. "
+        f"`stel eval --select {model}` scores it; eval never blocks activation."
+    )

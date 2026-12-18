@@ -30,7 +30,12 @@ from .dag import parse_ref
 from .embedding import resolve_search_embedding_identity
 from .hashing import canonical_fingerprint
 from .profile import ResolvedProfile, resolve_profile
-from .retrieval_metrics import QueryMetrics, aggregate_metrics, evaluate_query
+from .retrieval_metrics import (
+    QueryDiagnosis,
+    QueryMetrics,
+    aggregate_metrics,
+    evaluate_query,
+)
 from .search import (
     SEARCH_LIMIT_CEILING,
     SearchError,
@@ -498,16 +503,24 @@ def _parse_filters(value: Any, *, context: str) -> tuple[SearchFilter, ...]:
 
 RETRIEVAL_EVAL_FILENAME = "retrieval_eval.json"
 # 2: each result carries `granularity` (issue #532).
-RETRIEVAL_EVAL_ARTIFACT_VERSION = 2
+# 3: an optional top-level `against` block, present only on a run made with
+#    `--against` (issue #957).
+RETRIEVAL_EVAL_ARTIFACT_VERSION = 3
+# The oldest artifact `--against` can read: version 2 is the first to carry
+# every field the comparison pairs on (golden set hash, granularity).
+_OLDEST_COMPARABLE_VERSION = 2
 
 
 def build_retrieval_eval_artifact(
-    project: ProjectConfig, results: list[RetrievalTestResult]
+    project: ProjectConfig,
+    results: list[RetrievalTestResult],
+    *,
+    against: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A machine-readable record of one `stel eval` run — safe for CI
     comparison and docs rendering. Never includes secrets, credential-bearing
     profile values, or raw embedding vectors."""
-    return {
+    artifact: dict[str, Any] = {
         "version": RETRIEVAL_EVAL_ARTIFACT_VERSION,
         "project": project.name,
         "results": [
@@ -551,14 +564,81 @@ def build_retrieval_eval_artifact(
             for r in results
         ],
     }
+    if against is not None:
+        artifact["against"] = against
+    return artifact
 
 
 def write_retrieval_eval_artifact(
-    project_dir: Path, project: ProjectConfig, results: list[RetrievalTestResult]
+    project_dir: Path,
+    project: ProjectConfig,
+    results: list[RetrievalTestResult],
+    *,
+    against: dict[str, Any] | None = None,
 ) -> Path:
     target_dir = (project_dir / project.target_path).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
     out = target_dir / RETRIEVAL_EVAL_FILENAME
-    payload = build_retrieval_eval_artifact(project, results)
+    payload = build_retrieval_eval_artifact(project, results, against=against)
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return out
+
+
+def load_retrieval_eval_artifact(path: Path) -> list[RetrievalTestResult]:
+    """Read a recorded `retrieval_eval.json` back into results, carrying what a
+    comparison pairs on: the golden set's fingerprint, each query's metrics and
+    ranking, and the aggregate. Thresholds and provenance are not restored.
+
+    A file that is missing, unparseable or of a version too old to carry the
+    golden-set fingerprint is a `RetrievalEvalError` naming the file, never a
+    comparison against whatever could be read."""
+    if not path.is_file():
+        raise RetrievalEvalError(f"--against: '{path}' is not a file")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RetrievalEvalError(f"--against: cannot read '{path}': {e}") from e
+    version = payload.get("version") if isinstance(payload, dict) else None
+    if not isinstance(version, int) or version < _OLDEST_COMPARABLE_VERSION:
+        raise RetrievalEvalError(
+            f"--against: '{path}' is not a retrieval_eval.json of version "
+            f">= {_OLDEST_COMPARABLE_VERSION} (found {version!r}); re-run `stel eval` "
+            "to record one that can be compared"
+        )
+    try:
+        return [_result_from_artifact(entry) for entry in payload["results"]]
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        raise RetrievalEvalError(
+            f"--against: '{path}' does not have the retrieval_eval.json shape: {e!r}"
+        ) from e
+
+
+def _cutoff_map(raw: dict[str, Any]) -> dict[int, float]:
+    return {int(cutoff): float(value) for cutoff, value in raw.items()}
+
+
+def _result_from_artifact(entry: dict[str, Any]) -> RetrievalTestResult:
+    per_query = [
+        QueryMetrics(
+            query_id=query["query_id"],
+            diagnosis=QueryDiagnosis(query["diagnosis"]),
+            values={
+                metric: _cutoff_map(by_cutoff) for metric, by_cutoff in query["metrics"].items()
+            },
+            ranked_ids=tuple(query["ranked_ids"]),
+            missing_ids=tuple(query["missing_ids"]),
+        )
+        for query in entry["queries"]
+    ]
+    return RetrievalTestResult(
+        model_name=entry["model"],
+        test_name=entry["test"],
+        golden_set=entry["golden_set"],
+        mode=entry["mode"],
+        granularity=entry["granularity"],
+        per_query=per_query,
+        aggregate={
+            metric: _cutoff_map(by_cutoff) for metric, by_cutoff in entry["aggregate"].items()
+        },
+        golden_set_hash=entry["golden_set_hash"],
+    )

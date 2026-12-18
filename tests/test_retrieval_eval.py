@@ -244,6 +244,25 @@ def test_cli_eval_json_exits_zero_on_pass(eval_project: Path) -> None:
     assert json.loads(res.output)["results"][0]["status"] == "pass"
 
 
+def test_cli_eval_against_its_own_recorded_run_reports_no_change(
+    eval_project: Path, tmp_path: Path
+) -> None:
+    """Issue #957: a real run compared with the artifact it just wrote."""
+    runner = CliRunner()
+    first = runner.invoke(cli, ["--project-dir", str(eval_project), "eval"])
+    assert first.exit_code == 0, first.output
+    recorded = tmp_path / "accepted.json"
+    recorded.write_bytes((eval_project / "target" / "retrieval_eval.json").read_bytes())
+    res = runner.invoke(
+        cli,
+        ["--project-dir", str(eval_project), "eval", "--against", str(recorded),
+         "--tolerance", "0"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "no query moved" in res.output
+    assert "no metric fell" in res.output
+
+
 # ── mislabeled query fails a threshold ───────────────────────────────────────
 
 def test_mislabeled_golden_query_fails_threshold(tmp_path: Path) -> None:
@@ -409,7 +428,8 @@ def test_artifact_schema_has_no_secrets_and_expected_shape(eval_project: Path) -
     results = run_retrieval_evaluation(eval_project)
     project, _sources, _models = load_project(eval_project)
     artifact = build_retrieval_eval_artifact(project, results)
-    assert artifact["version"] == 2
+    assert artifact["version"] == 3
+    assert "against" not in artifact
     assert artifact["project"] == "eval_demo"
     entry = artifact["results"][0]
     assert entry["granularity"] == "record"
@@ -708,3 +728,41 @@ def test_document_ranking_refuses_an_incomplete_ranking_at_the_ceiling(
     with pytest.raises(RetrievalEvalError, match="span only 1 distinct document"):
         run_retrieval_evaluation(_document_project(tmp_path))
     assert limits == [8, 32, 128, 512, 1000]
+
+
+# ── advisory: an index published without its golden set run (ALE-1074) ───────
+
+def _search_warnings(results: list[Any]) -> dict[str, int]:
+    return next(r for r in results if r.model_name == "release_search").warnings
+
+
+def test_publish_names_the_unrun_golden_set_and_how_to_run_it(tmp_path: Path) -> None:
+    """ALE-1074: `run` activates the index it publishes without consulting
+    `retrieval_tests`; the run must say so, and say how to score it, without
+    naming the test, the golden set or anything configured."""
+    project = _write_project(tmp_path, retrieval_tests_yaml=_RETRIEVAL_TESTS_YAML)
+
+    first = _search_warnings(run_project(project))
+
+    assert len(first) == 1
+    (message,) = first
+    assert "`stel eval --select release_search`" in message
+    assert "never blocks activation" in message
+    assert "release_search_quality" not in message
+    assert "search_golden" not in message
+    assert message.isascii()
+
+
+def test_unchanged_publish_does_not_repeat_the_advisory(tmp_path: Path) -> None:
+    """A rerun that published nothing has nothing new to say; repeating the
+    line on every run would teach the operator to ignore it."""
+    project = _write_project(tmp_path, retrieval_tests_yaml=_RETRIEVAL_TESTS_YAML)
+    run_project(project)
+
+    assert _search_warnings(run_project(project)) == {}
+
+
+def test_search_model_without_a_golden_set_gets_no_advisory(tmp_path: Path) -> None:
+    project = _write_project(tmp_path)
+
+    assert _search_warnings(run_project(project)) == {}

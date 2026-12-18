@@ -37,6 +37,19 @@
       color: var(--fg); border-radius: 8px; padding: 6px 12px; width: 240px;
       backdrop-filter: blur(10px); outline: none; }
     #search:focus { border-color: rgba(111, 183, 255, .45); }
+    #searchbox { position: relative; }
+    #suggest { position: absolute; top: calc(100% + 6px); left: 0; width: 100%;
+      min-width: 260px; margin: 0; padding: 4px; list-style: none; display: none;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+      backdrop-filter: blur(12px); box-shadow: 0 8px 32px rgba(0, 0, 0, .35);
+      max-height: 320px; overflow-y: auto; }
+    #suggest.open { display: block; }
+    #suggest li { display: flex; justify-content: space-between; gap: 12px;
+      padding: 5px 8px; border-radius: 5px; cursor: pointer; font-size: 13px; }
+    #suggest li.active, #suggest li:hover { background: rgba(111, 183, 255, .18); }
+    #suggest li small { color: var(--muted); }
+    #suggest li.none { cursor: default; color: var(--muted); }
+    #suggest li.none:hover { background: none; }
     #panel { position: fixed; top: 56px; left: 16px; z-index: 10; max-width: 264px;
       background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
       padding: 12px 14px; backdrop-filter: blur(12px);
@@ -122,7 +135,11 @@
 <body>
   <header>
     <h1><span class="glyph">✦</span>__CONCEPT_CLOUD_TITLE__ <small id="subtitle"></small></h1>
-    <input id="search" type="search" placeholder="Search concepts…" autocomplete="off" />
+    <div id="searchbox">
+      <input id="search" type="search" placeholder="Search concepts…" autocomplete="off"
+        role="combobox" aria-expanded="false" aria-controls="suggest" />
+      <ul id="suggest" role="listbox"></ul>
+    </div>
   </header>
   <aside id="panel">
     <h2>Color by</h2>
@@ -1149,12 +1166,91 @@
         }
       });
 
-      document.getElementById("search").addEventListener("input", e => {
+      // Search as you type: a ranked list of matching concepts under the box.
+      // Choosing one (click, or Enter on the highlighted row) selects it; typing
+      // alone moves nothing, so the camera does not fly on every keystroke.
+      // Names come from the bundle, so rows are built with textContent.
+      const searchBox = document.getElementById("search");
+      const suggestList = document.getElementById("suggest");
+      const SUGGEST_MAX = 8;
+      let suggestions = [], activeRow = -1;
+
+      // Prefix beats word start beats substring; busier concepts win ties.
+      function matchRank(n, q) {
+        const name = n.name.toLowerCase();
+        if (name.startsWith(q)) return 0;
+        if (name.split(/[\s_\-/]+/).some(w => w.startsWith(q))) return 1;
+        if (name.includes(q)) return 2;
+        return n.id.toLowerCase().includes(q) ? 3 : -1;
+      }
+      const findSuggestions = q => nodes
+        .filter(n => n.kind === "concept")
+        .map(n => ({ n, rank: matchRank(n, q) }))
+        .filter(m => m.rank >= 0)
+        .sort((a, b) => a.rank - b.rank || (b.n.frequency || 0) - (a.n.frequency || 0))
+        .slice(0, SUGGEST_MAX)
+        .map(m => m.n);
+
+      function closeSuggest() {
+        suggestList.classList.remove("open");
+        searchBox.setAttribute("aria-expanded", "false");
+        suggestions = []; activeRow = -1;
+      }
+      function pickSuggestion(node) {
+        searchBox.value = node.name;
+        closeSuggest();
+        selectConceptById(node.id);
+      }
+      function highlightRow(i) {
+        activeRow = i;
+        [...suggestList.children].forEach((li, j) =>
+          li.classList.toggle("active", j === i));
+      }
+      function renderSuggest(q) {
+        suggestList.replaceChildren();
+        suggestions = findSuggestions(q);
+        if (!suggestions.length) {
+          const li = document.createElement("li");
+          li.className = "none"; li.textContent = "No matching concepts";
+          suggestList.append(li);
+        }
+        suggestions.forEach((n, i) => {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          const name = document.createElement("span"); name.textContent = n.name;
+          const freq = document.createElement("small");
+          freq.textContent = n.frequency === undefined ? "" : String(n.frequency);
+          li.append(name, freq);
+          li.addEventListener("mousedown", e => { e.preventDefault(); pickSuggestion(n); });
+          li.addEventListener("mouseenter", () => highlightRow(i));
+          suggestList.append(li);
+        });
+        suggestList.classList.add("open");
+        searchBox.setAttribute("aria-expanded", "true");
+        highlightRow(suggestions.length ? 0 : -1);
+      }
+
+      searchBox.addEventListener("input", e => {
         const q = e.target.value.trim().toLowerCase();
-        if (!q) { selected = null; refreshSelection(); return; }
-        const hit = nodes.find(n => n.kind === "concept" &&
-          (n.name.toLowerCase().includes(q) || n.id.toLowerCase().includes(q)));
-        if (hit) selectConceptById(hit.id);
+        if (!q) { closeSuggest(); selected = null; refreshSelection(); return; }
+        renderSuggest(q);
+      });
+      searchBox.addEventListener("focus", () => {
+        const q = searchBox.value.trim().toLowerCase();
+        if (q) renderSuggest(q);
+      });
+      searchBox.addEventListener("blur", closeSuggest);
+      searchBox.addEventListener("keydown", e => {
+        if (e.key === "Escape") { closeSuggest(); return; }
+        if (!suggestions.length) return;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const step = e.key === "ArrowDown" ? 1 : -1;
+          highlightRow((activeRow + step + suggestions.length) % suggestions.length);
+        } else if (e.key === "Enter" && activeRow >= 0) {
+          e.preventDefault();
+          pickSuggestion(suggestions[activeRow]);
+        }
       });
     }
   </script>

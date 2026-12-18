@@ -627,9 +627,22 @@ def test_a_diff_row_selects_its_concept_on_the_map() -> None:
     html = render_concept_cloud(_timed_export())
 
     assert "selectConceptById = id => {" in html
-    # The search box was refactored onto the same shared path, not duplicated.
-    assert "if (hit) selectConceptById(hit.id);" in html
+    # The search box picks through the same shared path, not a copy of it.
+    assert "selectConceptById(node.id);" in html
     assert 'row.addEventListener("click", () => selectConceptById(row.dataset.id)));' in html
+
+
+def test_the_search_box_suggests_matching_concepts_as_you_type() -> None:
+    """Typing lists ranked matches under the box instead of flying the camera to
+    the first hit on every keystroke; a pick (click or Enter) selects. Names come
+    from the bundle, so rows are built with textContent, never innerHTML."""
+    html = render_concept_cloud(_timed_export())
+
+    assert '<ul id="suggest" role="listbox"></ul>' in html
+    assert "const findSuggestions = q => nodes" in html
+    assert 'e.key === "Enter" && activeRow >= 0' in html
+    assert "name.textContent = n.name;" in html
+    assert "suggestList.innerHTML" not in html
 
 
 def test_an_unchanged_pair_of_periods_says_so_rather_than_an_empty_panel() -> None:

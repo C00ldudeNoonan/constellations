@@ -785,9 +785,10 @@ that costs: for every selected model, whether its `code_version` still matches
 the rows its published state records, how many rows the next run would
 reprocess, which downstream models the change reaches, roughly how many
 provider requests that implies, and — when the target keeps a run log — what
-those rows cost. It reads stel's own state table and run log and nothing
-else — no source discovery, no provider call, no model table — so it is safe
-to run against production before a change is.
+those rows cost. It reads stel's own state table and run log, lists the
+warehouse's tables, and nothing else — no source discovery, no provider call,
+no model table's rows — so it is safe to run against production before a
+change is.
 
 ```
 $ stel plan --select 'document_registry+'   # the rag_chunks_pipeline example, after changing chunk_size
@@ -805,7 +806,7 @@ chunk_facts        llm         incremental  cascade              2        <=2   
 chunk_search       search      incremental  cascade              2        <=2          -           -
   upstream document_chunks changed: this model's input re-keys or re-fingerprints, up to every published row
 
-6 model(s) planned: 1 unchanged, 1 changed, 4 downstream of a change, 0 new, 0 rebuilt every run. Rows to reprocess: 2 from code changes, up to 8 more downstream. Provider cost is not estimated: a plan prices rows from the run log's history, and this target has no run-log enabled. No source was discovered and no provider was called; changed inputs are found by the run itself.
+6 model(s) planned: 1 unchanged, 1 changed, 4 downstream of a change, 0 new, 0 rebuilt every run, 0 with a missing table. Rows to reprocess: 2 from code changes, up to 8 more downstream, 0 to rebuild missing tables. Provider cost is not estimated: a plan prices rows from the run log's history, and this target has no run-log enabled. No source was discovered and no provider was called; changed inputs are found by the run itself.
 ```
 
 The statuses:
@@ -816,6 +817,7 @@ The statuses:
 | `changed` | Some published rows carry a different `code_version`. `reprocess` is exact: those rows. Cadence-only settings (`flush_every`, `batch_size`, `refine_factor`, `nprobes`, `warehouse_options`, …) never produce this, for the same reason they never invalidate state. |
 | `cascade` | This model's own configuration is unchanged, but a planned upstream model is `changed` (or is itself downstream of one). A re-keyed chunk model gives its embed child new ids; a re-run transform gives its child new input fingerprints. The exact count needs the upstream output the run will produce, so `reprocess` is a ceiling: every published row, written `<=N`. |
 | `new` | No published state. The first run processes every input. |
+| `rebuild` | State describes rows but the model's table is gone — dropped, or moved to another dataset with `relation_datasets` / `relation_schemas` — so the run builds it again and every published row reprocesses, whatever its `code_version`. Vectors are not reused: an embed model reads them back from the table that is missing. A downstream model is a `cascade` only if the rebuild can produce different output (an `llm:` or provider-backed parent, or a `code_version` that also moved). An extraction model with `on_source_deletion: guard` is refused by the run instead. A `search:` model has no table and is never `rebuild`. |
 | `full` | `materialization: full` rebuilds from its input every run; nothing is skipped or reprocessed incrementally. Listed so a changed upstream is still seen to reach it. |
 
 A plan's `unchanged` status is necessarily conservative: it is a state-table
@@ -856,7 +858,7 @@ vectors and cost nothing (see below). Set a run budget's `max_cost_usd` when
 you need a cap. `plan.json` carries the estimate per model as
 `estimated_cost_usd`, the rows it was priced at as `priced_rows`, the run log it was read from as `metadata.cost_source`,
 and the target's [cost threshold](#asking-before-a-costly-run-confirm_cost_above_usd)
-as `metadata.confirm_cost_above_usd` (plan schema version 4). A refusal under
+as `metadata.confirm_cost_above_usd` (plan schema version 5). A refusal under
 `on_code_change: fail` names the estimate.
 
 A plan connects to the warehouse the way a run does — the same profile,
@@ -982,7 +984,7 @@ selection exactly as `stel plan` does, and any embed or llm model under
 `on_code_change: fail` whose plan says more than `reprocess_limit` published
 rows would reprocess — its own configuration changed (`changed`), or a model
 above it did (`cascade`, including a `materialization: full` model whose code
-changed since it last ran, even when that run was a separate selection) — stops the run with every refused model and every
+changed since it last ran, even when that run was a separate selection), or its table is gone (`rebuild`) — stops the run with every refused model and every
 way forward named:
 
 ```
@@ -1131,7 +1133,9 @@ What it does, and does not do:
   optimizations, and this turns off both.
 - **An embed model pays nothing** while its inputs are unchanged — vectors
   come back out of its own target by `embedding_input_hash`, reported as
-  `cache_hits` with `provider_calls: 0`.
+  `cache_hits` with `provider_calls: 0`. If its table is missing there is
+  nothing to read back: the plan says `rebuild`, every row is priced, and the
+  reprocess guard applies despite the flag.
 - **An llm model pays in full.** There is no warehouse-side reuse for llm
   output; the only cache is the optional local `llm_cache.duckdb`, which a
   clean or a different machine does not have. The reprocess guard still
@@ -1986,8 +1990,9 @@ economics:
   with different datasets place relations in the same one.
 - **Moving a relation moves no data.** To keep it, copy the table into the new
   dataset before the next run. Otherwise the model is rebuilt there, paid
-  provider calls included, and `stel plan` still reports it `unchanged` because
-  it reads state. Either way, drop the old table yourself.
+  provider calls included: `stel plan` reports it `rebuild`, and a paid model
+  under `on_code_change: fail` needs `--accept-reprocess`. Either way, drop the
+  old table yourself.
 
 #### Partitioning & clustering (`warehouse_options`)
 
@@ -7648,11 +7653,11 @@ run results under `target-path`:
   that *fails* still reports what it measured: a slow failure is the one worth
   diagnosing.
 - **`plan.json`** — written by `stel plan`: per selected model, status
-  (`unchanged`, `changed`, `cascade`, `new`, `full`), `code_version`, the
+  (`unchanged`, `changed`, `cascade`, `new`, `full`, `rebuild`), `code_version`, the
   state rows it holds and how many carry a stale code version, the rows the
   next run would reprocess (with `reprocess_is_upper_bound` when an upstream
   change makes that a ceiling), the upstream models that caused it, and the
-  estimated provider calls. `schema_version: 1`. `--json` prints it.
+  estimated provider calls. `schema_version: 5`. `--json` prints it.
 - **`pending.json`** — written by `stel plan --pending`: per selected model,
   status (`pending`, `none`, `unsupported`, `upstream_missing`, `dry_run`),
   `new_rows`, `deleted_rows`, the partition span and oldest pending value,

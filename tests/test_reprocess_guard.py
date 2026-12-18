@@ -91,18 +91,20 @@ def _plan(
 
 
 def test_changed_over_limit_is_refused() -> None:
-    assert [r.plan.name for r in guard_reprocess([_plan(status="changed")])] == ["m"]
+    refusals = guard_reprocess([_plan(status="changed")], reprocess_all=False)
+    assert [r.plan.name for r in refusals] == ["m"]
 
 
 def test_cascade_upper_bound_is_refused() -> None:
-    refusals = guard_reprocess([_plan(status="cascade", upper=True)])
+    refusals = guard_reprocess([_plan(status="cascade", upper=True)], reprocess_all=False)
     assert len(refusals) == 1
     assert "up to 10" in refusals[0].describe()
 
 
 def test_a_refusal_names_the_priced_cost_when_the_plan_has_one() -> None:
     """The refusal is where an operator decides whether to pay (issue #665)."""
-    (refusal,) = guard_reprocess([_plan(status="changed", cost=1234.5)])
+    plan = _plan(status="changed", cost=1234.5)
+    (refusal,) = guard_reprocess([plan], reprocess_all=False)
     assert "about $1,234.50" in refusal.describe()
 
 
@@ -113,7 +115,7 @@ def test_within_limit_new_unchanged_and_full_pass() -> None:
         _plan(status="unchanged", rows=0),
         _plan(status="full", rows=0),
     ]
-    assert guard_reprocess(plans) == []
+    assert guard_reprocess(plans, reprocess_all=False) == []
 
 
 def test_reprocess_policy_and_unguarded_kinds_pass() -> None:
@@ -121,11 +123,12 @@ def test_reprocess_policy_and_unguarded_kinds_pass() -> None:
         _plan(status="changed", policy="reprocess"),
         _plan(status="changed", kind="chunk", policy=None, limit=None),
     ]
-    assert guard_reprocess(plans) == []
+    assert guard_reprocess(plans, reprocess_all=False) == []
 
 
 def test_refusal_message_names_every_way_forward() -> None:
-    message = format_refusals(guard_reprocess([_plan(status="changed")]))
+    refusals = guard_reprocess([_plan(status="changed")], reprocess_all=False)
+    message = format_refusals(refusals)
     assert "Refusing to start" in message
     assert "m (embed, deterministic/deterministic-v1)" in message
     for way in ("--accept-reprocess", "--full-refresh", "on_code_change: reprocess"):
@@ -364,6 +367,35 @@ def test_a_descendant_does_not_consume_what_its_parent_has_not(
     run_project(rag_project, select="chunk_search", accept_reprocess=True)
     plans = {m.name: m for m in plan_project(rag_project).models}
     assert plans["chunk_search"].caused_by == ()
+
+
+def test_a_dropped_embed_table_is_guarded_even_under_reprocess_all(
+    rag_project: Path,
+) -> None:
+    """Rebuilding the table pays for every vector again, and `--reprocess-all`
+    releases an embed model only because it reads them back from that table
+    (ALE-1039)."""
+    run_project(rag_project)
+    with _warehouse(rag_project) as adapter:
+        adapter.execute(f'DROP TABLE {adapter.schema_ref}."chunk_embeddings"')
+
+    for reprocess_all in (False, True):
+        with pytest.raises(RunError, match="its table is missing"):
+            run_project(
+                rag_project, select="chunk_embeddings", reprocess_all=reprocess_all
+            )
+    result = CliRunner().invoke(
+        cli, ["--project-dir", str(rag_project), "plan", "--reprocess-all"]
+    )
+    assert result.exit_code == 0, result.output
+    # The llm models are refused under the flag as well; the embed model only
+    # because its table is gone.
+    assert "chunk_embeddings (embed, " in result.output
+
+    results = run_project(rag_project, accept_reprocess=True)
+    assert all(not r.errors for r in results)
+    plans = {m.name: m for m in plan_project(rag_project).models}
+    assert plans["chunk_embeddings"].status == "unchanged"
 
 
 def test_full_refresh_bypasses_the_guard(rag_project: Path) -> None:

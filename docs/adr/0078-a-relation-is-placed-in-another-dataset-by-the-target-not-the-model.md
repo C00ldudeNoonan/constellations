@@ -79,9 +79,8 @@ every placed dataset, and it holds nothing the grants are there to protect.
   with two states and no mutual exclusion. Give each target its own.
 - **Old copies stay.** After a move, drop the tables left in the old schema,
   including any test-failure and side tables. stel no longer lists them.
-- `stel plan` reads state, so it reports a moved model as `unchanged` although
-  the run will rebuild it. Copy the table to the new schema first, or expect
-  the rebuild.
+- A moved model is rebuilt. Copy the table to the new schema first, or expect
+  the rebuild; `stel plan` reports it as `rebuild` (ALE-1039).
 - Retrieval stores, caches and `target/` artifacts are not warehouse relations
   and are not placed.
 

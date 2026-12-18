@@ -21,6 +21,7 @@ from stel.checks.runner import run_project_tests
 from stel.config.loader import load_project
 from stel.dbt_export import build_dbt_sources
 from stel.manifest import build_manifest
+from stel.plan import plan_project
 from stel.profile import ProfileError, resolve_profile
 from stel.runner import run_project
 from stel.synth import generate_invoices
@@ -84,6 +85,10 @@ def test_moving_a_model_rebuilds_it_where_it_now_belongs(project: Path) -> None:
     placed table does not exist yet (the #859 rule, across schemas)."""
     run_project(project)
     _place(project, PLACED)
+    # The plan agrees, though the old copy is still in the target's schema
+    # (ALE-1039).
+    plans = {m.name: m for m in plan_project(project).models}
+    assert plans["raw_invoices"].status == "rebuild"
 
     result = run_project(project)
 

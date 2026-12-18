@@ -156,7 +156,13 @@ class LoopbackHandler(BaseHTTPRequestHandler):
     def refuse(self, status: HTTPStatus, message: str) -> None:
         self.send_json(status, {"error": {"code": status.phrase, "message": message}})
 
-    def send_body(self, status: HTTPStatus, content_type: str, body: bytes) -> None:
+    def send_body(
+        self,
+        status: HTTPStatus,
+        content_type: str,
+        body: bytes,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -165,6 +171,8 @@ class LoopbackHandler(BaseHTTPRequestHandler):
         # browser from reading this reply.
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 

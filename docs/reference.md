@@ -212,7 +212,7 @@ not permit pattern traversal or symlinked source files. A Windows directory
 junction (any reparse point that redirects to another path) counts as a symlink:
 it is refused where a symlink is refused and skipped where one is skipped. The same
 holds wherever a directory is walked or written through: `stel clean`'s target
-path and its `docs/`, `artifacts/` and `manifests/` directories, prompt
+path and its `docs/`, `artifacts/`, `manifests/` and `star_map/` directories, prompt
 directories, the golden-set and `stel promote` output paths, graph export and
 `graph-load` shard directories, ML artifact publication, and the dbt `models/`
 tree `stel suggest` edits. A guard on a single file needs no such check, because
@@ -231,7 +231,8 @@ using an operator-managed symlink.
 
 `stel clean` removes only known local artifacts under `target-path`
 (`manifest.json`, `run_results.json`, generated `sources.yml`, `docs/`, the
-`runs/*.jsonl` event files, and classic-ML `artifacts/`). It preserves configured warehouse/cache files and
+`runs/*.jsonl` event files, the `star_map/` HTML and bundle pairs, and classic-ML
+`artifacts/`). It preserves configured warehouse/cache files and
 unknown files, never calls an adapter-level database/schema/dataset reset,
 rejects project-root or source/model/transform overlap, and refuses symlinked
 paths. There is no `--force` option.
@@ -6892,7 +6893,15 @@ beneath and ties each concept down to the model that produced it (issues
 
 The command writes a single **self-contained HTML file** (the rendering library
 is inlined, so it opens offline in any browser — the inline preview panels in
-some tools do not run WebGL, so open the file directly):
+some tools do not run WebGL, so open the file directly).
+
+Inside a project, leaving `-o` off writes to `target/star_map/` with the bundle
+beside the HTML (`concept_cloud.html` and `concept_cloud.json`; `demo` and
+`placeholder` for the built-in bundles), and `stel ui` lists and opens it again
+without re-running the export. Without a project the file goes to the current
+directory. Each export replaces the map of the same name; to keep several, pass
+`-o target/star_map/<name>.html`. A map written anywhere else gets no bundle and
+is not shown by `stel ui`:
 
 ```bash
 # Try it with built-in bundles — no project needed:
@@ -7715,7 +7724,8 @@ run results under `target-path`:
   `/plan.html` (`plan.json`) and `/pending.html` (`pending.json`); the docs
   templates are reused. JSON endpoints, each requiring `Sec-Fetch-Site: same-origin`:
   `/api/status`, `/api/project`, `/api/models`, `/api/models/<name>`,
-  `/api/lineage`, `/api/run`, `/api/plan`, `/api/pending`. A page whose artifact
+  `/api/lineage`, `/api/run`, `/api/plan`, `/api/pending`, `/api/star_maps`,
+  `/api/star_maps/<name>` (the bundle). A page whose artifact
   has not been written shows which command writes it, and an endpoint answers 404.
   Pages poll `/api/status` every two seconds and reload when an artifact's
   modification time moves; the script (`static/poll.js`) is vendored, and nothing
@@ -7724,6 +7734,17 @@ run results under `target-path`:
   and it reads artifacts only when they are regular files inside the project's
   `target/` (a link is refused). `stel docs generate` remains the shareable
   static artifact.
+
+  `/star_map.html` lists the maps in `target/star_map/`, and
+  `/star_map/<name>.html` serves one exactly as `stel concept-cloud` wrote it:
+  no export runs and no warehouse is read. A map is served only when
+  `<name>.html` and `<name>.json` are both regular files directly in that
+  directory and the bundle validates against this build's `schema_version`;
+  otherwise the list says why, and a linked file or directory is refused. The
+  map page is sent with a `Content-Security-Policy` that lets it run its own
+  inline script and talk only to this server, so it cannot load anything from
+  another origin. "Show me a sentence" does not appear here: that needs
+  `concept-cloud --serve`.
 
   `/live.html` (and `/api/live`) follows the newest file under `target/runs/`,
   so a `stel run` or `stel build` started in another terminal shows up without a

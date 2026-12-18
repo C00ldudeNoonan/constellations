@@ -2071,6 +2071,29 @@ def test(
     show_default=True,
     help="Seed for paired-bootstrap confidence intervals with --compare.",
 )
+@click.option(
+    "--against",
+    "against",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    metavar="PATH",
+    help=(
+        "A recorded retrieval_eval.json to compare this run with: per test and metric@k "
+        "the delta, a bootstrap interval, and the queries that moved. Refused when the "
+        "golden set or its query ids differ. Keep the file outside target-path, which "
+        "this command overwrites."
+    ),
+)
+@click.option(
+    "--tolerance",
+    type=click.FloatRange(min=0.0),
+    default=None,
+    metavar="FALL",
+    help=(
+        "With --against: exit 1 when any metric@k falls by more than FALL (absolute) "
+        "from the recorded run. Without it the comparison only reports."
+    ),
+)
 @click.option("--json", "as_json", is_flag=True, help="Print the eval artifact to stdout.")
 @_verbose_option
 @_project_context_options
@@ -2082,6 +2105,8 @@ def eval_(
     compare: str | None,
     baseline: str | None,
     bootstrap_seed: int,
+    against: Path | None,
+    tolerance: float | None,
     as_json: bool,
     verbose: int,
     diagnostics_file: Path | None,
@@ -2099,8 +2124,10 @@ def eval_(
     from .cli_services.context import (
         load_project_or_click as _load,
     )
+    from .retrieval_compare import against_to_dict, compare_against_prior, format_against
     from .retrieval_eval import (
         RetrievalEvalError,
+        load_retrieval_eval_artifact,
         run_retrieval_evaluation,
         write_retrieval_eval_artifact,
     )
@@ -2108,6 +2135,10 @@ def eval_(
     profiles_dir = ctx.obj["profiles_dir"]
     target = ctx.obj["target"]
     _configure_output(verbose, diagnostics_file=diagnostics_file, json_output=as_json)
+    if against is not None and compare is not None:
+        raise click.UsageError("--against does not combine with --compare.")
+    if tolerance is not None and against is None:
+        raise click.UsageError("--tolerance only applies with --against.")
     if compare is not None:
         if select is not None or exclude is not None:
             raise click.UsageError(
@@ -2129,6 +2160,9 @@ def eval_(
     if bootstrap_seed != 0:
         raise click.UsageError("--bootstrap-seed only applies with --compare.")
     try:
+        # Read before the run: the recorded file may be the artifact this run
+        # overwrites, and a bad path should cost nothing.
+        prior = load_retrieval_eval_artifact(against) if against is not None else None
         results = run_retrieval_evaluation(
             project_dir,
             select=select,
@@ -2142,8 +2176,21 @@ def eval_(
         raise click.ClickException(str(e)) from e
 
     project, _sources, _models = _load(project_dir)
-    artifact_path = write_retrieval_eval_artifact(project_dir, project, results)
+    report = None
+    if prior is not None:
+        try:
+            report = compare_against_prior(prior, results, tolerance=tolerance)
+        except RetrievalEvalError as e:
+            # Nothing is written: the file on disk may be the baseline.
+            raise click.ClickException(str(e)) from e
+    artifact_path = write_retrieval_eval_artifact(
+        project_dir,
+        project,
+        results,
+        against=against_to_dict(report) if report is not None else None,
+    )
     failed = sum(1 for r in results if r.status == "fail")
+    regressed = report is not None and report.regressed()
 
     if not results:
         click.echo("No retrieval_tests defined.")
@@ -2151,7 +2198,7 @@ def eval_(
 
     if as_json:
         click.echo(artifact_path.read_text(encoding="utf-8"))
-        if failed:
+        if failed or regressed:
             ctx.exit(1)
         return
 
@@ -2179,8 +2226,17 @@ def eval_(
         summary += f", {warned} warned"
     summary += f", {failed} failed (of {len(results)})"
     click.echo(summary)
+    if report is not None:
+        click.echo("")
+        for line in format_against(report):
+            click.echo(line)
+        if regressed:
+            click.echo("REGRESSION: a metric fell by more than the tolerance")
+        elif tolerance is not None:
+            click.echo("no metric fell by more than the tolerance")
+        click.echo("")
     click.echo(f"Wrote {artifact_path}")
-    if failed:
+    if failed or regressed:
         ctx.exit(1)
 
 

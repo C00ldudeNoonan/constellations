@@ -244,6 +244,25 @@ def test_cli_eval_json_exits_zero_on_pass(eval_project: Path) -> None:
     assert json.loads(res.output)["results"][0]["status"] == "pass"
 
 
+def test_cli_eval_against_its_own_recorded_run_reports_no_change(
+    eval_project: Path, tmp_path: Path
+) -> None:
+    """Issue #957: a real run compared with the artifact it just wrote."""
+    runner = CliRunner()
+    first = runner.invoke(cli, ["--project-dir", str(eval_project), "eval"])
+    assert first.exit_code == 0, first.output
+    recorded = tmp_path / "accepted.json"
+    recorded.write_bytes((eval_project / "target" / "retrieval_eval.json").read_bytes())
+    res = runner.invoke(
+        cli,
+        ["--project-dir", str(eval_project), "eval", "--against", str(recorded),
+         "--tolerance", "0"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "no query moved" in res.output
+    assert "no metric fell" in res.output
+
+
 # ── mislabeled query fails a threshold ───────────────────────────────────────
 
 def test_mislabeled_golden_query_fails_threshold(tmp_path: Path) -> None:
@@ -409,7 +428,8 @@ def test_artifact_schema_has_no_secrets_and_expected_shape(eval_project: Path) -
     results = run_retrieval_evaluation(eval_project)
     project, _sources, _models = load_project(eval_project)
     artifact = build_retrieval_eval_artifact(project, results)
-    assert artifact["version"] == 2
+    assert artifact["version"] == 3
+    assert "against" not in artifact
     assert artifact["project"] == "eval_demo"
     entry = artifact["results"][0]
     assert entry["granularity"] == "record"

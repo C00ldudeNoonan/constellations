@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A run that publishes a search index now says when its golden set has not been run (#960, ALE-1074, theme ALE-48). `stel run` and `stel build` activate the index they publish without consulting `retrieval_tests`; for a search model that declares one, a publish that inserted, updated or deleted rows now adds a warning under its row and in `run_results.json`: the index is serving, `stel eval --select <model>` scores it. An unchanged rerun and a model with no `retrieval_tests` stay silent; the line names the model only, never a test, golden set, prompt or credential, and changes no exit code. Advisory only: the activation gate (an opt-in way to keep the previous generation serving until the golden set passes) is deferred and would need an ADR first. No artifact schema moves; the warning is an additional key in the existing `warnings` map.
+
 - Star map nodes render as smooth, side-lit balls rather than faceted blobs (ALE-1010, theme ALE-54): a 32-segment mesh and a key light from the upper left in place of the library's overhead light.
 - The star map has a deeper sky (ALE-1010, theme ALE-54): richer nebula tints, a vignette, and a three-layer drifting starfield drawn in 2D. The vendored 3d-force-graph build does not expose THREE, so the existing 3D starfield, glow and fog never ran; the 3D path now also draws its stars unfogged and tinted.
 - The star map's search box suggests matching concepts as you type (ALE-1010, theme ALE-54): a ranked list (prefix, then word start, then substring; busier concepts first) with arrow keys and Enter. Typing no longer flies the camera to the first hit on every keystroke; picking a row selects it. Maps exported before this change need `stel concept-cloud` re-run to get it.

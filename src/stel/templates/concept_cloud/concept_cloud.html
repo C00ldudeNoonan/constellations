@@ -1098,6 +1098,12 @@
           + (n.description ? `<br>${esc(truncate(n.description, 90))}` : "")
           : `${esc(n.name)} · ${esc(n.resource_type)}`
           + (isOrphan(n.id) ? " · orphan" : ""))
+        // The library's default node is an 8-segment sphere, which is the
+        // faceted look; this is the build that ships without THREE, so the
+        // knobs it does expose are what make a node read as a ball.
+        .nodeResolution(32)
+        .nodeOpacity(0.92)
+        .nodeRelSize(3.2)
         .nodeVal(n => n.kind === "dag" ? 6 : Math.max(2, n.val))
         .nodeVisibility(nodeVisible)
         .nodeColor(n => n.kind === "dag"
@@ -1151,6 +1157,19 @@
           selected = null; refreshSelection();
         });
 
+      // Key light over a modest ambient: the default lighting is flat (a light
+      // straight overhead) and gives every ball the same blank shading. Light objects are
+      // reachable without THREE; guard on the properties in case a build
+      // changes its lights.
+      for (const light of Graph.lights ? Graph.lights() : []) {
+        if (light.isAmbientLight) light.intensity = 0.9;
+        else if (light.isDirectionalLight) {
+          // From upper left and in front of the camera, so each ball has a lit
+          // side and a shaded one instead of being lit only from above.
+          light.intensity = 1.9;
+          light.position.set(-0.6, 0.8, 1);
+        }
+      }
       // The vendored build does not expose THREE, so the 3D starfield below is
       // not always available; the 2D backdrop gives every build the same sky.
       drawBackdrop(document.getElementById("backdrop"));

@@ -643,6 +643,16 @@ def test_the_sky_backdrop_does_not_depend_on_the_three_namespace() -> None:
     assert call < html.index("if (THREE) {", call)
 
 
+def test_nodes_are_smooth_lit_balls_even_without_the_three_namespace() -> None:
+    """Without THREE the library's own sphere is the node: its default 8
+    segments read as a faceted blob, so the page asks for a fine mesh and
+    lights it from the side rather than straight down."""
+    html = render_concept_cloud(_timed_export())
+
+    assert ".nodeResolution(32)" in html
+    assert "light.position.set(-0.6, 0.8, 1);" in html
+
+
 def test_the_search_box_suggests_matching_concepts_as_you_type() -> None:
     """Typing lists ranked matches under the box instead of flying the camera to
     the first hit on every keystroke; a pick (click or Enter) selects. Names come

@@ -604,3 +604,245 @@ def _ids(ids: Sequence[str]) -> str:
     shown = list(ids[:5])
     suffix = f", +{len(ids) - 5}" if len(ids) > 5 else ""
     return "[" + ", ".join(shown) + suffix + "]"
+
+
+# ── regression against a recorded run (issue #957) ─────────────────────────
+
+
+@dataclass(frozen=True)
+class Regression:
+    metric: str
+    cutoff: int
+    delta: float
+
+
+@dataclass(frozen=True)
+class AgainstTest:
+    """One (model, test) scored now against the same one in the prior run."""
+
+    model_name: str
+    test_name: str
+    #: metric -> cutoff -> (prior value, current value).
+    values: Mapping[str, Mapping[int, tuple[float, float]]]
+    #: metric -> cutoff -> current minus prior.
+    deltas: Mapping[str, Mapping[int, float]]
+    delta_intervals: Mapping[str, Mapping[int, BootstrapInterval | None]]
+    moved: tuple[QueryMovement, ...]
+    #: Cutoffs that fell by more than the tolerance; always empty without one.
+    regressions: tuple[Regression, ...]
+
+
+@dataclass(frozen=True)
+class AgainstReport:
+    #: None means report only: nothing is a regression and the exit is unchanged.
+    tolerance: float | None
+    tests: tuple[AgainstTest, ...]
+    bootstrap_seed: int
+    bootstrap_samples: int
+    confidence_level: float
+
+    def regressed(self) -> bool:
+        return any(test.regressions for test in self.tests)
+
+
+def compare_against_prior(
+    prior: Sequence[RetrievalTestResult],
+    current: Sequence[RetrievalTestResult],
+    *,
+    tolerance: float | None,
+    bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
+    bootstrap_samples: int = DEFAULT_BOOTSTRAP_SAMPLES,
+    confidence_level: float = DEFAULT_CONFIDENCE_LEVEL,
+) -> AgainstReport:
+    """Line `current` up against a recorded run, test by test, with the same
+    deltas, moved queries and paired-bootstrap intervals `--compare` reports.
+
+    Every current result needs a prior one on the same golden set (by content
+    hash), the same query ids, granularity and cutoffs; otherwise the numbers
+    measure different things and the comparison is refused, never scored on
+    the intersection. A prior result with no current counterpart is ignored:
+    `--select` may evaluate fewer tests than the recorded run held."""
+    _validate_bootstrap_options(bootstrap_seed, bootstrap_samples, confidence_level)
+    if tolerance is not None and not tolerance >= 0.0:
+        raise RetrievalEvalError("--tolerance must be a number >= 0")
+    prior_by_key = {(result.model_name, result.test_name): result for result in prior}
+    tests: list[AgainstTest] = []
+    for result in current:
+        recorded = prior_by_key.get((result.model_name, result.test_name))
+        if recorded is None:
+            raise RetrievalEvalError(
+                f"--against: the recorded run has no result for test "
+                f"'{result.test_name}' on '{result.model_name}'; evaluate only "
+                "tests it recorded (--select), or record a new baseline"
+            )
+        _require_same_ground_truth(recorded, result)
+        deltas, moved = compare_results(recorded, result)
+        tests.append(
+            AgainstTest(
+                model_name=result.model_name,
+                test_name=result.test_name,
+                values={
+                    metric: {
+                        cutoff: (value, result.aggregate[metric][cutoff])
+                        for cutoff, value in by_cutoff.items()
+                    }
+                    for metric, by_cutoff in recorded.aggregate.items()
+                },
+                deltas=deltas,
+                delta_intervals=paired_bootstrap_intervals(
+                    recorded,
+                    result,
+                    seed=bootstrap_seed,
+                    samples=bootstrap_samples,
+                    confidence_level=confidence_level,
+                ),
+                moved=moved,
+                regressions=_regressions(deltas, tolerance),
+            )
+        )
+    return AgainstReport(
+        tolerance=tolerance,
+        tests=tuple(tests),
+        bootstrap_seed=bootstrap_seed,
+        bootstrap_samples=bootstrap_samples,
+        confidence_level=confidence_level,
+    )
+
+
+def _regressions(
+    deltas: Mapping[str, Mapping[int, float]], tolerance: float | None
+) -> tuple[Regression, ...]:
+    if tolerance is None:
+        return ()
+    return tuple(
+        Regression(metric, cutoff, delta)
+        for metric, by_cutoff in deltas.items()
+        for cutoff, delta in by_cutoff.items()
+        if -delta > tolerance + _UNCHANGED
+    )
+
+
+def _require_same_ground_truth(prior: RetrievalTestResult, current: RetrievalTestResult) -> None:
+    label = f"test '{current.test_name}' on '{current.model_name}'"
+    prior_ids = {query.query_id for query in prior.per_query}
+    current_ids = {query.query_id for query in current.per_query}
+    if prior_ids != current_ids:
+        gone = sorted(prior_ids - current_ids)
+        new = sorted(current_ids - prior_ids)
+        raise RetrievalEvalError(
+            f"--against: {label} scores different queries than the recorded run "
+            f"(only in the recorded run: {gone}; only now: {new}); the golden set "
+            "changed, so record a new baseline with `stel eval` before comparing"
+        )
+    if prior.golden_set_hash != current.golden_set_hash:
+        raise RetrievalEvalError(
+            f"--against: {label} has the same query ids but different golden-set "
+            "content (labels, queries or filters changed since the recorded run); "
+            "record a new baseline with `stel eval` before comparing"
+        )
+    if prior.granularity != current.granularity:
+        raise RetrievalEvalError(
+            f"--against: {label} is `granularity: {current.granularity}` now but "
+            f"`{prior.granularity}` in the recorded run"
+        )
+    prior_keys = {(m, c) for m, by in prior.aggregate.items() for c in by}
+    current_keys = {(m, c) for m, by in current.aggregate.items() for c in by}
+    if prior_keys != current_keys:
+        raise RetrievalEvalError(
+            f"--against: {label} scores different metrics or cutoffs (`at`) than the "
+            "recorded run; record a new baseline with `stel eval` before comparing"
+        )
+
+
+def format_against(report: AgainstReport) -> list[str]:
+    """One block per test: a row per metric@k with prior, current, delta and
+    interval, a `REGRESSED` marker past the tolerance, then the moved queries."""
+    tolerance = "report only" if report.tolerance is None else f"tolerance {report.tolerance:.3f}"
+    lines = [f"against the recorded run ({tolerance})"]
+    for test in report.tests:
+        lines.append(f"{test.model_name} / {test.test_name}")
+        regressed = {(r.metric, r.cutoff) for r in test.regressions}
+        for metric, by_cutoff in test.values.items():
+            for cutoff, (before, now) in by_cutoff.items():
+                interval = test.delta_intervals.get(metric, {}).get(cutoff)
+                interval_text = (
+                    f" [{interval.lower:+.3f}, {interval.upper:+.3f}]"
+                    if interval is not None
+                    else " [n/a]"
+                )
+                marker = "  REGRESSED" if (metric, cutoff) in regressed else ""
+                lines.append(
+                    f"  {f'{metric}@{cutoff}':<16}{before:.3f} -> {now:.3f} "
+                    f"({test.deltas[metric][cutoff]:+.3f}){interval_text}{marker}"
+                )
+        lines.extend(_format_against_moves(test))
+    return lines
+
+
+def _format_against_moves(test: AgainstTest) -> list[str]:
+    if not test.moved:
+        return ["  no query moved"]
+    lines = [f"  {len(test.moved)} query(ies) moved"]
+    for movement in test.moved:
+        changes = ", ".join(
+            f"{metric}@{cutoff} {delta:+.3f}"
+            for metric, by_cutoff in movement.deltas.items()
+            for cutoff, delta in by_cutoff.items()
+        )
+        lines.append(f"    {movement.query_id}: {changes}")
+        lines.append(
+            f"      ranked {_ids(movement.baseline_ranked_ids)} -> {_ids(movement.ranked_ids)}"
+        )
+    return lines
+
+
+def against_to_dict(report: AgainstReport) -> dict[str, Any]:
+    """The `against` block of `retrieval_eval.json`: no query text, only ids
+    and numbers, as the rest of the artifact."""
+    return {
+        "tolerance": report.tolerance,
+        "regressed": report.regressed(),
+        "bootstrap": {
+            "seed": report.bootstrap_seed,
+            "samples": report.bootstrap_samples,
+            "confidence_level": report.confidence_level,
+        },
+        "tests": [
+            {
+                "model": test.model_name,
+                "test": test.test_name,
+                "deltas": {
+                    metric: {str(cutoff): delta for cutoff, delta in by_cutoff.items()}
+                    for metric, by_cutoff in test.deltas.items()
+                },
+                "delta_intervals": {
+                    metric: {
+                        str(cutoff): (
+                            None
+                            if interval is None
+                            else {"lower": interval.lower, "upper": interval.upper}
+                        )
+                        for cutoff, interval in by_cutoff.items()
+                    }
+                    for metric, by_cutoff in test.delta_intervals.items()
+                },
+                "regressions": [
+                    {"metric": r.metric, "cutoff": r.cutoff, "delta": r.delta}
+                    for r in test.regressions
+                ],
+                "moved_queries": [
+                    {
+                        "query_id": m.query_id,
+                        "baseline_ranked_ids": list(m.baseline_ranked_ids),
+                        "ranked_ids": list(m.ranked_ids),
+                        "deltas": {
+                            metric: {str(c): d for c, d in by_cutoff.items()}
+                            for metric, by_cutoff in m.deltas.items()
+                        },
+                    }
+                    for m in test.moved
+                ],
+            }
+            for test in report.tests
+        ],
+    }

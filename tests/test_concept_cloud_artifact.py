@@ -748,7 +748,7 @@ def test_the_source_button_is_gated_on_a_same_origin_probe() -> None:
     whether anything is serving it first."""
     html = render_concept_cloud(_sourced_export())
     assert "function probeSource()" in html
-    assert '"/_stel/source/health"' in html
+    assert 'SOURCE_BASE + "/health"' in html
     # The renderer returns nothing at all until the probe has answered.
     assert 'if (!sourceReady || node.kind !== "concept") return "";' in html
     assert 'class="srcbtn">Show me a sentence' in html

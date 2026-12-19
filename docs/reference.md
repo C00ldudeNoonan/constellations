@@ -455,7 +455,7 @@ stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
-stel ui [--port N]                                       # read-only loopback operator view of target/ (no warehouse connection, runs nothing)
+stel ui [--port N] [--sentences]                         # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
@@ -7724,7 +7724,7 @@ run results under `target-path`:
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
 - **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
-  8765, `--port` is the only option), served through the same `stel.loopback` core
+  8765; `--port` and `--sentences` are the only options), served through the same `stel.loopback` core
   as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
   `/plan.html` (`plan.json`) and `/pending.html` (`pending.json`); the docs
@@ -7749,8 +7749,25 @@ run results under `target-path`:
   otherwise the list says why, and a linked file or directory is refused. The
   map page is sent with a `Content-Security-Policy` that lets it run its own
   inline script and talk only to this server, so it cannot load anything from
-  another origin. "Show me a sentence" does not appear here: that needs
-  `concept-cloud --serve`.
+  another origin. "Show me a sentence" does not appear here unless you pass
+  `--sentences` (below), or serve the map with `concept-cloud --serve`.
+
+  **`stel ui --sentences`** mounts the ADR-0031 sentence endpoint for the maps
+  that carry a context model (exported with `--context-model`). It is off by
+  default, and the cost is the reason: it builds the project's governed
+  `ContextService` (reading the profile and the warehouse or index, failing at
+  startup on a credential error) and every click writes a query-log row naming
+  `stel concept-cloud` as the client. Without the flag
+  `/star_map/<name>/_stel/source` and `/star_map/<name>/_stel/source/health` are
+  ordinary 404s and the viewer shows no button. With it, a map's page asks the
+  paths under its own name, so each map is answered through its own bundle and
+  model; the ADR-0031 rules hold unchanged: loopback only, `Host` and `Origin`
+  checked, the lookup answers only `Sec-Fetch-Site: same-origin`, no CORS
+  header, a concept id that is not on the map is a 404 and never a query, and no
+  sentence is written into the artifact. A map whose model this project does not
+  serve, or that was exported without one, answers 404 and shows no button. Maps
+  exported before this flag existed ask the old root paths: re-run
+  `stel concept-cloud` to get the button in the UI (ADR-0079).
 
   `/live.html` (and `/api/live`) follows the newest file under `target/runs/`,
   so a `stel run` or `stel build` started in another terminal shows up without a

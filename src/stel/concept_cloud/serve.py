@@ -98,6 +98,41 @@ def _resolve_mode(
     )
 
 
+def _model_of(export: ConceptCloudExport) -> str:
+    if export.source_access is None:
+        raise ConceptCloudServeError(
+            "This bundle declares no context model, so there is no source to "
+            "reach. Re-export with `--context-model <model>`."
+        )
+    return export.source_access.model
+
+
+def endpoint_for(export: ConceptCloudExport, service: ContextService) -> _Endpoint:
+    """The endpoint one bundle's concepts are answered through.
+
+    The bundle names a context model but does not promise it exists (see
+    `SourceAccess`): the viewer may be served against a different target from
+    the one it was exported from. Checking here means a typo or a wrong target
+    fails with the available names, not on a reader's first click.
+    """
+    model = _model_of(export)
+    catalog = service.catalog
+    resource = catalog.get(model)
+    if resource is None:
+        available = ", ".join(sorted(item.name for item in catalog.all())) or "(none)"
+        raise ConceptCloudServeError(
+            f"The bundle names context model '{model}', which this project "
+            f"does not serve. Available context models: {available}"
+        )
+    return _Endpoint(
+        service=service,
+        model=model,
+        mode=_resolve_mode(resource.modes, model=model),
+        declared=declared_labels(catalog.vocabularies),
+        displays={c.canonical_id: c.display for c in export.concepts},
+    )
+
+
 def _prepare(
     export: ConceptCloudExport,
     *,
@@ -105,43 +140,69 @@ def _prepare(
     target: str | None,
     profiles_dir: Path | None,
 ) -> tuple[_Endpoint, ContextService]:
-    """Verify the bundle and the project agree, before the socket opens.
-
-    The bundle names a context model but does not promise it exists (see
-    `SourceAccess`): the viewer may be served against a different target from
-    the one it was exported from. Checking here means a typo or a wrong target
-    fails at startup with the available names, not on a reader's first click.
-    """
-    if export.source_access is None:
-        raise ConceptCloudServeError(
-            "This bundle declares no context model, so there is no source to "
-            "reach. Re-export with `--context-model <model>`."
-        )
-    model = export.source_access.model
+    """Verify the bundle and the project agree, before the socket opens."""
+    _model_of(export)  # before a project loads: a bundle with no model cannot be served
     with ExitStack() as startup:
         service = ContextService.from_project(
             project_dir, target=target, profiles_dir=profiles_dir
         )
         startup.callback(service.close)
-        catalog = service.catalog
-        resource = catalog.get(model)
-        if resource is None:
-            available = ", ".join(sorted(item.name for item in catalog.all())) or "(none)"
-            raise ConceptCloudServeError(
-                f"The bundle names context model '{model}', which this project "
-                f"does not serve. Available context models: {available}"
-            )
-        endpoint = _Endpoint(
-            service=service,
-            model=model,
-            mode=_resolve_mode(resource.modes, model=model),
-            declared=declared_labels(catalog.vocabularies),
-            displays={c.canonical_id: c.display for c in export.concepts},
-        )
+        endpoint = endpoint_for(export, service)
         # Surface credential errors at startup, before the first click (#365).
         service.warm_up()
         startup.pop_all()
     return endpoint, service
+
+
+def answer_health(handler: LoopbackHandler, endpoint: _Endpoint) -> None:
+    handler.send_json(HTTPStatus.OK, {"ok": True, "model": endpoint.model})
+
+
+def answer_sentence(
+    handler: LoopbackHandler, endpoint: _Endpoint, query: Mapping[str, list[str]]
+) -> None:
+    """Answer one `?concept=<id>` lookup. The caller has checked the origin.
+
+    Shared by `--serve` and `stel ui --sentences`, so the two cannot disagree on
+    what a lookup accepts or reveals.
+    """
+    concepts = query.get("concept", ())
+    if len(concepts) != 1:
+        handler.refuse(HTTPStatus.BAD_REQUEST, "pass exactly one `concept` id")
+        return
+    canonical_id = concepts[0]
+    if canonical_id not in endpoint.displays:
+        handler.refuse(HTTPStatus.NOT_FOUND, "no such concept in this bundle")
+        return
+    # The error boundary for a click: `ContextService` already turns a
+    # refusal into a sanitized `ToolError`, and `SentenceUnavailable`
+    # carries that pair through. Anything else is a defect and is
+    # reported as one without its text, which may name a relation or
+    # a credential.
+    try:
+        sentence = endpoint.sentence(canonical_id)
+    except SentenceUnavailable as refusal:
+        handler.send_json(
+            HTTPStatus.OK,
+            {"error": {"code": refusal.code, "message": refusal.message}},
+        )
+        return
+    except Exception:
+        log.exception("concept-cloud sentence lookup failed")
+        handler.send_json(
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            {
+                "error": {
+                    "code": "internal",
+                    "message": "The sentence lookup failed; see the server log.",
+                }
+            },
+        )
+        return
+    handler.send_json(
+        HTTPStatus.OK,
+        {"sentence": sentence.as_payload()} if sentence else {"sentence": None},
+    )
 
 
 def _handler_class(endpoint: _Endpoint, html: bytes) -> type[LoopbackHandler]:
@@ -156,7 +217,7 @@ def _handler_class(endpoint: _Endpoint, html: bytes) -> type[LoopbackHandler]:
                 self.send_body(HTTPStatus.OK, "text/html; charset=utf-8", html)
                 return
             if parsed.path == _HEALTH_PATH:
-                self.send_json(HTTPStatus.OK, {"ok": True, "model": endpoint.model})
+                answer_health(self, endpoint)
                 return
             if parsed.path == _SOURCE_PATH:
                 if self.require_same_origin_fetch():
@@ -166,43 +227,7 @@ def _handler_class(endpoint: _Endpoint, html: bytes) -> type[LoopbackHandler]:
             self.refuse(HTTPStatus.NOT_FOUND, "no such path")
 
         def _serve_sentence(self, query: Mapping[str, list[str]]) -> None:
-            concepts = query.get("concept", ())
-            if len(concepts) != 1:
-                self.refuse(HTTPStatus.BAD_REQUEST, "pass exactly one `concept` id")
-                return
-            canonical_id = concepts[0]
-            if canonical_id not in endpoint.displays:
-                self.refuse(HTTPStatus.NOT_FOUND, "no such concept in this bundle")
-                return
-            # The error boundary for a click: `ContextService` already turns a
-            # refusal into a sanitized `ToolError`, and `SentenceUnavailable`
-            # carries that pair through. Anything else is a defect and is
-            # reported as one without its text, which may name a relation or
-            # a credential.
-            try:
-                sentence = endpoint.sentence(canonical_id)
-            except SentenceUnavailable as refusal:
-                self.send_json(
-                    HTTPStatus.OK,
-                    {"error": {"code": refusal.code, "message": refusal.message}},
-                )
-                return
-            except Exception:
-                log.exception("concept-cloud sentence lookup failed")
-                self.send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {
-                        "error": {
-                            "code": "internal",
-                            "message": "The sentence lookup failed; see the server log.",
-                        }
-                    },
-                )
-                return
-            self.send_json(
-                HTTPStatus.OK,
-                {"sentence": sentence.as_payload()} if sentence else {"sentence": None},
-            )
+            answer_sentence(self, endpoint, query)
 
     return _Handler
 

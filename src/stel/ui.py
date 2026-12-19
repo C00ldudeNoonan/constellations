@@ -16,6 +16,8 @@ live run page is different: elapsed and quiet time move when no file does, so
 A star map is served as `stel concept-cloud` wrote it into `target/star_map/`,
 and only beside a bundle that validates (`star_map.py`). The UI never runs the
 export.
+
+Imports of the context service are lazy: only `--sentences` pays for them.
 """
 from __future__ import annotations
 
@@ -25,8 +27,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any
-from urllib.parse import ParseResult, unquote
+from typing import TYPE_CHECKING, Any
+from urllib.parse import ParseResult, parse_qs, unquote
 
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescape
 
@@ -38,7 +40,6 @@ from .loopback import (
     LoopbackHandler,
     LoopbackServer,
     StaticTree,
-    bind_loopback,
     serve_until_interrupted,
 )
 from .manifest import MANIFEST_FILENAME, RUN_RESULTS_FILENAME
@@ -53,6 +54,9 @@ from .star_map import (
     read_star_map,
     stamps,
 )
+
+if TYPE_CHECKING:
+    from .mcp_server.service import ContextService
 
 _TEMPLATES = Path(__file__).parent / "templates"
 _STATIC_DIR = _TEMPLATES / "ui" / "static"
@@ -72,6 +76,9 @@ _MODEL_PAGE = re.compile(r"/model_([^/]+)\.html")
 _MODEL_API = re.compile(r"/api/models/([^/]+)")
 _STAR_MAP_PAGE = re.compile(r"/star_map/([^/]+)\.html")
 _STAR_MAP_API = re.compile(r"/api/star_maps/([^/]+)")
+# The sentence endpoint of one map, which is how a request names its map: the
+# viewer asks the path of the page it was served at (ADR-0079).
+_STAR_MAP_SOURCE = re.compile(r"/star_map/([^/]+)/_stel/source(/health)?")
 
 # A star map is one self-contained page that draws bundle text. It may run its
 # own inline script and talk to this server, and load nothing from anywhere else
@@ -183,7 +190,9 @@ def _jinja_env() -> Environment:
     )
 
 
-def _ui_handler(state: UiState, static: StaticTree) -> type[LoopbackHandler]:
+def _ui_handler(
+    state: UiState, static: StaticTree, sentences: ContextService | None
+) -> type[LoopbackHandler]:
     env = _jinja_env()
 
     class _Handler(LoopbackHandler):
@@ -197,7 +206,7 @@ def _ui_handler(state: UiState, static: StaticTree) -> type[LoopbackHandler]:
                 elif path.startswith("/api/"):
                     self._api(path)
                 else:
-                    self._page(path)
+                    self._page(path, parsed.query)
             except UiError as error:
                 self.refuse(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
 
@@ -210,10 +219,18 @@ def _ui_handler(state: UiState, static: StaticTree) -> type[LoopbackHandler]:
                 return
             self.send_json(HTTPStatus.OK, payload)
 
-        def _page(self, path: str) -> None:
+        def _page(self, path: str, query: str) -> None:
             map_match = _STAR_MAP_PAGE.fullmatch(path)
             if map_match is not None:
                 self._star_map(unquote(map_match.group(1)))
+                return
+            source_match = _STAR_MAP_SOURCE.fullmatch(path)
+            if source_match is not None and sentences is not None:
+                self._source(
+                    unquote(source_match.group(1)),
+                    query,
+                    health=bool(source_match.group(2)),
+                )
                 return
             page = _page_context(state, path)
             if page is None:
@@ -224,6 +241,38 @@ def _ui_handler(state: UiState, static: StaticTree) -> type[LoopbackHandler]:
                 ui_project=state.project_name, ui_token=state.status()["token"], **context
             )
             self.send_body(HTTPStatus.OK, "text/html; charset=utf-8", body.encode("utf-8"))
+
+        def _source(self, name: str, query: str, *, health: bool) -> None:
+            # Imported here: only an operator who asked for sentences pays for
+            # the context service and the catalog.
+            from .concept_cloud.serve import (
+                ConceptCloudServeError,
+                answer_health,
+                answer_sentence,
+                endpoint_for,
+            )
+
+            assert sentences is not None
+            # The page and health probe are open to `none`, as in ADR-0031; the
+            # lookup is not, since it reads the warehouse and writes a query-log
+            # row as the operator.
+            if not health and self.require_same_origin_fetch():
+                return
+            found = state.star_map(name)
+            if found is None:
+                self.refuse(HTTPStatus.NOT_FOUND, "no such star map")
+                return
+            try:
+                endpoint = endpoint_for(found.bundle, sentences)
+            except ConceptCloudServeError:
+                # Same answer as a path that does not exist, so the viewer shows
+                # no affordance for a map whose model this project does not serve.
+                self.refuse(HTTPStatus.NOT_FOUND, "no sentence source for this star map")
+                return
+            if health:
+                answer_health(self, endpoint)
+            else:
+                answer_sentence(self, endpoint, parse_qs(query))
 
         def _star_map(self, name: str) -> None:
             found = state.star_map(name)
@@ -338,8 +387,39 @@ def _model_names(state: UiState) -> set[str]:
     return {m["name"] for m in manifest["models"]} if manifest else set()
 
 
-def ui_server(project_dir: Path, *, port: int) -> LoopbackServer:
-    """Bind the UI on loopback. Reads the project config, opens no warehouse."""
+class _UiServer(LoopbackServer):
+    """The UI's server, which owns the `ContextService` it was given."""
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        handler: type[LoopbackHandler],
+        service: ContextService | None,
+    ) -> None:
+        super().__init__(address, handler)
+        self._service = service
+
+    def server_close(self) -> None:
+        super().server_close()
+        # Flushes the query log the clicks wrote (issue #528).
+        if self._service is not None:
+            self._service.close()
+            self._service = None
+
+
+def ui_server(
+    project_dir: Path,
+    *,
+    port: int,
+    sentences: bool,
+    target: str | None = None,
+    profiles_dir: Path | None = None,
+) -> LoopbackServer:
+    """Bind the UI on loopback. Reads the project config, opens no warehouse
+    unless `sentences` is set, which builds the governed `ContextService` (ADR-0079).
+
+    `target` and `profiles_dir` only matter with `sentences`.
+    """
     project, _, _ = load_project(project_dir)
     target_dir = resolve_within_project(
         project.target_path, project_dir, surface="The target directory"
@@ -347,13 +427,37 @@ def ui_server(project_dir: Path, *, port: int) -> LoopbackServer:
     if not target_dir.is_dir():
         raise UiError(f"No {target_dir}. Run `stel compile` first.")
     state = UiState(project_name=project.name, target_dir=target_dir)
-    return bind_loopback(_ui_handler(state, StaticTree(_STATIC_DIR)), port)
+    handler_for = _ui_handler
+    static = StaticTree(_STATIC_DIR)
+    if not sentences:
+        return _UiServer((LOOPBACK_HOST, port), handler_for(state, static, None), None)
+    from .mcp_server.service import ContextService
+
+    service = ContextService.from_project(project_dir, target=target, profiles_dir=profiles_dir)
+    try:
+        # Credential errors surface now, not on a reader's first click (#365).
+        service.warm_up()
+        return _UiServer((LOOPBACK_HOST, port), handler_for(state, static, service), service)
+    except BaseException:
+        service.close()
+        raise
 
 
-def serve_ui(project_dir: Path, *, port: int) -> None:
+def serve_ui(
+    project_dir: Path,
+    *,
+    port: int,
+    sentences: bool,
+    target: str | None,
+    profiles_dir: Path | None,
+) -> None:
     """Serve the operator UI on loopback. Blocking; Ctrl-C to stop."""
-    httpd = ui_server(project_dir, port=port)
+    httpd = ui_server(
+        project_dir, port=port, sentences=sentences, target=target, profiles_dir=profiles_dir
+    )
+    note = "; sentences on, reads the warehouse and writes the query log" if sentences else ""
     serve_until_interrupted(
         httpd,
-        f"stel ui at http://{LOOPBACK_HOST}:{httpd.server_port}/  (read-only; Ctrl-C to stop)",
+        f"stel ui at http://{LOOPBACK_HOST}:{httpd.server_port}/  "
+        f"(read-only{note}; Ctrl-C to stop)",
     )

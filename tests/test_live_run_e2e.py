@@ -70,7 +70,7 @@ def project(tmp_path: Path) -> Path:
 @pytest.fixture
 def live(project: Path) -> Iterator[Callable[[], tuple[dict[str, Any] | None, str]]]:
     """The UI, served before the run starts: (`/api/live`'s run, `/live.html`)."""
-    httpd = ui_server(project, port=0)
+    httpd = ui_server(project, port=0, sentences=False)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
 

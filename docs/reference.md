@@ -147,6 +147,14 @@ not published before its judge fails.
 | `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`. Deterministic, no API.                      |
 | `llm`      | `*.txt`/`*.md`    | Registered inference provider → structured fields. Provider, model, and protected credential reference come from the active profile. |
 
+A document its parser cannot read is reported by type and position, never by
+its content: a PDF pypdf rejects fails with `UnreadablePdfError: pypdf could not
+parse the PDF (PdfReadError)` (pypdf's exception type in the parentheses), and
+invalid frontmatter warns `Invalid frontmatter YAML (ScannerError) at line 2,
+column 20`, counting lines in the file with the opening `---` as line 1. pypdf's
+own log records quote the file too and are discarded. The parser's native
+message is available only through `--diagnostics-file`.
+
 Add a new backend by inheriting from `BaseBackend`, defining a strict Pydantic
 option model, and decorating it with `@register(options_model=...)`. Bare
 `@register` remains a pass-through compatibility path for existing third-party

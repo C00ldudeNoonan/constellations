@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,20 @@ from ..optional_dependencies import (
 from .base import BaseBackend, ExtractionResult
 from .options import PdfBackendOptions
 from .registry import register
+
+
+class UnreadablePdfError(Exception):
+    """pypdf could not parse a document.
+
+    The message names pypdf's exception type and nothing else: pypdf's own
+    messages quote the bytes it choked on (``Invalid Elementary Object``
+    carries the next 64 bytes of the file), and this text is what lands in
+    ``run_results.json`` and the CLI's error line (issue #968). The native
+    exception stays on ``__cause__`` for ``--diagnostics-file``.
+    """
+
+    def __init__(self, native: BaseException) -> None:
+        super().__init__(f"pypdf could not parse the PDF ({type(native).__name__})")
 
 
 @register(options_model=PdfBackendOptions)
@@ -46,13 +61,22 @@ class PdfBackend(BaseBackend):
         page_separator = options.get("page_separator", "\n\n")
 
         warnings: list[str] = []
-        reader = _pypdf().PdfReader(str(path))
+        pypdf = _pypdf()
+        try:
+            reader = pypdf.PdfReader(str(path))
+            page_objects = list(reader.pages)
+            metadata = dict(reader.metadata or {}) if include_metadata else {}
+        except OSError:
+            raise
+        except Exception as e:
+            raise UnreadablePdfError(e) from e
         pages: list[str] = []
-        for i, page in enumerate(reader.pages):
+        for i, page in enumerate(page_objects):
             try:
                 text = page.extract_text() or ""
             except Exception as e:
-                warnings.append(f"page {i}: extraction failed: {e}")
+                # Type only, for the reason UnreadablePdfError gives.
+                warnings.append(f"page {i}: extraction failed ({type(e).__name__})")
                 text = ""
             pages.append(text)
 
@@ -80,13 +104,30 @@ class PdfBackend(BaseBackend):
         if include_page_count:
             fields["page_count"] = len(pages)
         if include_metadata:
-            md: dict[Any, Any] = dict(reader.metadata or {})
-            fields["pdf_metadata"] = {str(k): str(v) for k, v in md.items()}
+            fields["pdf_metadata"] = {str(k): str(v) for k, v in metadata.items()}
 
         return ExtractionResult(fields=fields, warnings=warnings)
 
 
 def _pypdf() -> Any:
-    return import_optional_dependency(
+    module = import_optional_dependency(
         "pypdf", extra="pdf", feature="PDF extraction"
     )
+    _silence_pypdf_logging()
+    return module
+
+
+def _silence_pypdf_logging() -> None:
+    """Drop pypdf's log records rather than let them reach stderr (issue #968).
+
+    pypdf logs what it repaired in a malformed file, and the message quotes the
+    file: an unsupported font encoding is reported by the name the document
+    gave it. Nothing in stel configures the root logger, so those records fell
+    through to Python's last-resort handler and printed on the CLI's stderr.
+    A ``NullHandler`` with propagation off discards them whoever else has
+    configured logging; idempotent, so every call can make it.
+    """
+    pypdf_logger = logging.getLogger("pypdf")
+    pypdf_logger.propagate = False
+    if not any(isinstance(h, logging.NullHandler) for h in pypdf_logger.handlers):
+        pypdf_logger.addHandler(logging.NullHandler())

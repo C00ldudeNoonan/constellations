@@ -141,10 +141,10 @@ not published before its judge fails.
 | Backend    | Reads             | Notes                                                                                     |
 |------------|-------------------|-------------------------------------------------------------------------------------------|
 | `json`     | `*.json`          | Projects keys per `options.fields`. Deterministic, no API.                                |
-| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Deterministic, no API.                 |
+| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Invalid or cyclic frontmatter is dropped with a warning. Deterministic, no API. |
 | `pdf`      | `*.pdf`           | Per-page text via pypdf. Warns on empty extracts (likely scanned). Deterministic, no API. |
 | `html`     | `*.html`/`*.htm`  | Body text + CSS selectors + OpenGraph/meta via BeautifulSoup. Deterministic, no API.      |
-| `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`. Deterministic, no API.                      |
+| `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`; a raw 8-bit header byte reads as U+FFFD. Deterministic, no API. |
 | `llm`      | `*.txt`/`*.md`    | Registered inference provider → structured fields. Provider, model, and protected credential reference come from the active profile. |
 
 Add a new backend by inheriting from `BaseBackend`, defining a strict Pydantic

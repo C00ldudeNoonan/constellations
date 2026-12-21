@@ -65,7 +65,8 @@ cost.
 
 Splitting would rank better and read better. It is deferred to its own issue
 under ALE-1124, because the tests and in-document anchors that point into the
-single file would all move with it.
+single file would all move with it. (Done at build time instead: see
+Amendments.)
 
 ## Consequences
 
@@ -92,3 +93,23 @@ single file would all move with it.
 * The first strict build of the unchanged `docs/` found one broken link. It
   was in `adr/0000-template.md`, whose `nnnn-slug.md` placeholder is meant to
   be broken, so the template is excluded from the site.
+
+## Amendments
+
+- **#976 (ALE-1126) — the reference is served one page per section, cut at
+  build time.** `docs/reference.md` stays one file, because the tests read it
+  and its links are written against its anchors. The hook cuts it at each
+  `## ` heading into pages under `reference/`, raises each page's headings one
+  level so the section's heading is the page title, puts what precedes the
+  first section on an overview at `reference/` with a list of the sections, and
+  expands the `Reference` nav entry into those pages. A link to
+  `reference.md#anchor`, from anywhere including the reference itself, goes
+  to the page that holds that heading. The hook computes heading ids the way
+  the toc extension does, once over the single file (the ids links use) and
+  once per page (the ids the site has), so a repeated heading's `_1` suffix
+  is mapped too. Splitting the file in the repository was the alternative; it
+  would move every test and anchor for a gain only the site sees. Two
+  consequences: `docs/reference/` is reserved for the generated pages, and the
+  build stops if a real file appears there; and a heading id the hook does
+  not reproduce (an explicit `{#id}`, say) makes the strict build fail on the
+  links to it rather than send them somewhere wrong.

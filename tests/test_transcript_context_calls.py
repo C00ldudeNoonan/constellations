@@ -373,3 +373,37 @@ def test_an_unhashable_schema_marker_is_not_a_context_call(tmp_path: Path) -> No
         document = build_document(session)
         assert document is not None
         assert document.exchanges[0].context_calls == ()
+
+
+def test_a_value_not_shaped_like_an_id_is_not_kept(tmp_path: Path) -> None:
+    """Ids are the only values copied out of a result body, so anything that is
+    not a 32-hex id is result text and is dropped with the body (issue #972).
+    The row still came back, so the call is not a zero result."""
+    response = json.loads(_context_response(_CTX_A))
+    response["results"].append(
+        {"context_id": "secret pasted into a row", "chunk_id": "C" * 32}
+    )
+    call, document = _only_call(tmp_path, _session(result=json.dumps(response)))
+    assert call.returned_context_ids == (_CTX_A,)
+    assert call.returned_chunk_ids == (_CHUNK_A,)
+
+    only_bad = {"schema_version": "mcp_context/v2", "results": [{"context_id": "x"}]}
+    call, document = _only_call(tmp_path, _session(result=json.dumps(only_bad)))
+    assert call.returned_context_ids == ()
+    assert call.zero_results is False
+    assert "secret pasted" not in document.model_dump_json()
+
+
+def test_an_unknown_error_code_is_recorded_as_unknown(tmp_path: Path) -> None:
+    """An error code outside `MCPErrorCode` is free text from the result body,
+    so it lands as `unknown` rather than verbatim (issue #972)."""
+    response = json.dumps(
+        {
+            "schema_version": "mcp_context/v2",
+            "results": [],
+            "error": {"code": "token=abc123 leaked", "message": "m"},
+        }
+    )
+    call, document = _only_call(tmp_path, _session(result=response))
+    assert call.error_code == "unknown"
+    assert "abc123" not in document.model_dump_json()

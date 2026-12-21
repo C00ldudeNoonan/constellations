@@ -235,6 +235,8 @@ third-party projects or sensitive documents.
 
 ## Documentation
 
+The docs are published at **https://c00ldudenoonan.github.io/constellations/**, with search.
+
 - **[Full reference](docs/reference.md)** — every backend, command, config block,
   and the roadmap.
 - **[Contributing](CONTRIBUTING.md)** — how to add a backend, test, or

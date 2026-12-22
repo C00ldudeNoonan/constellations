@@ -4924,7 +4924,6 @@ The first publish after upgrading recomputes that older stamp to prove the
 configuration is unchanged and rewrites it in place. Rows are untouched: there
 is no rebuild, no re-embed, and nothing to run by hand.
 
-#
 ### Segmented search groups
 
 One search index over a corpus too large to publish whole can be split into

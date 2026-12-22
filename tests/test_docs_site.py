@@ -342,7 +342,11 @@ def _repository(tmp_path: Path, nav: list[Any] | None = None) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
     shutil.copyfile(ROOT / "README.md", root / "README.md")
-    shutil.copytree(ROOT / "docs", root / "docs", ignore=shutil.ignore_patterns("research", "private", "_scratch"))
+    shutil.copytree(
+        ROOT / "docs",
+        root / "docs",
+        ignore=shutil.ignore_patterns(*docs_site.EXCLUDED_DIRS),
+    )
     config = yaml.safe_load((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))
     if nav is not None:
         config["nav"] = nav
@@ -361,7 +365,8 @@ def test_staging_writes_the_site_as_the_nav_expects(tmp_path: Path) -> None:
     assert count == len(staged)
     # The README is the home page, with its links rewritten for the site.
     home = (out / "index.md").read_text(encoding="utf-8")
-    assert home == _rewrite((ROOT / "README.md").read_text(encoding="utf-8"), "README.md", "index.md")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert home == _rewrite(readme, "README.md", "index.md")
     # The reference is its split pages, and not the single file.
     assert "reference.md" not in staged
     assert {page.src_uri for page in SPLIT.pages} <= staged

@@ -368,19 +368,23 @@ rejected alternative is just the code.
 
 ## The docs site
 
-The site at https://c00ldudenoonan.github.io/constellations/ is built from
-`docs/` and the README (ADR-0080). Write links as they work on GitHub;
-`scripts/docs_site.py` rewrites them for the site. Preview it with:
+The site at https://c00ldudenoonan.github.io/constellations/ is built by
+Zensical from `docs/` and the README (ADR-0080). Write links as they work on
+GitHub. `scripts/docs_site.py` stages a copy in `build/docs-site/` with them
+rewritten for the site, and Zensical builds that copy. Preview it with:
 
 ```bash
 uv sync --only-group docs --locked
-uv run --no-sync mkdocs serve
+uv run --no-sync python scripts/docs_site.py   # again after each edit
+uv run --no-sync zensical serve
 uv sync --all-extras --dev --locked   # back to the dev environment afterwards
 ```
 
-The docs workflow builds every PR that touches the docs in strict mode, so a
-broken link fails review. A file left off the site goes in `exclude_docs` in
-`mkdocs.yml` and in `GITHUB_ONLY` in the hook, so links to it go to GitHub.
+`zensical serve` watches the staged copy, not `docs/`, so rerun the staging
+step to see an edit. The docs workflow stages and builds every PR that touches
+the docs in strict mode, so a broken link or anchor fails review. A folder or
+file left off the site goes in `EXCLUDED_DIRS` or `GITHUB_ONLY` in
+`scripts/docs_site.py`; links to such a file go to GitHub.
 
 `docs/reference.md` is served as one page per `## ` section, cut at build
 time, so a new top-level section is a new page. Give it an entry in the
@@ -388,7 +392,7 @@ time, so a new top-level section is a new page. Give it an entry in the
 belongs to: Get started, How-to guides, Reference or Concepts. The build fails,
 naming the page, if a section has no entry, has two, or an entry names a
 section that no longer exists (after a heading is renamed, say). Link
-to its headings as `reference.md#anchor`, as on GitHub; the hook sends the link
+to its headings as `reference.md#anchor`, as on GitHub; staging sends the link
 to the right page. `docs/reference/` is reserved for those pages.
 
 ## Commit style

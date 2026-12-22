@@ -107,14 +107,14 @@ Amendments.)
   MkDocs 1.x itself is frozen (1.6.1, 2024-08-30). The docs workflow silences
   Material's advisory with `NO_MKDOCS_2_WARNING`. Move to Zensical before May
   2027, using the pre-build step described above, or sooner if Zensical starts
-  running hooks.
+  running hooks. (Done: see the #981 amendment.)
 * **Nothing audits the `docs` group.** CI's `pip-audit` covers the dev
   environment, which does not include it, and the docs workflow does not run
   `pip-audit`. The group ships nothing to users, and the site is static.
 * **A file excluded from the site must be listed twice:** in `exclude_docs` in
   `mkdocs.yml`, and in `GITHUB_ONLY` in `scripts/docs_site.py`. The second
   sends its links to GitHub. Forget it, and the strict build passes while the
-  link 404s on the site.
+  link 404s on the site. (Now one list: see the #981 amendment.)
 * **Publishing needs one repository setting:** GitHub Pages must use "GitHub
   Actions" as its source.
 
@@ -169,3 +169,29 @@ Amendments.)
   otherwise build into a page no menu reaches. Phase 1 of ALE-1129 moves no
   content. A section that mixes kinds sits where most of it belongs until
   later phases split it.
+- **#981 (ALE-1133) — Zensical builds the site from a staged copy; MkDocs
+  and Material are gone.** Material for MkDocs reaches end of life on
+  2027-05-05, and Zensical, its successor, does not run MkDocs hooks.
+  `scripts/docs_site.py` is now a script that runs before the build instead
+  of a hook: `stage()` writes the site's Markdown to `build/docs-site/`, which
+  `mkdocs.yml` names as `docs_dir`. The staged copy contains:
+  * the README as `index.md`;
+  * the reference split into its pages;
+  * every other page under `docs/`, except those kept off the site;
+  * every link rewritten as before.
+
+  The nav check and the reserved `docs/reference/` folder are checked before
+  anything is written, so a failure leaves no partial copy. `zensical build
+  --strict` reports a missing page or anchor as a warning with file and line,
+  and strict mode fails on it.
+
+  The copy is generated, ignored by git, and replaced on every run, so the
+  Markdown in the repository is still the only source. The alternative this
+  ADR rejected was a fork kept in git, not a build product. Consequences:
+  * `exclude_docs` is gone from `mkdocs.yml`. The folders and files kept off
+    the site are listed once, in `EXCLUDED_DIRS` and `GITHUB_ONLY`.
+  * "Edit this page" links are dropped. A staged page has no file of its own
+    to edit, and the theme shows no edit button by default.
+  * The `docs` group is `zensical` alone. It is still pre-1.0, so it is
+    pinned below 0.2. Its PyYAML dependency is what `stage()` uses to read the
+    nav.

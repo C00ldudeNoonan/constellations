@@ -13,11 +13,12 @@ HTTP POSTs for streamable-http, an event stream plus POSTs for SSE. None of
 them imports `mcp`: a test written against the SDK's client would move with
 the SDK and could not tell the upgrade it was guarding had changed anything.
 
-What is pinned is what an operator documents (docs/mcp.md) or a client reads:
-the five tool names, each tool's argument and result contract, the shape of the
-`mcp_context/v2` responses, the refusals at the HTTP boundary, the OAuth
-discovery document, and the client identity a query-log row records. What is
-not pinned is the SDK's own wording: `serverInfo.version` is the SDK's version
+What is pinned is what an operator documents (docs/mcp.md and
+docs/mcp-reference.md) or a client reads: the five tool names, each tool's
+argument and result contract, the shape of the `mcp_context/v2` responses,
+the refusals at the HTTP boundary, the OAuth discovery document, and the
+client identity a query-log row records. What is not pinned is the SDK's own
+wording: `serverInfo.version` is the SDK's version
 and a validation message is pydantic's, so neither is asserted.
 
 No live credentials are involved. Tokens are signed with a throwaway RSA key

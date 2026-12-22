@@ -41,3 +41,6 @@ dist/
 target/
 examples/**/data/
 examples/**/target/
+
+# The docs site build (mkdocs build), ADR-0080.
+/site/

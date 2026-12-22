@@ -1,4 +1,4 @@
-"""The docs site's link rewriting and reference split (issues #974, #976, ADR-0080).
+"""The docs site's link rewriting and reference split (issues #974, #976, #978, ADR-0080).
 
 `scripts/docs_site.py` lets the Markdown under `docs/` stay written for GitHub
 while the site serves it. If a rewrite is wrong, a link breaks on the site and
@@ -13,10 +13,13 @@ import importlib.util
 import re
 import sys
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB = "https://github.com/C00ldudeNoonan/constellations"
@@ -275,16 +278,79 @@ def test_every_link_to_the_reference_names_a_heading_it_has() -> None:
     assert not missing
 
 
-def test_the_nav_lists_the_reference_pages_where_mkdocs_yml_names_the_reference() -> None:
-    nav = [{"Home": "index.md"}, {"Reference": "reference.md"}, {"Guides": [{"MCP": "mcp.md"}]}]
-    expanded = docs_site.expand_nav(nav, SPLIT)
-    assert expanded[0] == nav[0] and expanded[2] == nav[2]
-    reference = expanded[1]["Reference"]
-    assert reference[0] == {"Overview": "reference/index.md"}
-    assert [next(iter(item.values())) for item in reference[1:]] == [
-        page.src_uri for page in SPLIT.sections
+def _mkdocs_nav() -> list[object]:
+    return yaml.safe_load((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))["nav"]
+
+
+def _nav_of_every_page() -> list[object]:
+    return [{"Home": "index.md"}, {"Reference": [page.src_uri for page in SPLIT.pages]}]
+
+
+def test_the_site_nav_places_every_reference_page_exactly_once() -> None:
+    """mkdocs.yml files each split page by topic (#978); the hook checks it at
+    build time, and this checks it without the docs dependency group."""
+    assert docs_site.check_nav(_mkdocs_nav(), SPLIT) == []
+
+
+def test_the_site_nav_is_organized_by_diataxis() -> None:
+    """ALE-1129: learn, do, look up, understand, then the project's own pages."""
+    tops = [next(iter(entry)) for entry in _mkdocs_nav() if isinstance(entry, dict)]
+    assert tops == [
+        "Home",
+        "Get started",
+        "How-to guides",
+        "Reference",
+        "Concepts",
+        "Decisions",
+        "Contributing",
     ]
-    assert "reference.md" in (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        # A new `## ` section builds a page that no menu reaches.
+        (
+            lambda nav: nav[1]["Reference"].remove("reference/tests.md"),
+            "reference/tests.md is in no nav entry",
+        ),
+        (
+            lambda nav: nav[1]["Reference"].append({"Again": "reference/tests.md"}),
+            "reference/tests.md is in the nav 2 times",
+        ),
+        # A renamed heading leaves its nav entry pointing at nothing.
+        (
+            lambda nav: nav[1]["Reference"].append("reference/renamed-heading.md"),
+            "reference/renamed-heading.md is in the nav, "
+            "but docs/reference.md has no section for it",
+        ),
+        (
+            lambda nav: nav.append({"Old": "reference.md"}),
+            "reference.md is in the nav, but the site serves it as reference/",
+        ),
+    ],
+)
+def test_the_nav_check_reports_a_page_the_nav_gets_wrong(
+    change: Callable[[list[Any]], None], problem: str
+) -> None:
+    nav: list[Any] = _nav_of_every_page()
+    assert docs_site.check_nav(nav, SPLIT) == []
+    change(nav)
+    assert docs_site.check_nav(nav, SPLIT) == [problem]
+
+
+def test_the_nav_check_requires_a_nav() -> None:
+    """Without one, MkDocs lists every page alphabetically and the topics are lost."""
+    assert docs_site.check_nav(None, SPLIT) == [
+        "mkdocs.yml has no nav; it must place each page under reference/"
+    ]
+
+
+def test_a_nav_that_misses_a_reference_page_stops_the_build() -> None:
+    nav: list[Any] = _nav_of_every_page()
+    nav[1]["Reference"].remove("reference/selectors.md")
+    with pytest.raises(ValueError, match=re.escape("reference/selectors.md is in no nav entry")):
+        docs_site.on_config({"docs_dir": str(ROOT / "docs"), "nav": nav})
 
 
 class _FakeFile:
@@ -308,7 +374,7 @@ class _FakeFiles(list[_FakeFile]):
 
 
 def test_the_site_serves_the_split_pages_in_place_of_the_single_file() -> None:
-    config = {"docs_dir": str(ROOT / "docs"), "nav": None}
+    config = {"docs_dir": str(ROOT / "docs"), "nav": _nav_of_every_page()}
     docs_site.on_config(config)
     files = docs_site.on_files(
         _FakeFiles([_FakeFile("index.md"), _FakeFile("reference.md")]), config
@@ -325,7 +391,7 @@ def test_the_site_serves_the_split_pages_in_place_of_the_single_file() -> None:
 
 def test_a_real_file_under_docs_reference_stops_the_build() -> None:
     """The split pages are written there; a real page would be shadowed."""
-    config = {"docs_dir": str(ROOT / "docs"), "nav": None}
+    config = {"docs_dir": str(ROOT / "docs"), "nav": _nav_of_every_page()}
     docs_site.on_config(config)
     files = _FakeFiles([_FakeFile("reference.md"), _FakeFile("reference/extra.md")])
     with pytest.raises(ValueError, match=re.escape("reference/extra.md")):

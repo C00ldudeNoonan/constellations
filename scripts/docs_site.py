@@ -1,4 +1,4 @@
-"""MkDocs hooks for the docs site (issues #974 and #976, ADR-0080).
+"""MkDocs hooks for the docs site (issues #974, #976 and #978, ADR-0080).
 
 The site is built from `docs/`, but the Markdown there is written to be read
 on GitHub: it links with repository-relative paths, often to files outside
@@ -10,7 +10,9 @@ They do not fork it into a site-only copy:
 * `docs/reference.md` is served as one page per top-level (`## `) section
   under `reference/`, plus an overview at `reference/`, so a search result or
   a search engine lands on the topic rather than on one 8,000-line page. The
-  file stays one file in the repository; the pages exist only in the build;
+  file stays one file in the repository; the pages exist only in the build.
+  `mkdocs.yml` files each page by topic, and the build fails if one is left
+  out of the nav;
 * every relative link is resolved against the page's *repository* path. A
   target inside `docs/` stays a relative link, which MkDocs checks and turns
   into a site URL; a link to an anchor of the reference goes to the page that
@@ -97,13 +99,14 @@ class ReferenceSplit:
 
 
 def on_config(config: Any, **_: Any) -> Any:
-    """Split the reference and list its pages in the nav, where
-    `mkdocs.yml` names `reference.md`."""
+    """Split the reference, and check that `mkdocs.yml` places every page of
+    it in the nav exactly once."""
     global _split
     source = (Path(config["docs_dir"]) / REFERENCE).read_text(encoding="utf-8")
     _split = split_reference(source)
-    if config["nav"] is not None:
-        config["nav"] = expand_nav(config["nav"], _split)
+    problems = check_nav(config["nav"], _split)
+    if problems:
+        raise ValueError("docs_site: the nav does not match the reference:\n" + "\n".join(problems))
     return config
 
 
@@ -201,20 +204,44 @@ def split_reference(markdown: str) -> ReferenceSplit:
     return ReferenceSplit(overview, tuple(sections), anchors)
 
 
-def expand_nav(nav: list[Any], split: ReferenceSplit) -> list[Any]:
-    """`nav` with the entry for `reference.md` replaced by the split pages."""
-    pages = [{page.title: page.src_uri} for page in split.pages]
+def check_nav(nav: list[Any] | None, split: ReferenceSplit) -> list[str]:
+    """What is wrong with where `nav` puts the reference's pages: one missing
+    from the nav, listed twice, or named but not produced by the split. Empty
+    when the nav is right.
 
-    def expand(item: Any) -> Any:
-        if item == REFERENCE:
-            return pages
-        if isinstance(item, dict):
-            return {title: expand(value) for title, value in item.items()}
-        if isinstance(item, list):
-            return [expand(child) for child in item]
-        return item
+    The nav files reference pages by topic (ADR-0080, #978), so a new `## `
+    section needs a place in it. MkDocs reports a page left out of the nav
+    only at INFO level, which `--strict` lets through: without this check a
+    new section would build into a page no menu reaches."""
+    if nav is None:
+        return [f"mkdocs.yml has no nav; it must place each page under {REFERENCE_PAGES}/"]
+    named = [path for path in _nav_paths(nav) if path.startswith(f"{REFERENCE_PAGES}/")]
+    produced = [page.src_uri for page in split.pages]
+    problems = [f"{uri} is in no nav entry" for uri in produced if uri not in named]
+    problems += [
+        f"{uri} is in the nav {named.count(uri)} times" for uri in produced if named.count(uri) > 1
+    ]
+    problems += [
+        f"{uri} is in the nav, but docs/{REFERENCE} has no section for it"
+        for uri in dict.fromkeys(named)
+        if uri not in produced
+    ]
+    if REFERENCE in _nav_paths(nav):
+        problems.append(f"{REFERENCE} is in the nav, but the site serves it as {REFERENCE_PAGES}/")
+    return problems
 
-    return [expand(item) for item in nav]
+
+def _nav_paths(item: Any) -> Iterator[str]:
+    """Every entry in a nav that names a page or link: sections are dicts
+    and lists, entries are strings."""
+    if isinstance(item, str):
+        yield item
+    elif isinstance(item, dict):
+        for value in item.values():
+            yield from _nav_paths(value)
+    elif isinstance(item, list):
+        for child in item:
+            yield from _nav_paths(child)
 
 
 def heading_text(source: str) -> str:

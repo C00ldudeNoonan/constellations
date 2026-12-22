@@ -1,6 +1,6 @@
 name: docs
 
-# The docs site (ADR-0080). Every PR that touches the docs builds the site in
+# The docs site (ADR-0080, ADR-0081), built by Zensical. Every PR that touches the docs builds the site in
 # strict mode, so a broken link fails review. A push to master publishes it to
 # GitHub Pages.
 on:
@@ -28,10 +28,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      # mkdocs-material prints an advisory about MkDocs 2.0 on every build;
-      # ADR-0080 records the response (Zensical reads this mkdocs.yml).
-      NO_MKDOCS_2_WARNING: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Install uv
@@ -42,8 +38,10 @@ jobs:
         run: uv python install 3.12
       - name: Sync the docs group only
         run: uv sync --only-group docs --locked
+      - name: Stage the sources
+        run: uv run --no-sync python scripts/docs_site.py
       - name: Build (strict)
-        run: uv run --no-sync mkdocs build --strict
+        run: uv run --no-sync zensical build --strict
       - name: Upload the site
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5

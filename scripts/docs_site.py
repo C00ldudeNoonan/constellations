@@ -1,34 +1,40 @@
-"""MkDocs hooks for the docs site (issues #974, #976 and #978, ADR-0080).
+"""Stage the docs site's sources (issues #974, #976, #978 and #980; ADR-0081).
 
 The site is built from `docs/`, but the Markdown there is written to be read
 on GitHub: it links with repository-relative paths, often to files outside
 `docs/` (`../examples/...`, `../src/...`, `../CONTRIBUTING.md`), and the
-README links into `docs/`. These hooks keep that Markdown the single source.
-They do not fork it into a site-only copy:
+README links into `docs/`. That Markdown stays the single source. Before each
+build, this script writes a staged copy for Zensical to build, which nobody
+edits and git ignores:
 
-* the home page is the README, read in place of the `docs/index.md` stub;
-* `docs/reference.md` is served as one page per top-level (`## `) section
-  under `reference/`, plus an overview at `reference/`, so a search result or
-  a search engine lands on the topic rather than on one 8,000-line page. The
-  file stays one file in the repository; the pages exist only in the build.
-  `mkdocs.yml` files each page by topic, and the build fails if one is left
-  out of the nav;
+* the home page is the README, in place of the `docs/index.md` stub;
+* `docs/reference.md` becomes one page per top-level (`## `) section under
+  `reference/`, plus an overview at `reference/`, so a search result or a
+  search engine lands on the topic rather than on one 8,000-line page.
+  `mkdocs.yml` files each page by topic, and staging fails if one is left out
+  of the nav;
 * every relative link is resolved against the page's *repository* path. A
-  target inside `docs/` stays a relative link, which MkDocs checks and turns
-  into a site URL; a link to an anchor of the reference goes to the page that
-  holds that heading. A target anywhere else becomes a link to GitHub, so the
-  strict build fails only on a link that is broken on GitHub too.
+  target inside `docs/` stays a relative link, which the strict build checks
+  and turns into a site URL; a link to an anchor of the reference goes to the
+  page that holds that heading. A target anywhere else becomes a link to
+  GitHub, so the strict build fails only on a link that is broken on GitHub
+  too.
 
-This module imports no MkDocs API. Hooks receive MkDocs objects and build new
-files through the class of one they were given, so ty checks this file
-without the docs dependency group installed.
+These were MkDocs hooks until #980. Zensical reads `mkdocs.yml` but does not
+run hooks, so the same functions now run as a step before the build:
+
+    uv run --no-sync python scripts/docs_site.py
+    uv run --no-sync zensical build --strict
 """
 
 from __future__ import annotations
 
+import argparse
 import html
 import posixpath
 import re
+import shutil
+import sys
 import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -36,17 +42,26 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 REPOSITORY = "https://github.com/C00ldudeNoonan/constellations"
 BRANCH = "master"
 DOCS = "docs"
-# The stub MkDocs serves as the site root. Its source is replaced by README.md.
+# The stub the site serves as its root. Staging writes README.md in its place.
 HOME = "index.md"
+# Where staging writes the site's sources, relative to the repository root;
+# `docs_dir` in mkdocs.yml names the same folder.
+STAGED = "site-src"
+# Written into STAGED, so staging only ever deletes a folder it made.
+STAGED_MARKER = ".staged-by-docs-site"
+# Folders under docs/ that never reach the site (AGENTS.md: never committed).
+UNPUBLISHED = frozenset({"research", "private", "_scratch"})
 # The long reference, and the folder its per-section pages are served from.
 REFERENCE = "reference.md"
 REFERENCE_PAGES = "reference"
 REFERENCE_OVERVIEW = f"{REFERENCE_PAGES}/index.md"
-# Files under docs/ that mkdocs.yml's `exclude_docs` keeps off the site. A link
-# to one points at GitHub instead, where it still exists.
+# Files under docs/ that staging leaves off the site. A link to one points at
+# GitHub instead, where it still exists.
 GITHUB_ONLY = frozenset({"docs/adr/0000-template.md"})
 
 # An inline Markdown link or image: `[text](target)` or `![alt](target "title")`.
@@ -63,9 +78,6 @@ _STAR_EMPHASIS = re.compile(r"(\*{1,3})(\S(?:.*?\S)?)\1")
 _UNDERSCORE_EMPHASIS = re.compile(r"(?<!\w)(_{1,3})(\S(?:.*?\S)?)\1(?!\w)")
 _TAG = re.compile(r"<[^>]+>")
 _ID_COUNT = re.compile(r"^(.*)_([0-9]+)$")
-
-# The reference as split for this build, set by `on_config`.
-_split: ReferenceSplit | None = None
 
 
 @dataclass(frozen=True)
@@ -95,58 +107,85 @@ class ReferenceSplit:
         return (self.overview, *self.sections)
 
 
-# -- hooks ------------------------------------------------------------------
+# -- staging -----------------------------------------------------------------
 
 
-def on_config(config: Any, **_: Any) -> Any:
-    """Split the reference, and check that `mkdocs.yml` places every page of
-    it in the nav exactly once."""
-    global _split
-    source = (Path(config["docs_dir"]) / REFERENCE).read_text(encoding="utf-8")
-    _split = split_reference(source)
-    problems = check_nav(config["nav"], _split)
+def stage(root: Path, out: Path, nav: list[Any] | None) -> list[str]:
+    """Write the site's sources for the repository at `root` into `out`, and
+    return the pages written, as paths inside the site.
+
+    Raises ValueError when the nav does not place each reference page exactly
+    once, when a real file sits where a reference page is written, or when
+    `out` exists and was not made by staging."""
+    docs = root / DOCS
+    split = split_reference((docs / REFERENCE).read_text(encoding="utf-8"))
+    problems = check_nav(nav, split)
     if problems:
         raise ValueError("docs_site: the nav does not match the reference:\n" + "\n".join(problems))
-    return config
-
-
-def on_files(files: Any, config: Any, **_: Any) -> Any:
-    """Serve the split pages in place of `reference.md`."""
-    split = _require_split()
-    single = files.get_file_from_path(REFERENCE)
-    taken = [f.src_uri for f in files if f.src_uri.startswith(f"{REFERENCE_PAGES}/")]
-    if single is None or taken:
+    sources = _published_pages(docs)
+    taken = sorted(uri for uri in sources if uri.startswith(f"{REFERENCE_PAGES}/"))
+    if taken:
         raise ValueError(
-            f"docs_site: expected docs/{REFERENCE} and nothing under docs/{REFERENCE_PAGES}/, "
-            f"which the build writes; found {taken or 'no reference'}"
+            f"docs_site: docs/{REFERENCE_PAGES}/ is where the reference's pages are written; "
+            f"move {', '.join(taken)}"
         )
-    files.remove(single)
-    for page in split.pages:
-        generated = type(single).generated(config, page.src_uri, content=page.markdown)
-        # "Edit this page" opens the one file the page was cut from.
-        generated.edit_uri = single.edit_uri
-        files.append(generated)
-    return files
+    pages = {uri: (docs / uri).read_text(encoding="utf-8") for uri in sources if uri != REFERENCE}
+    pages[HOME] = (root / "README.md").read_text(encoding="utf-8")
+    pages.update({page.src_uri: page.markdown for page in split.pages})
+
+    _clear(out)
+    for uri, markdown in sorted(pages.items()):
+        target = out / uri
+        target.parent.mkdir(parents=True, exist_ok=True)
+        rewritten = rewrite_links(
+            markdown,
+            repository_path(uri),
+            site_page=uri,
+            is_dir=lambda p: (root / p).is_dir(),
+            anchors=split.anchors,
+        )
+        target.write_text(rewritten, encoding="utf-8")
+    return sorted(pages)
 
 
-def on_page_read_source(page: Any, config: Any, **_: Any) -> str | None:
-    """Serve README.md as the home page. MkDocs reads every other page
-    itself."""
-    if page.file.src_uri != HOME:
-        return None
-    return (_repository_root(config) / "README.md").read_text(encoding="utf-8")
+def _published_pages(docs: Path) -> list[str]:
+    """Each Markdown page under `docs/` that the site publishes, as a path
+    inside the site."""
+    pages = []
+    for path in docs.rglob("*.md"):
+        uri = path.relative_to(docs).as_posix()
+        if UNPUBLISHED.isdisjoint(uri.split("/")[:-1]) and f"{DOCS}/{uri}" not in GITHUB_ONLY:
+            pages.append(uri)
+    return pages
 
 
-def on_page_markdown(markdown: str, page: Any, config: Any, **_: Any) -> str:
-    root = _repository_root(config)
-    src_uri = page.file.src_uri
-    return rewrite_links(
-        markdown,
-        repository_path(src_uri),
-        site_page=src_uri,
-        is_dir=lambda p: (root / p).is_dir(),
-        anchors=_require_split().anchors,
+def _clear(out: Path) -> None:
+    """Empty `out` for a fresh stage, refusing a folder staging did not make."""
+    if out.exists():
+        if not (out / STAGED_MARKER).is_file():
+            raise ValueError(
+                f"docs_site: {out} exists and was not made by staging; not removing it"
+            )
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    (out / STAGED_MARKER).write_text(
+        "Written by scripts/docs_site.py before each docs build. Edit docs/ instead.\n",
+        encoding="utf-8",
     )
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", type=Path, default=Path("mkdocs.yml"))
+    args = parser.parse_args(argv)
+    config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    root = args.config.resolve().parent
+    out = root / config["docs_dir"]
+    if out.name != STAGED:
+        raise ValueError(f"docs_site: {args.config} must set docs_dir: {STAGED}")
+    pages = stage(root, out, config.get("nav"))
+    print(f"docs_site: staged {len(pages)} pages into {out.relative_to(root)}/")
+    return 0
 
 
 # -- splitting the reference -------------------------------------------------
@@ -210,9 +249,9 @@ def check_nav(nav: list[Any] | None, split: ReferenceSplit) -> list[str]:
     when the nav is right.
 
     The nav files reference pages by topic (ADR-0080, #978), so a new `## `
-    section needs a place in it. MkDocs reports a page left out of the nav
-    only at INFO level, which `--strict` lets through: without this check a
-    new section would build into a page no menu reaches."""
+    section needs a place in it. Zensical builds a page left out of the nav
+    without a word, even in strict mode: without this check a new section
+    would become a page no menu reaches."""
     if nav is None:
         return [f"mkdocs.yml has no nav; it must place each page under {REFERENCE_PAGES}/"]
     named = [path for path in _nav_paths(nav) if path.startswith(f"{REFERENCE_PAGES}/")]
@@ -300,12 +339,6 @@ def _headings(lines: list[str]) -> Iterator[tuple[int, int, str]]:
         heading = _HEADING.match(line.rstrip("\n"))
         if heading:
             yield index, len(heading.group(1)), heading.group(2)
-
-
-def _require_split() -> ReferenceSplit:
-    if _split is None:
-        raise RuntimeError("docs_site: on_config has not split the reference")
-    return _split
 
 
 # -- links -------------------------------------------------------------------
@@ -398,5 +431,5 @@ def _site_path(resolved: str) -> str | None:
     return None
 
 
-def _repository_root(config: Any) -> Path:
-    return Path(config["docs_dir"]).parent
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

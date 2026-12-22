@@ -42,5 +42,6 @@ target/
 examples/**/data/
 examples/**/target/
 
-# The docs site build (mkdocs build), ADR-0080.
+# The docs site build and its staged sources, ADR-0081.
 /site/
+/site-src/

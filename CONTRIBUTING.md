@@ -383,7 +383,11 @@ broken link fails review. A file left off the site goes in `exclude_docs` in
 `mkdocs.yml` and in `GITHUB_ONLY` in the hook, so links to it go to GitHub.
 
 `docs/reference.md` is served as one page per `## ` section, cut at build
-time, so a new top-level section is a new page and needs no nav entry. Link
+time, so a new top-level section is a new page. Give it an entry in the
+`mkdocs.yml` nav, as `reference/<heading-id>.md`, in the section its content
+belongs to: Get started, How-to guides, Reference or Concepts. The build fails,
+naming the page, if a section has no entry, has two, or an entry names a
+section that no longer exists (after a heading is renamed, say). Link
 to its headings as `reference.md#anchor`, as on GitHub; the hook sends the link
 to the right page. `docs/reference/` is reserved for those pages.
 

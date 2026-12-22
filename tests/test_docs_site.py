@@ -100,6 +100,22 @@ def test_fenced_code_is_not_rewritten() -> None:
     )
 
 
+def test_a_link_whose_text_wraps_is_still_rewritten() -> None:
+    """Issue #984: a wrapped link into the reference went unrewritten once its
+    heading moved to another page, and the strict build failed on it."""
+    markdown = "Switching is [a compatible\nchange](#selectors): under\n"
+    assert _rewrite(markdown, "docs/reference.md", "reference/the-cli.md") == (
+        "Switching is [a compatible\nchange](selectors.md): under\n"
+    )
+
+
+def test_a_link_never_spans_a_paragraph_break() -> None:
+    """Text in square brackets that a later paragraph happens to close is not
+    a link, so its target is left alone."""
+    markdown = "A [note\n\nthen](CONTRIBUTING.md) here.\n"
+    assert _rewrite(markdown, "README.md") == markdown
+
+
 def test_the_project_links_to_its_docs_site_from_pypi() -> None:
     """The PyPI page's sidebar is built from `[project.urls]`."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]

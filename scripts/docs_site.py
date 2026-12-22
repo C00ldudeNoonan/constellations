@@ -66,7 +66,11 @@ GITHUB_ONLY = frozenset({"docs/adr/0000-template.md"})
 
 # An inline Markdown link or image: `[text](target)` or `![alt](target "title")`.
 # Reference-style definitions (`[id]: target`) are matched separately.
-_INLINE = re.compile(r"(!?\[[^\]]*\]\()([^)\s]+)((?:\s+\"[^\"]*\")?\))")
+# Link text may wrap onto following lines, as Markdown allows, but not across
+# a blank line: a paragraph break ends any link.
+_INLINE = re.compile(
+    r"(!?\[[^\]\n]*(?:\n(?![ \t]*\n)[^\]\n]*)*\]\()([^)\s]+)((?:\s+\"[^\"]*\")?\))"
+)
 _DEFINITION = re.compile(r"^(\s*\[[^\]]+\]:\s*)(\S+)", re.MULTILINE)
 _FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})")
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -370,7 +374,14 @@ def rewrite_links(
     def target(link: str) -> str:
         return _target(link, page_path, here, is_dir, anchors)
 
+    def rewrite(prose: list[str]) -> str:
+        # A run of lines outside fences at once, so a link whose text wraps
+        # is still one match.
+        text = _INLINE.sub(lambda m: m.group(1) + target(m.group(2)) + m.group(3), "".join(prose))
+        return _DEFINITION.sub(lambda m: m.group(1) + target(m.group(2)), text)
+
     out: list[str] = []
+    prose: list[str] = []
     fence: str | None = None
     for line in markdown.splitlines(keepends=True):
         opened = _FENCE.match(line)
@@ -381,11 +392,12 @@ def rewrite_links(
             continue
         if opened:
             fence = opened.group(2)
+            out.append(rewrite(prose))
+            prose = []
             out.append(line)
             continue
-        line = _INLINE.sub(lambda m: m.group(1) + target(m.group(2)) + m.group(3), line)
-        line = _DEFINITION.sub(lambda m: m.group(1) + target(m.group(2)), line)
-        out.append(line)
+        prose.append(line)
+    out.append(rewrite(prose))
     return "".join(out)
 
 

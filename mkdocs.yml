@@ -1,7 +1,11 @@
-# The docs site (issue #974, ADR-0080). Build with:
-#   uv sync --only-group docs --locked && uv run --no-sync mkdocs build --strict
-# The Markdown under docs/ stays written for GitHub; scripts/docs_site.py
-# rewrites its links for the site and serves README.md as the home page.
+# The docs site (issues #974 and #981, ADR-0080), built by Zensical, which
+# reads this file. Build with:
+#   uv sync --only-group docs --locked
+#   uv run --no-sync python scripts/docs_site.py
+#   uv run --no-sync zensical build --strict
+# The Markdown under docs/ stays written for GitHub. scripts/docs_site.py
+# stages a copy with its links rewritten for the site, the README as the home
+# page and the reference split into pages; docs_dir names that copy.
 site_name: stel
 site_description: >-
   dbt for unstructured data: declarative pipelines that turn documents, text
@@ -9,19 +13,10 @@ site_description: >-
 site_url: https://c00ldudenoonan.github.io/constellations/
 repo_url: https://github.com/C00ldudeNoonan/constellations
 repo_name: C00ldudeNoonan/constellations
-edit_uri: edit/master/docs/
 copyright: MIT licensed
 
-docs_dir: docs
+docs_dir: build/docs-site
 strict: true
-exclude_docs: |
-  research/
-  private/
-  _scratch/
-  adr/0000-template.md
-
-hooks:
-  - scripts/docs_site.py
 
 validation:
   links:

@@ -42,5 +42,7 @@ target/
 examples/**/data/
 examples/**/target/
 
-# The docs site build (mkdocs build), ADR-0080.
+# The docs site: the staged Markdown (scripts/docs_site.py) and the built
+# site (zensical build), ADR-0080.
+/build/docs-site/
 /site/

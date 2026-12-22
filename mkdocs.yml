@@ -1,0 +1,90 @@
+# The docs site (issue #974, ADR-0080). Build with:
+#   uv sync --only-group docs --locked && uv run --no-sync mkdocs build --strict
+# The Markdown under docs/ stays written for GitHub; scripts/docs_site.py
+# rewrites its links for the site and serves README.md as the home page.
+site_name: stel
+site_description: >-
+  dbt for unstructured data: declarative pipelines that turn documents, text
+  and files into warehouse tables, embeddings and governed agent context.
+site_url: https://c00ldudenoonan.github.io/constellations/
+repo_url: https://github.com/C00ldudeNoonan/constellations
+repo_name: C00ldudeNoonan/constellations
+edit_uri: edit/master/docs/
+copyright: MIT licensed
+
+docs_dir: docs
+strict: true
+exclude_docs: |
+  research/
+  private/
+  _scratch/
+  adr/0000-template.md
+
+hooks:
+  - scripts/docs_site.py
+
+validation:
+  links:
+    absolute_links: relative_to_docs
+    anchors: warn
+    unrecognized_links: warn
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.details
+
+plugins:
+  - search
+
+nav:
+  - Home: index.md
+  - Reference: reference.md
+  - Guides:
+      - Governed context over MCP: mcp.md
+      - Orchestrating with Dagster: orchestration-dagster.md
+      - Classic ML models: classic-ml.md
+      - "SaaS context: land, then render": saas-context.md
+      - vLLM provider: vllm.md
+      - Compatibility: compatibility.md
+  - Architecture:
+      - Adapter capabilities: architecture/adapter-capabilities.md
+      - Agent context contract v1: architecture/agent-context-v1.md
+      - BigQuery-native retrieval: architecture/bigquery-native-retrieval.md
+      - Bounded memory: architecture/bounded-memory.md
+      - Context assembly: architecture/context-assembly.md
+      - Idempotent re-entry: architecture/idempotent-reentry.md
+      - Provider abstraction: architecture/provider-abstraction.md
+      - Semantic retrieval: architecture/semantic-retrieval.md
+      - SQL models: architecture/sql-models.md
+      - Summary pages: architecture/summary-pages.md
+  - Decisions: adr/README.md
+  - Contributing:
+      - Release process: release.md

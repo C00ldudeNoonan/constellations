@@ -156,3 +156,16 @@ Amendments.)
   build stops if a real file appears there; and a heading id the hook does
   not reproduce (an explicit `{#id}`, say) makes the strict build fail on the
   links to it rather than send them somewhere wrong.
+- **#978 (ALE-1129) — the nav follows Diátaxis, and each reference page is
+  placed by hand.** The site's top level is Get started, How-to guides,
+  Reference and Concepts (learn, do, look up, understand), then Decisions and
+  Contributing, shown as Material tabs. `mkdocs.yml` now names each split
+  reference page in the section its content belongs to, so the hook no
+  longer expands the `Reference` entry into a flat list in file order (the
+  #976 amendment above). Instead the hook fails the build when a split page
+  is missing from the nav, listed twice, or named without a section to cut it
+  from. It has to: MkDocs reports a page left out of the nav only at INFO
+  level, which `--strict` lets through, so a new `## ` section would
+  otherwise build into a page no menu reaches. Phase 1 of ALE-1129 moves no
+  content. A section that mixes kinds sits where most of it belongs until
+  later phases split it.

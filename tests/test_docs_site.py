@@ -1,4 +1,4 @@
-"""The docs site's link rewriting (issue #974, ADR-0080).
+"""The docs site's link rewriting and reference split (issues #974, #976, ADR-0080).
 
 `scripts/docs_site.py` lets the Markdown under `docs/` stay written for GitHub
 while the site serves it. If a rewrite is wrong, a link breaks on the site and
@@ -6,9 +6,12 @@ nowhere else. These tests pin each kind of link. The strict `mkdocs build` in
 the docs workflow catches a link to a page that does not exist, but not a link
 sent to the wrong place.
 """
+
 from __future__ import annotations
 
 import importlib.util
+import re
+import sys
 import tomllib
 from pathlib import Path
 from types import ModuleType
@@ -23,6 +26,8 @@ def _load() -> ModuleType:
     spec = importlib.util.spec_from_file_location("docs_site", ROOT / "scripts" / "docs_site.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    # Registered first: dataclasses look their module up while being defined.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -30,22 +35,33 @@ def _load() -> ModuleType:
 docs_site = _load()
 
 
-def _rewrite(markdown: str, page: str) -> str:
-    return docs_site.rewrite_links(markdown, page, is_dir=lambda p: (ROOT / p).is_dir())
+REFERENCE = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8")
+SPLIT = docs_site.split_reference(REFERENCE)
+
+
+def _rewrite(markdown: str, page: str, site_page: str | None = None) -> str:
+    if site_page is None:
+        site_page = "index.md" if page == "README.md" else page.removeprefix("docs/")
+    return docs_site.rewrite_links(
+        markdown,
+        page,
+        site_page=site_page,
+        is_dir=lambda p: (ROOT / p).is_dir(),
+        anchors=SPLIT.anchors,
+    )
 
 
 @pytest.mark.parametrize(
     ("page", "link", "expected"),
     [
         # The README is the home page: its links into docs/ lose the prefix.
-        ("README.md", "docs/reference.md#security-notes", "reference.md#security-notes"),
         ("README.md", "docs/adr/README.md", "adr/README.md"),
         # A link out of docs/ goes to GitHub: a file as a blob, a directory as a tree.
         ("README.md", "CONTRIBUTING.md", f"{GITHUB}/blob/master/CONTRIBUTING.md"),
         ("README.md", "examples/", f"{GITHUB}/tree/master/examples"),
         ("docs/mcp.md", "../src/stel/cli.py", f"{GITHUB}/blob/master/src/stel/cli.py"),
         # Between pages, relative to where the page is served.
-        ("docs/architecture/sql-models.md", "../reference.md#tests", "../reference.md#tests"),
+        ("docs/architecture/sql-models.md", "../mcp.md#tools", "../mcp.md#tools"),
         ("docs/adr/README.md", "../../README.md", "../index.md"),
         # Excluded from the site, so it points at GitHub, where it still exists.
         (
@@ -55,7 +71,7 @@ def _rewrite(markdown: str, page: str) -> str:
         ),
         # Left alone: absolute URLs, anchors, mailto.
         ("README.md", "https://pypi.org/project/stel/", "https://pypi.org/project/stel/"),
-        ("docs/reference.md", "#selectors", "#selectors"),
+        ("docs/mcp.md", "#tools", "#tools"),
         ("README.md", "mailto:x@example.com", "mailto:x@example.com"),
     ],
 )
@@ -64,11 +80,8 @@ def test_a_link_points_where_it_does_on_github(page: str, link: str, expected: s
 
 
 def test_images_titles_and_reference_definitions_are_rewritten() -> None:
-    markdown = (
-        '![diagram](../examples/a.png "A diagram")\n'
-        "[ref]: ../CHANGELOG.md#unreleased\n"
-    )
-    assert _rewrite(markdown, "docs/reference.md") == (
+    markdown = '![diagram](../examples/a.png "A diagram")\n[ref]: ../CHANGELOG.md#unreleased\n'
+    assert _rewrite(markdown, "docs/mcp.md") == (
         f'![diagram]({GITHUB}/blob/master/examples/a.png "A diagram")\n'
         f"[ref]: {GITHUB}/blob/master/CHANGELOG.md#unreleased\n"
     )
@@ -102,3 +115,218 @@ def test_the_project_links_to_its_docs_site_from_pypi() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert set(project["urls"]) >= {"Documentation", "Source", "Changelog", "Issues"}
     assert project["urls"]["Homepage"] == "https://c00ldudenoonan.github.io/constellations/"
+
+
+# -- the reference, one page per section (issue #976) ------------------------
+
+
+def _top_level_sections(markdown: str) -> list[str]:
+    """The `## ` headings outside fenced code, counted independently of the hook."""
+    found, fence = [], None
+    for line in markdown.splitlines():
+        marker = line.lstrip()[:3]
+        if marker in ("```", "~~~"):
+            fence = None if fence == marker else (fence or marker)
+            continue
+        if fence is None and line.startswith("## "):
+            found.append(line[3:].strip())
+    return found
+
+
+def test_the_reference_is_one_page_per_top_level_section() -> None:
+    sections = _top_level_sections(REFERENCE)
+    assert len(SPLIT.sections) == len(sections) > 30
+    assert SPLIT.overview.src_uri == "reference/index.md"
+    security = next(page for page in SPLIT.sections if page.title == "Security Notes")
+    assert security.src_uri == "reference/security-notes.md"
+    # Its heading is the page's title, and its subsections move up a level.
+    assert security.markdown.startswith("# Security Notes\n")
+    assert "\n## Trust model & filesystem boundaries\n" in security.markdown
+    lines = security.markdown.splitlines(keepends=True)
+    assert [
+        line
+        for n, line in enumerate(lines)
+        if _is_heading(security.markdown, n, line) and line.startswith("# ")
+    ] == ["# Security Notes\n"]
+
+
+def test_splitting_the_reference_loses_and_reorders_nothing() -> None:
+    """Every line of reference.md is on exactly one page, in order: the
+    overview's head, then each section with its headings put back a level."""
+    head = SPLIT.overview.markdown.split("\n\n## Sections\n\n")[0]
+    body = "".join(
+        "".join(
+            "#" + line if _is_heading(page.markdown, number, line) else line
+            for number, line in enumerate(page.markdown.splitlines(keepends=True))
+        )
+        for page in SPLIT.sections
+    )
+    assert REFERENCE.endswith(body)
+    assert REFERENCE[: len(REFERENCE) - len(body)].rstrip("\n") == head
+
+
+def _is_heading(markdown: str, line_number: int, line: str) -> bool:
+    return re.match(r"#{1,6} ", line) is not None and not _in_fence(markdown, line_number)
+
+
+def _in_fence(markdown: str, line_number: int) -> bool:
+    fence = None
+    for line in markdown.splitlines()[:line_number]:
+        marker = line.lstrip()[:3]
+        if marker in ("```", "~~~"):
+            fence = None if fence == marker else (fence or marker)
+    return fence is not None
+
+
+def test_the_overview_lists_every_section_page() -> None:
+    links = _rewrite(SPLIT.overview.markdown, "docs/reference.md", "reference/index.md")
+    for page in SPLIT.sections:
+        assert f"- [{page.title}]({page.src_uri.removeprefix('reference/')})\n" in links
+
+
+@pytest.mark.parametrize(
+    ("page", "site_page", "link", "expected"),
+    [
+        # A section's own anchor is its page.
+        ("README.md", None, "docs/reference.md#security-notes", "reference/security-notes.md"),
+        (
+            "docs/mcp.md",
+            None,
+            "reference.md#warehouse-table-sources",
+            "reference/warehouse-table-sources.md",
+        ),
+        # A subsection's anchor is its page, at that heading.
+        (
+            "docs/architecture/sql-models.md",
+            None,
+            "../reference.md#bounding-duckdbs-memory",
+            "../reference/profiles.md#bounding-duckdbs-memory",
+        ),
+        # The reference with no anchor is its overview.
+        ("README.md", None, "docs/reference.md", "reference/index.md"),
+        # Inside the reference, an anchor on another page now crosses pages...
+        ("docs/reference.md", "reference/the-cli.md", "#selectors", "selectors.md"),
+        # ...and one on the same page stays on it.
+        ("docs/reference.md", "reference/the-cli.md", "#the-cli", "the-cli.md"),
+        # An anchor the reference does not have keeps its name, on the
+        # overview, where the strict build reports it.
+        (
+            "README.md",
+            None,
+            "docs/reference.md#no-such-heading",
+            "reference/index.md#no-such-heading",
+        ),
+    ],
+)
+def test_a_link_into_the_reference_reaches_the_page_that_holds_its_heading(
+    page: str, site_page: str | None, link: str, expected: str
+) -> None:
+    assert _rewrite(f"See [it]({link}).\n", page, site_page) == f"See [it]({expected}).\n"
+
+
+def test_a_repeated_heading_keeps_the_anchor_its_links_use() -> None:
+    """The single file numbers a repeated heading `example_1`; on its own
+    page it is the first, so `example`. A link written for GitHub still says
+    `example_1`."""
+    split = docs_site.split_reference(
+        "# Ref\n\n## A\n\n### Example\n\n## B\n\n### Example\n\n```md\n## Not a section\n```\n"
+    )
+    assert [page.src_uri for page in split.sections] == ["reference/a.md", "reference/b.md"]
+    assert split.anchors["example"] == "reference/a.md#example"
+    assert split.anchors["example_1"] == "reference/b.md#example"
+    assert split.sections[1].markdown.endswith("```md\n## Not a section\n```\n")
+
+
+@pytest.mark.parametrize(
+    ("heading", "anchor"),
+    [
+        ("Planning a change (`stel plan`)", "planning-a-change-stel-plan"),
+        ("`on_index_change: online`", "on_index_change-online"),
+        ("`kind:` \u2014 select by what a step *is*", "kind-select-by-what-a-step-is"),
+        ("Trust model & filesystem boundaries", "trust-model-filesystem-boundaries"),
+        ("Bounding DuckDB's memory", "bounding-duckdbs-memory"),
+        # Code is literal: underscores there are not emphasis.
+        ("Ignoring `_scratch_` folders", "ignoring-_scratch_-folders"),
+        ("A [linked](https://example.com) __strong__ word", "a-linked-strong-word"),
+    ],
+)
+def test_a_heading_gets_the_anchor_the_toc_extension_gives_it(heading: str, anchor: str) -> None:
+    """The ids must match what Python-Markdown renders, or a remapped link
+    names an anchor the page does not have. The strict build checks every
+    real link; these pin the cases the reference's headings exercise."""
+    assert docs_site.slugify(docs_site.heading_text(heading)) == anchor
+
+
+def test_every_link_to_the_reference_names_a_heading_it_has() -> None:
+    """The docs workflow's strict build checks this too, but only where the
+    docs dependency group is installed; this runs in the default suite."""
+    pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]
+    link = re.compile(r"\]\(([^)\s]*reference\.md)#([^)\s]+)\)|\]\(#([^)\s]+)\)")
+    missing = []
+    for path in pages:
+        if {"research", "private", "_scratch"} & set(path.relative_to(ROOT).parts):
+            continue
+        for match in link.finditer(path.read_text(encoding="utf-8")):
+            fragment = match.group(2) or match.group(3)
+            if match.group(3) and path.name != "reference.md":
+                continue
+            if fragment not in SPLIT.anchors:
+                missing.append(f"{path.relative_to(ROOT)}: #{fragment}")
+    assert not missing
+
+
+def test_the_nav_lists_the_reference_pages_where_mkdocs_yml_names_the_reference() -> None:
+    nav = [{"Home": "index.md"}, {"Reference": "reference.md"}, {"Guides": [{"MCP": "mcp.md"}]}]
+    expanded = docs_site.expand_nav(nav, SPLIT)
+    assert expanded[0] == nav[0] and expanded[2] == nav[2]
+    reference = expanded[1]["Reference"]
+    assert reference[0] == {"Overview": "reference/index.md"}
+    assert [next(iter(item.values())) for item in reference[1:]] == [
+        page.src_uri for page in SPLIT.sections
+    ]
+    assert "reference.md" in (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+
+
+class _FakeFile:
+    """The parts of `mkdocs.structure.files.File` the hook uses."""
+
+    def __init__(self, src_uri: str) -> None:
+        self.src_uri = src_uri
+        self.edit_uri: str | None = src_uri
+        self.content: str | None = None
+
+    @classmethod
+    def generated(cls, config: object, src_uri: str, *, content: str) -> _FakeFile:
+        file = cls(src_uri)
+        file.edit_uri, file.content = None, content
+        return file
+
+
+class _FakeFiles(list[_FakeFile]):
+    def get_file_from_path(self, path: str) -> _FakeFile | None:
+        return next((f for f in self if f.src_uri == path), None)
+
+
+def test_the_site_serves_the_split_pages_in_place_of_the_single_file() -> None:
+    config = {"docs_dir": str(ROOT / "docs"), "nav": None}
+    docs_site.on_config(config)
+    files = docs_site.on_files(
+        _FakeFiles([_FakeFile("index.md"), _FakeFile("reference.md")]), config
+    )
+    served = {f.src_uri: f for f in files}
+    assert "reference.md" not in served
+    assert set(served) == {"index.md", *(page.src_uri for page in SPLIT.pages)}
+    security = served["reference/security-notes.md"]
+    # "Edit this page" opens the file the page was cut from.
+    assert security.edit_uri == "reference.md"
+    assert security.content is not None and security.content.startswith("# Security Notes\n")
+    assert docs_site.repository_path("reference/security-notes.md") == "docs/reference.md"
+
+
+def test_a_real_file_under_docs_reference_stops_the_build() -> None:
+    """The split pages are written there; a real page would be shadowed."""
+    config = {"docs_dir": str(ROOT / "docs"), "nav": None}
+    docs_site.on_config(config)
+    files = _FakeFiles([_FakeFile("reference.md"), _FakeFile("reference/extra.md")])
+    with pytest.raises(ValueError, match=re.escape("reference/extra.md")):
+        docs_site.on_files(files, config)

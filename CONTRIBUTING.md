@@ -382,6 +382,11 @@ The docs workflow builds every PR that touches the docs in strict mode, so a
 broken link fails review. A file left off the site goes in `exclude_docs` in
 `mkdocs.yml` and in `GITHUB_ONLY` in the hook, so links to it go to GitHub.
 
+`docs/reference.md` is served as one page per `## ` section, cut at build
+time, so a new top-level section is a new page and needs no nav entry. Link
+to its headings as `reference.md#anchor`, as on GitHub; the hook sends the link
+to the right page. `docs/reference/` is reserved for those pages.
+
 ## Commit style
 
 Conventional commits not required, but tight subject lines please:

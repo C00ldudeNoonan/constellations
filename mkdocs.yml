@@ -73,6 +73,13 @@ nav:
       - Examples: reference/examples-in-this-repo.md
   - How-to guides:
       - Plan and run a change: reference/planning-a-change-stel-plan.md
+      - Guard against source deletions: reference/guarding-source-deletions.md
+      - Experiment with variants: reference/experimenting-with-variants.md
+      - Import an ontology: reference/importing-an-ontology.md
+      - Stream a large corpus: reference/streaming-large-corpora.md
+      - Change a published index: reference/changing-a-published-indexs-configuration.md
+      - Recover a BigQuery writer claim: reference/bigquery-writer-claim-recovery.md
+      - Upgrade a pre-rename warehouse: reference/upgrading-a-warehouse-built-before-the-rename.md
       - Compose with dbt: reference/composing-with-dbt.md
       - Orchestrate with Dagster: orchestration-dagster.md
       - Serve context over MCP: mcp.md
@@ -87,7 +94,11 @@ nav:
           - The CLI: reference/the-cli.md
           - Selectors: reference/selectors.md
           - Progress output: reference/progress-output.md
-      - Profiles: reference/profiles.md
+      - Profiles:
+          - Profiles: reference/profiles.md
+          - MotherDuck: reference/motherduck.md
+          - BigQuery: reference/bigquery.md
+          - Vertex AI embeddings: reference/vertex-ai-embeddings.md
       - Sources:
           - Warehouse tables: reference/warehouse-table-sources.md
           - GCS: reference/gcs-sources.md
@@ -106,12 +117,14 @@ nav:
           - Tests: reference/tests.md
       - Serving:
           - Search indexes: reference/search-indexes-local-proof-of-concept.md
+          - DuckDB-native search: reference/duckdb-native-search.md
       - Outputs:
           - Artifacts: reference/artifacts.md
           - Append-only logs: reference/append-only-logs.md
       - Contracts:
           - Agent context contract v1: architecture/agent-context-v1.md
           - SQL models: architecture/sql-models.md
+          - Bounded warehouse snapshots: reference/bounded-warehouse-snapshots.md
   - Concepts:
       - Where stel fits: reference/where-stel-fits.md
       - What stel does: reference/what-stel-actually-does.md

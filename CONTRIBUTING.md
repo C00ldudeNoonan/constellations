@@ -366,6 +366,22 @@ marking the old superseded, never editing a decision in place; how the thinking
 changed is the record's value. Not every change needs one, and a change with no
 rejected alternative is just the code.
 
+## The docs site
+
+The site at https://c00ldudenoonan.github.io/constellations/ is built from
+`docs/` and the README (ADR-0080). Write links as they work on GitHub;
+`scripts/docs_site.py` rewrites them for the site. Preview it with:
+
+```bash
+uv sync --only-group docs --locked
+uv run --no-sync mkdocs serve
+uv sync --all-extras --dev --locked   # back to the dev environment afterwards
+```
+
+The docs workflow builds every PR that touches the docs in strict mode, so a
+broken link fails review. A file left off the site goes in `exclude_docs` in
+`mkdocs.yml` and in `GITHUB_ONLY` in the hook, so links to it go to GitHub.
+
 ## Commit style
 
 Conventional commits not required, but tight subject lines please:

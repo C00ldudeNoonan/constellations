@@ -89,6 +89,10 @@ come from the offline `deterministic` provider, so text search carries its
 relevance; its `README.md` says where to swap in a real provider. That README
 walks through each command, and a test runs every `stel` command in it.
 
+The same template is the quickest way to a project of your own notes served
+next to a group's governed context: see [A personal project beside a group
+server](mcp.md#a-personal-project-beside-a-group-server).
+
 ### Optional dependencies
 
 The core install stays lean. Add only the feature groups a project uses:

@@ -5,6 +5,33 @@ description = "dbt for unstructured data — declarative pipelines for documents
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
+keywords = [
+    "dbt",
+    "unstructured data",
+    "document processing",
+    "etl",
+    "rag",
+    "embeddings",
+    "vector search",
+    "duckdb",
+    "bigquery",
+    "data pipelines",
+    "mcp",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing",
+]
 dependencies = [
     "click>=8.1",
     "pydantic>=2.7",
@@ -16,6 +43,13 @@ dependencies = [
     "tzdata>=2024.1; sys_platform == 'win32'",
     "jinja2>=3.1",
 ]
+
+[project.urls]
+Homepage = "https://c00ldudenoonan.github.io/constellations/"
+Documentation = "https://c00ldudenoonan.github.io/constellations/reference/"
+Source = "https://github.com/C00ldudeNoonan/constellations"
+Changelog = "https://github.com/C00ldudeNoonan/constellations/blob/master/CHANGELOG.md"
+Issues = "https://github.com/C00ldudeNoonan/constellations/issues"
 
 [project.optional-dependencies]
 # HTTP clients accept older CA bundles; floor certifi past PYSEC-2026-4320.
@@ -119,6 +153,12 @@ build-backend = "hatchling.build"
 packages = ["src/stel"]
 
 [dependency-groups]
+# The docs site (ADR-0080). Not in `dev`, so `uv sync --dev` and CI's test
+# job never install it; the docs workflow syncs this group alone.
+docs = [
+    "mkdocs>=1.6.1,<2",
+    "mkdocs-material>=9.6",
+]
 dev = [
     "pytest>=8",
     # `-n auto --dist loadfile` runs the suite across every core; CI does, and

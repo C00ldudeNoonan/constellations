@@ -49,8 +49,11 @@ from .events import (
 HARNESS: Harness = "claude-code"
 
 # Wrappers whose content is shell, command or task output (see the module
-# docstring). An unclosed wrapper drops to the end of the text: a torn record
-# must not leak the output it was cut from.
+# docstring). The drop runs from the first opening tag to the *last* closing
+# tag: the output inside is arbitrary text, and output that prints a closing
+# tag itself (a grep over transcripts, a subagent quoting one) must not end its
+# wrapper early and leak the rest. With no closing tag the drop runs to the end
+# of the text: a torn record must not leak the output it was cut from.
 _OUTPUT_WRAPPERS = (
     "bash-input",
     "bash-stdout",
@@ -59,9 +62,8 @@ _OUTPUT_WRAPPERS = (
     "local-command-stderr",
     "task-notification",
 )
-_OUTPUT_PATTERN = re.compile(
-    r"<(" + "|".join(_OUTPUT_WRAPPERS) + r")>.*?(?:</\1>|\Z)", re.DOTALL
-)
+_OUTPUT_OPEN = re.compile(r"<(?:" + "|".join(_OUTPUT_WRAPPERS) + r")>")
+_OUTPUT_CLOSE = re.compile(r"</(?:" + "|".join(_OUTPUT_WRAPPERS) + r")>")
 
 
 def parse_claude_code(
@@ -200,7 +202,13 @@ def _user_text(content: Any) -> str | None:
 
 def _without_output(text: str) -> str:
     """`text` with every shell, command and task output wrapper removed."""
-    return _OUTPUT_PATTERN.sub("", text).strip()
+    opening = _OUTPUT_OPEN.search(text)
+    if opening is None:
+        return text.strip()
+    end = len(text)
+    for closing in _OUTPUT_CLOSE.finditer(text, opening.end()):
+        end = closing.end()
+    return (text[: opening.start()] + text[end:]).strip()
 
 
 def _assistant_events(

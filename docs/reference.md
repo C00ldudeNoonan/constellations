@@ -7432,9 +7432,10 @@ dropped too (issue #972): a `!` shell command and its output
 (`<bash-input>`, `<bash-stdout>`, `<bash-stderr>`), a slash command's output
 (`<local-command-stdout>`, `<local-command-stderr>`), a background task's or
 subagent's completion notice (`<task-notification>`), and the summary
-compaction writes (a record flagged `isCompactSummary`). A wrapper goes
-whole, to the end of the text if it is never closed; words a prompt types
-around one are kept.
+compaction writes (a record flagged `isCompactSummary`). Everything from
+the first wrapper's opening tag to the last wrapper's closing tag goes, to
+the end of the text if none is closed, so output that prints a closing tag
+cannot end its wrapper early; words a prompt types before and after are kept.
 
 **stel's own MCP calls are the one exception** (issue #380). A
 `search_context` call against stel's server carries the retrieval judgment

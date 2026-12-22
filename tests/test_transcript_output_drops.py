@@ -84,6 +84,18 @@ _OUTPUT_RECORDS: dict[str, list[dict[str, Any]]] = {
     "unclosed-wrapper": [
         _record(f"<bash-stdout>{_CANARY} cut off mid-write"),
     ],
+    # Output is arbitrary text, so it can print a closing tag of its own; that
+    # must not end the wrapper early and leak what follows.
+    "output-printing-a-closing-tag": [
+        _record(f"<bash-stdout>grep: </bash-stdout> {_CANARY}</bash-stdout>"),
+    ],
+    "result-quoting-the-wrapper": [
+        _record(
+            "<task-notification>\n<result>The parser drops "
+            f"`</task-notification>` records. {_CANARY}</result>\n"
+            "</task-notification>"
+        ),
+    ],
 }
 
 

@@ -41,11 +41,43 @@ it fails the PR. A push to `master` deploys to GitHub Pages.
 
 ### Zensical
 
-Zensical is from the Material team, who now recommend it over MkDocs 2.0, and
-it reads `mkdocs.yml`. It lost on maturity: version 0.1.7 on 2026-12-17, with
-hooks support still described as partial. This configuration is the migration
-path. When Zensical runs `scripts/docs_site.py` unchanged, switching is a
-change to the build command, not a rewrite.
+Zensical is from the Material team, who now recommend it as Material's
+successor, and it reads `mkdocs.yml`. It lost on maturity: version 0.1.7 on
+2026-12-17.
+
+It is still the migration path, but moving to it is more than a new build
+command. A trial build of these docs on 2026-12-22 showed that Zensical
+accepts the `hooks:` setting and never runs it. Without the hook there is no
+README home page and no GitHub link rewriting, and the strict build fails on 7
+links.
+
+What worked in the trial was a pre-build step of about 45 lines. It applies
+`scripts/docs_site.py`'s functions to a copy of `docs/`, and Zensical builds
+the copy. That gave a clean strict build, with the navigation, tabs, search
+and anchor checks all working. So the hook's pure functions are what carry
+over, and its MkDocs event wrappers do not.
+
+### VitePress
+
+Tried against these docs on 2026-12-22. It reached the same site, but only
+after a port of the hook to about 250 lines of JavaScript and a separate
+anchor checker. VitePress does not check anchors itself.
+
+Vue also evaluates `{{ }}` in inline code, and these docs use it in 12 places:
+* one broke the build;
+* the other 11 would render as the value of the expression, not the text, with
+  no error.
+
+Its stable line had no release in 16 months, and 2.0 is still alpha.
+
+### Starlight (Astro)
+
+Tried against these docs on 2026-12-22. It reached the same site, and its
+heading anchors already match GitHub's. It lost on cost:
+* it needs a Node newer than the maintainer's machine has;
+* the hook would become a 254-line JavaScript loader, because no page has
+  frontmatter to give it a title;
+* it is pre-1.0, with a breaking release every two or three months.
 
 ### Sphinx with MyST
 
@@ -70,13 +102,15 @@ Amendments.)
 
 ## Consequences
 
-* **MkDocs 1.x is effectively frozen** (1.6.1, 2024-08-30), and
-  mkdocs-material prints an advisory about it on every build. The docs
-  workflow silences it with `NO_MKDOCS_2_WARNING`. If Material stops
-  supporting 1.x, the exit is Zensical (above), not a fork.
-* **Only the docs workflow audits the `docs` group.** CI's `pip-audit` covers
-  the dev environment, and the docs group is not in it. The group ships nothing
-  to users, and the site is static.
+* **This choice has an end date. Material for MkDocs reaches end of life on
+  2027-05-05,** with only critical fixes and security updates until then.
+  MkDocs 1.x itself is frozen (1.6.1, 2024-08-30). The docs workflow silences
+  Material's advisory with `NO_MKDOCS_2_WARNING`. Move to Zensical before May
+  2027, using the pre-build step described above, or sooner if Zensical starts
+  running hooks.
+* **Nothing audits the `docs` group.** CI's `pip-audit` covers the dev
+  environment, which does not include it, and the docs workflow does not run
+  `pip-audit`. The group ships nothing to users, and the site is static.
 * **A file excluded from the site must be listed twice:** in `exclude_docs` in
   `mkdocs.yml`, and in `GITHUB_ONLY` in `scripts/docs_site.py`. The second
   sends its links to GitHub. Forget it, and the strict build passes while the
@@ -90,6 +124,15 @@ Amendments.)
   * mkdocs 1.6.1, uploaded 2024-08-30;
   * mkdocs-material 9.8.3, uploaded 2026-12-17;
   * zensical 0.1.7, uploaded 2026-12-17.
+* mkdocs-material's PyPI description, read 2026-12-22: "Material for MkDocs
+  reaches end of life on May 5, 2027."
+* Trial builds of these docs on 2026-12-22, made outside the repository:
+  * Zensical 0.1.7: about 5 s for a clean build;
+  * VitePress 1.6.4: 9 to 13 s;
+  * Starlight 0.43.4: 7 to 8 s.
+
+  Each reached a clean strict build only with the adaptations described under
+  Alternatives considered.
 * The first strict build of the unchanged `docs/` found one broken link. It
   was in `adr/0000-template.md`, whose `nnnn-slug.md` placeholder is meant to
   be broken, so the template is excluded from the site.

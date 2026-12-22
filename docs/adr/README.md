@@ -89,7 +89,8 @@ history (issue #311).
 | [0077](0077-the-base-install-is-the-core-engines-and-a-first-party-replacement-never-touches-a-security-sensitive-parser.md) | The base install is the core engines only, and a first-party replacement never stands in for a security-sensitive parser or verifier | accepted |
 | [0078](0078-a-relation-is-placed-in-another-dataset-by-the-target-not-the-model.md) | A model or log is placed in another dataset by the target's `relation_datasets`, not by model YAML; state stays with the target and stel never creates a placed BigQuery dataset | accepted |
 | [0079](0079-stel-ui-names-a-star-maps-sentence-endpoint-by-the-pages-own-path.md) | `stel ui` names a star map's sentence endpoint by the page's own path, behind `--sentences` | accepted |
-| [0080](0080-the-docs-site-is-mkdocs-material-over-the-github-markdown.md) | The docs site is MkDocs Material built from the GitHub Markdown in place; a build hook rewrites its links, and nothing is copied into a site-only tree | accepted |
+| [0080](0080-the-docs-site-is-mkdocs-material-over-the-github-markdown.md) | The docs site is MkDocs Material built from the GitHub Markdown in place; a build hook rewrites its links, and nothing is copied into a site-only tree | accepted; generator superseded by 0081 |
+| [0081](0081-the-docs-site-builds-with-zensical-from-a-staged-copy.md) | The docs site builds with Zensical from a copy staged before each build, because Zensical reads `mkdocs.yml` but runs no hooks | accepted |
 
 ## When to write one
 

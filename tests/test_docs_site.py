@@ -1,10 +1,12 @@
-"""The docs site's link rewriting and reference split (issues #974, #976, #978, ADR-0080).
+"""The docs site's staging: link rewriting, the reference split and the nav check.
+
+Issues #974, #976, #978 and #980; ADR-0080 and ADR-0081.
 
 `scripts/docs_site.py` lets the Markdown under `docs/` stay written for GitHub
-while the site serves it. If a rewrite is wrong, a link breaks on the site and
-nowhere else. These tests pin each kind of link. The strict `mkdocs build` in
-the docs workflow catches a link to a page that does not exist, but not a link
-sent to the wrong place.
+while the site serves a staged copy of it. If a rewrite is wrong, a link
+breaks on the site and nowhere else. These tests pin each kind of link. The
+strict `zensical build` in the docs workflow catches a link to a page or
+anchor that does not exist, but not a link sent to the wrong place.
 """
 
 from __future__ import annotations
@@ -96,21 +98,6 @@ def test_fenced_code_is_not_rewritten() -> None:
     assert _rewrite(markdown, "README.md") == (
         f"```markdown\n[x](CONTRIBUTING.md)\n```\n[y]({GITHUB}/blob/master/CONTRIBUTING.md)\n"
     )
-
-
-def test_the_home_page_is_the_readme() -> None:
-    class _File:
-        src_uri = "index.md"
-
-    class _Page:
-        file = _File()
-
-    config = {"docs_dir": str(ROOT / "docs")}
-    assert docs_site.on_page_read_source(_Page(), config) == (ROOT / "README.md").read_text(
-        encoding="utf-8"
-    )
-    _File.src_uri = "reference.md"
-    assert docs_site.on_page_read_source(_Page(), config) is None
 
 
 def test_the_project_links_to_its_docs_site_from_pypi() -> None:
@@ -340,59 +327,134 @@ def test_the_nav_check_reports_a_page_the_nav_gets_wrong(
 
 
 def test_the_nav_check_requires_a_nav() -> None:
-    """Without one, MkDocs lists every page alphabetically and the topics are lost."""
+    """Without one, the generator lists every page by file name and the topics are lost."""
     assert docs_site.check_nav(None, SPLIT) == [
         "mkdocs.yml has no nav; it must place each page under reference/"
     ]
 
 
-def test_a_nav_that_misses_a_reference_page_stops_the_build() -> None:
-    nav: list[Any] = _nav_of_every_page()
-    nav[1]["Reference"].remove("reference/selectors.md")
-    with pytest.raises(ValueError, match=re.escape("reference/selectors.md is in no nav entry")):
-        docs_site.on_config({"docs_dir": str(ROOT / "docs"), "nav": nav})
+# -- staging (issue #980): Zensical runs no hooks, so the build reads a copy --
 
 
-class _FakeFile:
-    """The parts of `mkdocs.structure.files.File` the hook uses."""
-
-    def __init__(self, src_uri: str) -> None:
-        self.src_uri = src_uri
-        self.edit_uri: str | None = src_uri
-        self.content: str | None = None
-
-    @classmethod
-    def generated(cls, config: object, src_uri: str, *, content: str) -> _FakeFile:
-        file = cls(src_uri)
-        file.edit_uri, file.content = None, content
-        return file
+@pytest.fixture(scope="module")
+def staged(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    out = tmp_path_factory.mktemp("staging") / "site-src"
+    docs_site.stage(ROOT, out, _mkdocs_nav())
+    return out
 
 
-class _FakeFiles(list[_FakeFile]):
-    def get_file_from_path(self, path: str) -> _FakeFile | None:
-        return next((f for f in self if f.src_uri == path), None)
+def _staged_pages(out: Path) -> set[str]:
+    return {path.relative_to(out).as_posix() for path in out.rglob("*.md")}
 
 
-def test_the_site_serves_the_split_pages_in_place_of_the_single_file() -> None:
-    config = {"docs_dir": str(ROOT / "docs"), "nav": _nav_of_every_page()}
-    docs_site.on_config(config)
-    files = docs_site.on_files(
-        _FakeFiles([_FakeFile("index.md"), _FakeFile("reference.md")]), config
+def test_staging_serves_the_readme_as_the_home_page(staged: Path) -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    home = (staged / "index.md").read_text(encoding="utf-8")
+    assert home == _rewrite(readme, "README.md")
+    assert "](reference/security-notes.md)" in home
+
+
+def test_staging_serves_the_reference_as_its_pages(staged: Path) -> None:
+    pages = _staged_pages(staged)
+    assert "reference.md" not in pages
+    assert {uri for uri in pages if uri.startswith("reference/")} == {
+        page.src_uri for page in SPLIT.pages
+    }
+    selectors = next(page for page in SPLIT.sections if page.src_uri == "reference/selectors.md")
+    assert (staged / selectors.src_uri).read_text(encoding="utf-8") == _rewrite(
+        selectors.markdown, "docs/reference.md", selectors.src_uri
     )
-    served = {f.src_uri: f for f in files}
-    assert "reference.md" not in served
-    assert set(served) == {"index.md", *(page.src_uri for page in SPLIT.pages)}
-    security = served["reference/security-notes.md"]
-    # "Edit this page" opens the file the page was cut from.
-    assert security.edit_uri == "reference.md"
-    assert security.content is not None and security.content.startswith("# Security Notes\n")
-    assert docs_site.repository_path("reference/security-notes.md") == "docs/reference.md"
 
 
-def test_a_real_file_under_docs_reference_stops_the_build() -> None:
-    """The split pages are written there; a real page would be shadowed."""
-    config = {"docs_dir": str(ROOT / "docs"), "nav": _nav_of_every_page()}
-    docs_site.on_config(config)
-    files = _FakeFiles([_FakeFile("reference.md"), _FakeFile("reference/extra.md")])
-    with pytest.raises(ValueError, match=re.escape("reference/extra.md")):
-        docs_site.on_files(files, config)
+def test_staging_writes_every_other_page_with_its_links_rewritten(staged: Path) -> None:
+    published = {
+        path.relative_to(ROOT / "docs").as_posix()
+        for path in (ROOT / "docs").rglob("*.md")
+        if not {"research", "private", "_scratch"} & set(path.relative_to(ROOT / "docs").parts)
+    } - {"reference.md", "adr/0000-template.md"}
+    assert _staged_pages(staged) == published | {page.src_uri for page in SPLIT.pages}
+    mcp = (ROOT / "docs" / "mcp.md").read_text(encoding="utf-8")
+    assert (staged / "mcp.md").read_text(encoding="utf-8") == _rewrite(mcp, "docs/mcp.md")
+
+
+def _repository(root: Path, nav: list[Any] | None = None) -> list[Any]:
+    """A minimal repository to stage, and a nav that places its reference."""
+    (root / "docs" / "adr").mkdir(parents=True)
+    (root / "README.md").write_text("# Home\n\nSee [A](docs/reference.md#a).\n", encoding="utf-8")
+    (root / "docs" / "index.md").write_text("stub\n", encoding="utf-8")
+    (root / "docs" / "reference.md").write_text("# Ref\n\n## A\n\nText.\n", encoding="utf-8")
+    (root / "docs" / "adr" / "0000-template.md").write_text("# Template\n", encoding="utf-8")
+    return nav if nav is not None else [{"Ref": ["reference/index.md", "reference/a.md"]}]
+
+
+def test_staging_leaves_unpublished_docs_off_the_site(tmp_path: Path) -> None:
+    """docs/research/ and docs/private/ are never committed (AGENTS.md); a
+    local copy must not reach a public site. The ADR template's placeholder
+    links are meant to be broken."""
+    nav = _repository(tmp_path)
+    for folder in ("research", "private", "_scratch", "adr/_scratch"):
+        (tmp_path / "docs" / folder).mkdir(parents=True)
+        (tmp_path / "docs" / folder / "notes.md").write_text("# Secret\n", encoding="utf-8")
+    pages = docs_site.stage(tmp_path, tmp_path / "site-src", nav)
+    assert pages == ["index.md", "reference/a.md", "reference/index.md"]
+    assert _staged_pages(tmp_path / "site-src") == set(pages)
+    assert (tmp_path / "site-src" / "index.md").read_text(encoding="utf-8") == (
+        "# Home\n\nSee [A](reference/a.md).\n"
+    )
+
+
+def test_staging_stops_on_a_nav_that_misses_a_reference_page(tmp_path: Path) -> None:
+    nav = _repository(tmp_path, [{"Ref": ["reference/index.md"]}])
+    with pytest.raises(ValueError, match=re.escape("reference/a.md is in no nav entry")):
+        docs_site.stage(tmp_path, tmp_path / "site-src", nav)
+    assert not (tmp_path / "site-src").exists()
+
+
+def test_staging_refuses_a_real_page_where_the_reference_pages_go(tmp_path: Path) -> None:
+    nav = _repository(tmp_path)
+    (tmp_path / "docs" / "reference").mkdir()
+    (tmp_path / "docs" / "reference" / "extra.md").write_text("# Extra\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape("move reference/extra.md")):
+        docs_site.stage(tmp_path, tmp_path / "site-src", nav)
+
+
+def test_staging_only_ever_clears_a_folder_it_made(tmp_path: Path) -> None:
+    """Restaging replaces the last stage, stale pages included, but a folder
+    staging did not write is never deleted (AGENTS.md: cleanup removes only
+    stel-owned artifacts)."""
+    nav = _repository(tmp_path)
+    out = tmp_path / "site-src"
+    docs_site.stage(tmp_path, out, nav)
+    (out / "stale.md").write_text("# Old\n", encoding="utf-8")
+    docs_site.stage(tmp_path, out, nav)
+    assert not (out / "stale.md").exists()
+
+    foreign = tmp_path / "elsewhere"
+    foreign.mkdir()
+    (foreign / "keep.md").write_text("# Mine\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="was not made by staging"):
+        docs_site.stage(tmp_path, foreign, nav)
+    assert (foreign / "keep.md").read_text(encoding="utf-8") == "# Mine\n"
+
+
+def test_the_command_stages_into_the_folder_the_config_names(tmp_path: Path) -> None:
+    nav = _repository(tmp_path)
+    config = tmp_path / "mkdocs.yml"
+    config.write_text(yaml.safe_dump({"docs_dir": "site-src", "nav": nav}), encoding="utf-8")
+    assert docs_site.main(["--config", str(config)]) == 0
+    assert (tmp_path / "site-src" / "reference" / "a.md").is_file()
+    # Any other docs_dir is refused: `docs` would mean deleting the sources.
+    config.write_text(yaml.safe_dump({"docs_dir": "docs", "nav": nav}), encoding="utf-8")
+    with pytest.raises(ValueError, match="must set docs_dir: site-src"):
+        docs_site.main(["--config", str(config)])
+    assert (tmp_path / "docs" / "reference.md").is_file()
+
+
+def test_the_site_builds_from_the_staged_copy_and_runs_no_hooks() -> None:
+    """Zensical accepts `hooks:` and never calls them (#980), so a hook added
+    to mkdocs.yml would silently do nothing. The workflow must stage first."""
+    config = yaml.safe_load((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))
+    assert config["docs_dir"] == "site-src" and "hooks" not in config
+    workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+    stage_at = workflow.index("python scripts/docs_site.py")
+    assert stage_at < workflow.index("zensical build --strict")

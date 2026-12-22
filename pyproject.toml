@@ -156,8 +156,8 @@ packages = ["src/stel"]
 # The docs site (ADR-0080). Not in `dev`, so `uv sync --dev` and CI's test
 # job never install it; the docs workflow syncs this group alone.
 docs = [
-    "mkdocs>=1.6.1,<2",
-    "mkdocs-material>=9.6",
+    # Pinned exactly: Zensical is pre-1.0 and moves fast (ADR-0081).
+    "zensical==0.1.7",
 ]
 dev = [
     "pytest>=8",

@@ -174,14 +174,16 @@ def test_a_caller_without_the_personal_tenant_reads_no_note(built: Path) -> None
 
 def test_a_note_needs_no_heading_and_same_named_notes_stay_apart(tmp_path: Path) -> None:
     """What a real notes folder looks like: subfolders, a file with no `# `
-    title, and two files that share a name."""
+    title, two files that share a name, and frontmatter with an unquoted
+    date, which crashes a model that projects it as a field."""
     project = _scaffold(tmp_path)
     notes = project / "notes"
     (notes / "work").mkdir()
     (notes / "home").mkdir()
     (notes / "work" / "todo.md").write_text("Renew the staging certificate.\n", encoding="utf-8")
     (notes / "home" / "todo.md").write_text(
-        "---\ntags: [house]\n---\n\n# Home list\n\nDescale the kettle.\n", encoding="utf-8"
+        "---\ntags: [house]\ndate: 2026-12-01\n---\n\n# Home list\n\nDescale the kettle.\n",
+        encoding="utf-8",
     )
 
     assert [r.model_name for r in run_project(project) if r.errors] == []

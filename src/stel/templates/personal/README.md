@@ -72,6 +72,13 @@ thousand and one note is processed. A deleted note's passages leave the index
 on the next run. `stel plan` says what a run would reprocess before it does
 anything, and `stel test` runs the checks each model declares.
 
+Stop the MCP server before you run. Once the server below has answered a
+search it keeps `target/personal.duckdb` open, and DuckDB lets only one
+process hold a file it writes to, so `stel run` from another terminal fails
+with a "being used by another process" error until the server exits. Close
+the agent session that started it (or remove the server from the client),
+run, and start it again.
+
 ## Serve it to your agent
 
 stel serves the index over MCP, read-only, with a citation on every result.

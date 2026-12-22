@@ -1,6 +1,7 @@
 # ADR-0080: The docs site is MkDocs Material over the GitHub Markdown, with no site-only copy
 
-- **Status:** accepted
+- **Status:** accepted; its choice of generator is superseded by
+  [ADR-0081](0081-the-docs-site-builds-with-zensical-from-a-staged-copy.md)
 - **Date:** 2026-12-21
 - **Prompted by:** #974 (ALE-1125, theme ALE-1124)
 
@@ -57,6 +58,8 @@ the copy. That gave a clean strict build, with the navigation, tabs, search
 and anchor checks all working. So the hook's pure functions are what carry
 over, and its MkDocs event wrappers do not.
 
+Chosen on 2026-12-22, with that pre-build step: ADR-0081.
+
 ### VitePress
 
 Tried against these docs on 2026-12-22. It reached the same site, but only
@@ -107,7 +110,7 @@ Amendments.)
   MkDocs 1.x itself is frozen (1.6.1, 2024-08-30). The docs workflow silences
   Material's advisory with `NO_MKDOCS_2_WARNING`. Move to Zensical before May
   2027, using the pre-build step described above, or sooner if Zensical starts
-  running hooks.
+  running hooks. *Done in #980, the same day: ADR-0081.*
 * **Nothing audits the `docs` group.** CI's `pip-audit` covers the dev
   environment, which does not include it, and the docs workflow does not run
   `pip-audit`. The group ships nothing to users, and the site is static.
@@ -169,3 +172,17 @@ Amendments.)
   otherwise build into a page no menu reaches. Phase 1 of ALE-1129 moves no
   content. A section that mixes kinds sits where most of it belongs until
   later phases split it.
+- **#980 (ALE-1131) — the site builds with Zensical.** Zensical 0.1.7,
+  VitePress 1.6.4 and Starlight 0.43.4 were each built against these docs on
+  2026-12-22, and Zensical was chosen. It reads this `mkdocs.yml` but does not
+  run hooks, so `scripts/docs_site.py` became a staging step that writes the
+  site's sources into a git-ignored `site-src/` before each build. The rule
+  above still holds: the Markdown is written for GitHub and nobody edits a
+  site-only copy. The measurements and alternatives are in
+  [ADR-0081](0081-the-docs-site-builds-with-zensical-from-a-staged-copy.md).
+- **Correction to the #976 amendment (ALE-1129):** only
+  `tests/test_docs_site.py` reads `docs/reference.md`. Four other tests cite
+  it in docstrings, and about seven docs pages link into it. Splitting the
+  file in the repository would therefore cost less than that amendment
+  said. The build-time cut stays, because it already gives the site every
+  benefit.

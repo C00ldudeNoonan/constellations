@@ -33,8 +33,26 @@ _STYLED_DISQUALIFYING_TAGS = sorted(
 _MAX_STYLED_HEADING_CHARS = 150
 _MAX_HEADING_LEVEL = 6
 
+# `include_structure` flattens a nested table into every table around it, so
+# a table's text is copied once per enclosing table and cell: deep nesting
+# costs roughly the cube of the depth (issue #1022). Real documents nest a
+# handful of levels; a document past either limit fails on its own.
+_MAX_TABLE_NESTING = 16
+# Characters of table cell text the structure may hold, per character of the
+# document's HTML, or in all if that is more.
+_TABLE_CHARS_PER_SOURCE_CHAR = 10
+_TABLE_CHARS_FLOOR = 1_000_000
+
 _BOLD_STYLE_RE = re.compile(r"font-weight\s*:\s*(?:bold(?:er)?|[6-9]\d\d)\b", re.I)
 _FONT_SIZE_RE = re.compile(r"font-size\s*:\s*([\d.]+)\s*(pt|px)", re.I)
+
+
+class HtmlStructureLimitError(Exception):
+    """A document's tables are too deep or too large for `include_structure`.
+
+    The message names the limit and nothing from the document, since it is
+    what lands in ``run_results.json`` and the CLI's error line.
+    """
 
 
 @register(options_model=HtmlBackendOptions)
@@ -89,7 +107,8 @@ class HtmlBackend(BaseBackend):
     def extract(self, path: Path, options: dict[str, Any]) -> ExtractionResult:
         options = self.parse_options(options)
         parser = options.get("parser", "html.parser")
-        soup = _bs4().BeautifulSoup(path.read_text(encoding="utf-8"), parser)
+        source = path.read_text(encoding="utf-8")
+        soup = _bs4().BeautifulSoup(source, parser)
 
         warnings: list[str] = []
         fields: dict[str, Any] = {}
@@ -98,8 +117,10 @@ class HtmlBackend(BaseBackend):
         if include_structure:
             text_field = options.get("text_field", "text")
             body = soup.body or soup
+            _check_table_nesting(body)
             heading_map = _build_heading_map(body, options, warnings)
-            text, sections, tables = _render_structured(body, heading_map)
+            table_chars = max(_TABLE_CHARS_FLOOR, _TABLE_CHARS_PER_SOURCE_CHAR * len(source))
+            text, sections, tables = _render_structured(body, heading_map, table_chars)
             fields[text_field] = text
             fields["sections"] = sections
             fields["tables"] = tables
@@ -143,6 +164,28 @@ class HtmlBackend(BaseBackend):
             ]
 
         return ExtractionResult(fields=fields, warnings=warnings)
+
+
+def _check_table_nesting(root: Tag) -> None:
+    """Refuse tables nested deeper than `_MAX_TABLE_NESTING`, before any is rendered.
+
+    One pass down the tree carrying each element's count of enclosing tables,
+    so the check is linear in the document however deep it nests.
+    """
+    bs4 = _bs4()
+    stack: list[tuple[Tag, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        for child in node.children:
+            if not isinstance(child, bs4.Tag):
+                continue
+            child_depth = depth + 1 if child.name == "table" else depth
+            if child_depth > _MAX_TABLE_NESTING:
+                raise HtmlStructureLimitError(
+                    f"include_structure refuses tables nested more than "
+                    f"{_MAX_TABLE_NESTING} deep"
+                )
+            stack.append((child, child_depth))
 
 
 def _build_heading_map(
@@ -267,20 +310,22 @@ def _anchor_of(tag: Tag) -> str | None:
 
 def _render_structured(
     root: Tag,
-    heading_map: dict[int, tuple[int, str]] | None = None,
+    heading_map: dict[int, tuple[int, str]],
+    table_chars: int,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """Single-pass render of normalized text with heading/table char offsets.
 
     Offsets index into the returned text, so `text[section.char_start:...]`
     slices a section without re-parsing HTML. Nested tables are flattened
-    into their outer table's cell matrix.
+    into their outer table's cell matrix. Past `table_chars` characters of
+    cell text the document is refused rather than rendered (issue #1022).
     """
     bs4 = _bs4()
     parts: list[str] = []
     length = 0
+    cell_chars = 0
     sections: list[dict[str, Any]] = []
     tables: list[dict[str, Any]] = []
-    heading_map = heading_map or {}
 
     def emit_heading(child: Tag, level: int, source: str) -> None:
         newline()
@@ -309,6 +354,23 @@ def _render_structured(
     def newline() -> None:
         if parts and not parts[-1].endswith("\n"):
             emit("\n")
+
+    def table_rows(table: Tag) -> list[list[str]]:
+        nonlocal cell_chars
+        rows: list[list[str]] = []
+        for tr in table.find_all("tr"):
+            row: list[str] = []
+            for td in tr.find_all(["td", "th"]):
+                cell = " ".join(td.get_text(" ", strip=True).split())
+                cell_chars += len(cell)
+                if cell_chars > table_chars:
+                    raise HtmlStructureLimitError(
+                        f"include_structure refuses more than {table_chars:,} "
+                        "characters of table cell text for this document"
+                    )
+                row.append(cell)
+            rows.append(row)
+        return rows
 
     def walk(node: Tag) -> None:
         for child in node.children:
@@ -341,14 +403,7 @@ def _render_structured(
 
             if name == "table":
                 newline()
-                cells = [
-                    [
-                        " ".join(td.get_text(" ", strip=True).split())
-                        for td in tr.find_all(["td", "th"])
-                    ]
-                    for tr in child.find_all("tr")
-                ]
-                cells = [row for row in cells if any(row)]
+                cells = [row for row in table_rows(child) if any(row)]
                 tables.append(
                     {
                         "index": len(tables),

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}history{% endblock %}
+{% macro duration(seconds) -%}
+  {%- if seconds is none %}&ndash;
+  {%- elif seconds < 60 %}{{ "%.0f" | format(seconds) }}s
+  {%- else %}{{ (seconds // 60) | int }}m {{ (seconds % 60) | int }}s
+  {%- endif %}
+{%- endmacro %}
+{% block content %}
+{% set outcome_text = {"stopped": "stopped without finishing", "unknown": "not finished"} %}
+<h1>Run history</h1>
+{% if not runs %}
+<p>No run has written an event file yet. Start <code>stel run</code> or <code>stel build</code>.</p>
+{% else %}
+<p class="muted">The runs whose event files are kept under <code>target/runs/</code>, newest first.
+  Reload to see a run started since.</p>
+<table>
+  <thead><tr><th>Started</th><th>Command</th><th>Target</th><th>Outcome</th><th>Duration</th>
+    <th>Built</th><th>Failed</th><th>Skipped</th><th>Invocation</th></tr></thead>
+  <tbody>
+  {% for r in runs %}
+    <tr>
+      <td>{{ r.started_at or "" }}</td>
+      <td><code>stel {{ r.command }}</code></td>
+      <td><code>{{ r.target }}</code></td>
+      <td><span class="tag">{{ outcome_text.get(r.outcome, r.outcome) }}</span>{% if r.unreadable_lines %}
+        <span class="muted">{{ r.unreadable_lines }} unreadable line(s)</span>{% endif %}</td>
+      <td>{{ duration(r.elapsed_seconds) }}</td>
+      <td>{{ r.models_built }}</td>
+      <td>{{ r.models_failed }}</td>
+      <td>{{ r.models_skipped }}</td>
+      <td><a href="/runs/{{ r.invocation_id }}.html"><code>{{ r.invocation_id }}</code></a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

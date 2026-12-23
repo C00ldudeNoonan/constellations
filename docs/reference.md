@@ -7831,7 +7831,7 @@ run results under `target-path`:
   with no `run_finished`; `pid` and `host` let a reader on the same machine
   show whether the writer is still alive, for display only (ADR-0019). The
   newest 20 files are kept (the oldest is removed when a new one is created),
-  `stel clean` removes them, and a file is created only once a run actually
+  and are what `stel ui`'s run history shows, `stel clean` removes them, and a file is created only once a run actually
   starts, so a command refused by validation leaves none. A write failure
   stops the file with one warning and never fails the run. The default stderr
   ledger is unchanged (there is no "started" line). A new key on an event is
@@ -7902,10 +7902,12 @@ run results under `target-path`:
   8765; `--port` and `--sentences` are the only options), served through the same `stel.loopback` core
   as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
+  `/history.html` and `/runs/<invocation_id>.html` (past runs, below),
   `/plan.html` (`plan.json`) and `/pending.html` (`pending.json`); the docs
   templates are reused. JSON endpoints, each requiring `Sec-Fetch-Site: same-origin`:
   `/api/status`, `/api/project`, `/api/models`, `/api/models/<name>`,
-  `/api/lineage`, `/api/run`, `/api/plan`, `/api/pending`, `/api/star_maps`,
+  `/api/lineage`, `/api/run`, `/api/runs`, `/api/runs/<invocation_id>`,
+  `/api/plan`, `/api/pending`, `/api/star_maps`,
   `/api/star_maps/<name>` (the bundle). A page whose artifact
   has not been written shows which command writes it, and an endpoint answers 404.
   Pages poll `/api/status` every two seconds and reload when an artifact's
@@ -7964,6 +7966,25 @@ run results under `target-path`:
   number in an event that is negative or too large for a float is shown as
   missing. A malformed artifact, the live file included, answers an error
   page, never a dropped connection or a traceback.
+
+  `/history.html` (and `/api/runs`) lists past runs, newest first, one row per
+  run-event file kept under `target/runs/`: start time, command, target,
+  outcome (`succeeded`, `failed`, or for a run with no `run_finished` the live
+  page's running / stopped without finishing / not finished), duration, and
+  models built, failed and skipped (the run's own `run_finished` counts, or
+  for an unfinished run the models' last statuses). Each row opens
+  `/runs/<invocation_id>.html` (and `/api/runs/<invocation_id>`), the same view
+  as the live page for that run; it refetches itself only while the run may
+  still be going. The history is the event files and nothing else, so it is
+  bounded the same way: the newest 20 runs (`run` and `build`, each re-run of
+  `run --watch` included), the oldest removed when a new run starts, all of
+  them removed by `stel clean`; the UI writes nothing of its own, and reads at
+  most the newest 20 files even if more were placed there. A run is named by the
+  32 hex digits in its file's name, never by the text inside the file, and
+  every field is escaped. The page reads no warehouse, so it does not show runs
+  older than the kept files or runs recorded only in the warehouse run log;
+  those are the opt-in warehouse pages, not yet built (ALE-1012). It does not
+  reload when a new run starts: reload it, or watch `/live.html`.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on

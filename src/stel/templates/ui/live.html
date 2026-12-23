@@ -1,8 +1,10 @@
 {% extends "base.html" %}
-{% block title %}live run{% endblock %}
-{# Refetched by live.js rather than reloaded on an artifact change. #}
+{# The live page (`/live.html`) and one kept run's page (`/runs/<id>.html`,
+   `past` set). Refetched by live.js rather than reloaded on an artifact
+   change, and only while `follow` is set: a run that has ended does not move. #}
+{% block title %}{% if past %}run{% else %}live run{% endif %}{% endblock %}
 {% block head_extra %}
-  <script src="/static/live.js" defer></script>
+  {% if follow %}<script src="/static/live.js" defer></script>{% endif %}
 {% endblock %}
 {% macro duration(seconds) -%}
   {%- if seconds is none %}&ndash;
@@ -12,7 +14,7 @@
 {%- endmacro %}
 {% block content %}
 <div id="live">
-<h1>Live run</h1>
+<h1>{% if past %}Run{% else %}Live run{% endif %}</h1>
 {% if run is none %}
 <p>No run has written an event file yet. Start <code>stel run</code> or <code>stel build</code>.</p>
 {% else %}
@@ -59,5 +61,7 @@
 {% endblock %}
 {% block footer %}<footer>
     <code>stel ui</code> (read-only) · project <code>{{ ui_project }}</code> ·
-    follows the newest run under <code>target/runs/</code>
+    {% if past %}one of the runs kept under <code>target/runs/</code>
+    · <a href="/history.html">all kept runs</a>
+    {% else %}follows the newest run under <code>target/runs/</code>{% endif %}
   </footer>{% endblock %}

@@ -3400,19 +3400,31 @@ def docs_serve(ctx: click.Context, port: int) -> None:
         "writes a query-log row per click. Off by default."
     ),
 )
+@click.option(
+    "--previews",
+    is_flag=True,
+    help=(
+        "Show up to 20 sample rows and the column types on each model page. "
+        "Reads the warehouse through the profile's adapter, one bounded "
+        "SELECT per model page view, leaving out columns the model withholds. "
+        "Off by default."
+    ),
+)
 @_project_context_options
 @click.pass_context
-def ui(ctx: click.Context, port: int, sentences: bool) -> None:
+def ui(ctx: click.Context, port: int, sentences: bool, previews: bool) -> None:
     """Serve a read-only operator view of target/ on loopback. Ctrl-C to stop.
 
     Shows the project, models and lineage, the last run, the plan and the
     pending report from the artifacts under target/. It runs nothing and
-    opens no warehouse connection, unless `--sentences` is passed.
+    opens no warehouse connection, unless `--sentences` or `--previews` is
+    passed.
     """
     from .adapters import AdapterError
     from .cli_services.context import ConfigClickError
     from .config import ConfigError
     from .mcp_server.catalog import ArtifactCatalogError
+    from .profile import ProfileError
     from .ui import UiError, serve_ui
     project_dir: Path = ctx.obj["project_dir"]
     try:
@@ -3420,10 +3432,11 @@ def ui(ctx: click.Context, port: int, sentences: bool) -> None:
             project_dir,
             port=port,
             sentences=sentences,
+            previews=previews,
             target=ctx.obj["target"],
             profiles_dir=ctx.obj["profiles_dir"],
         )
-    except (ConfigError, AdapterError, ArtifactCatalogError) as e:
+    except (ConfigError, AdapterError, ArtifactCatalogError, ProfileError) as e:
         raise ConfigClickError(str(e)) from e
     except UiError as e:
         raise click.ClickException(str(e)) from e

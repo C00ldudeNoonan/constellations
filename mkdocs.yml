@@ -8,8 +8,8 @@
 # reference split into pages, and links rewritten for the site.
 site_name: stel
 site_description: >-
-  dbt for unstructured data: declarative pipelines that turn documents, text
-  and files into warehouse tables, embeddings and governed agent context.
+  Tested, governed context for AI agents, built from your own documents:
+  declarative pipelines from files to search indexes served over MCP.
 site_url: https://c00ldudenoonan.github.io/constellations/
 repo_url: https://github.com/C00ldudeNoonan/constellations
 repo_name: C00ldudeNoonan/constellations

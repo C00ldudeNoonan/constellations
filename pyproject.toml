@@ -1,7 +1,7 @@
 [project]
 name = "stel"
 version = "0.34.0"
-description = "dbt for unstructured data — declarative pipelines for documents, text, and ML preprocessing"
+description = "Tested, governed context for AI agents, built from your documents: declarative pipelines from files to search indexes served over MCP"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"

@@ -396,11 +396,13 @@ changed, and Zensical builds from that. Every branch gets a preview
 deployment. A commit that touches none of the docs inputs skips the build
 (`ignoreCommand` in `vercel.json`), and the last deployment stays up.
 
-To connect it, once, in Vercel: **Add New → Project**, import
-`C00ldudeNoonan/constellations`, and leave the framework preset, root
-directory and build settings as they are: `vercel.json` sets them. GitHub
-Pages keeps publishing until the README and PyPI links move to the Vercel
-domain. Then the Pages deploy job in `.github/workflows/docs.yml` can go.
+The Vercel project is `stel-docs`, in the Astrolabe team, and serves
+production at https://stel-docs.vercel.app/ from `master`. Its preview URLs
+sit behind the team's deployment protection, so only team members can open
+them. Change the build in `vercel.json`, not in the dashboard: the file
+overrides the project's settings. GitHub Pages
+keeps publishing until the README and PyPI links move to the Vercel domain.
+Then the Pages deploy job in `.github/workflows/docs.yml` can go.
 
 `docs/reference.md` is served as one page per `## ` section, cut when the
 site is staged, so a new top-level section is a new page. Give it an entry in the

@@ -2,8 +2,9 @@
 
 This is the read side of `run_events.py`. The file is treated as untrusted:
 every field is type-checked before use, a line that does not fit is skipped, a
-linked `runs/` or event file is never followed, and a half-written last line is
-ignored until the writer finishes it.
+linked `runs/` or event file is never followed, a half-written last line is
+ignored until the writer finishes it, and a line past `MAX_LINE_BYTES` is
+dropped. `LiveRunReader` reads each poll from where the last one stopped.
 
 A run with no `run_finished` is either still going or crashed, and the file
 cannot say which. On the host that wrote it the writer's pid can be asked, so
@@ -16,15 +17,15 @@ from __future__ import annotations
 
 import ctypes
 import json
-import math
 import os
 import socket
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 from .paths import is_link
 from .run_events import RUN_EVENTS_DIRNAME, RUN_EVENTS_SCHEMA_VERSION, run_event_files
@@ -36,6 +37,13 @@ QUIET_AFTER_SECONDS = 60.0
 
 # Windows pids are a DWORD; POSIX pids are far smaller.
 _MAX_PID = 2**32 - 1
+
+# A line longer than this is dropped and counted unreadable. The writer's lines
+# are far shorter: the longest, `run_started`, names each selected model once.
+MAX_LINE_BYTES = 1024 * 1024
+_READ_CHUNK_BYTES = 1024 * 1024
+# Compared on every poll to notice a file rewritten in place under the same name.
+_HEAD_BYTES = 4096
 
 
 class LiveRunError(Exception):
@@ -152,7 +160,9 @@ def _seconds(event: dict[str, Any], key: str) -> float | None:
     value = event.get(key)
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value) if 0 <= value < math.inf else None
+    # Compared before `float()`: JSON integers are unbounded, and `10**400`
+    # overflows a float (issue #1021, ALE-1068). The bound also excludes inf.
+    return float(value) if 0 <= value <= sys.float_info.max else None
 
 
 def _timestamp(value: object) -> datetime | None:
@@ -242,22 +252,33 @@ def _parse_line(line: bytes) -> dict[str, Any] | None:
     return event
 
 
-def _fold(data: bytes) -> tuple[_Run, int]:
-    """The run the lines describe, and how many complete lines were unreadable."""
-    run = _Run()
-    unreadable = 0
-    # The last piece has no newline yet: empty, or a line still being written.
-    for line in data.split(b"\n")[:-1]:
-        event = _parse_line(line)
-        if event is None:
-            unreadable += 1
-            continue
-        kind = event.get("event")
-        handler = _FOLD.get(kind) if isinstance(kind, str) else None
-        if handler is not None:
-            handler(run, event)
-        run.last_event_at = _timestamp(event.get("ts")) or run.last_event_at
-    return run, unreadable
+def _fold_line(run: _Run, line: bytes) -> bool:
+    """Apply one complete line to the run; False if the line is unreadable."""
+    event = _parse_line(line)
+    if event is None:
+        return False
+    kind = event.get("event")
+    handler = _FOLD.get(kind) if isinstance(kind, str) else None
+    if handler is not None:
+        handler(run, event)
+    run.last_event_at = _timestamp(event.get("ts")) or run.last_event_at
+    return True
+
+
+@dataclass
+class _Followed:
+    """How far one event file has been read, and what its lines folded into."""
+
+    path: Path
+    identity: tuple[int, int]
+    run: _Run = field(default_factory=_Run)
+    # Bytes consumed: every complete line before this offset is in `run`.
+    offset: int = 0
+    # The file's first bytes as first read; a file rewritten in place differs here.
+    head: bytes = b""
+    unreadable: int = 0
+    # Inside a line longer than `MAX_LINE_BYTES`, dropped until its newline.
+    skipping: bool = False
 
 
 def _newest_file(target_dir: Path) -> Path | None:
@@ -301,18 +322,95 @@ def _state(run: _Run, *, this_host: str) -> tuple[str, Liveness]:
     return state, liveness
 
 
-def live_run(target_dir: Path, *, now: datetime) -> dict[str, Any] | None:
-    """The newest run as the live page and `/api/live` show it, or None if there is none."""
-    path = _newest_file(target_dir)
-    if path is None:
-        return None
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
-        return None  # pruned or cleaned between the listing and the read
-    except OSError as error:
-        raise LiveRunError(f"cannot read the run-event file: {type(error).__name__}") from error
-    run, unreadable = _fold(data)
+class LiveRunReader:
+    """Follows the newest event file across polls, reading only bytes it has not seen.
+
+    The UI polls every two seconds. Rereading the whole file each time made a
+    poll's cost grow with the run (issue #1021, ALE-1068), so the fold is kept
+    and each poll reads from the remembered offset. A different newest file, a
+    different file under the same name, a file shorter than the offset, or one
+    whose first bytes changed is read again from the start. One lock: the
+    server answers requests on threads.
+    """
+
+    def __init__(self, target_dir: Path) -> None:
+        self._target_dir = target_dir
+        self._followed: _Followed | None = None
+        self._lock = threading.Lock()
+
+    def read(self, *, now: datetime) -> dict[str, Any] | None:
+        """The newest run as the live page and `/api/live` show it, or None if there is none."""
+        with self._lock:
+            followed = self._advance()
+            if followed is None:
+                return None
+            return _payload(followed, now=now)
+
+    def _advance(self) -> _Followed | None:
+        path = _newest_file(self._target_dir)
+        if path is None:
+            self._followed = None
+            return None
+        try:
+            with path.open("rb") as handle:
+                stat = os.fstat(handle.fileno())
+                identity = (stat.st_dev, stat.st_ino)
+                followed = self._followed
+                if followed is None or not _same_file(followed, path, identity, handle, stat):
+                    followed = _Followed(path=path, identity=identity)
+                _read_new(followed, handle)
+        except FileNotFoundError:
+            self._followed = None
+            return None  # pruned or cleaned between the listing and the read
+        except OSError as error:
+            self._followed = None
+            raise LiveRunError(
+                f"cannot read the run-event file: {type(error).__name__}"
+            ) from error
+        self._followed = followed
+        return followed
+
+
+def _same_file(
+    followed: _Followed, path: Path, identity: tuple[int, int], handle: BinaryIO,
+    stat: os.stat_result,
+) -> bool:
+    """Whether `handle` is still the file `followed` has been reading, grown or not."""
+    if followed.path != path or followed.identity != identity or stat.st_size < followed.offset:
+        return False
+    handle.seek(0)
+    return handle.read(len(followed.head)) == followed.head
+
+
+def _read_new(followed: _Followed, handle: BinaryIO) -> None:
+    """Fold the complete lines past `followed.offset`; leave a partial last line for later.
+
+    Memory is bounded by `_READ_CHUNK_BYTES` plus `MAX_LINE_BYTES`, whatever the
+    file's size, and an unterminated line is read again on the next poll.
+    """
+    handle.seek(followed.offset)
+    pending = b""
+    while chunk := handle.read(_READ_CHUNK_BYTES):
+        if not followed.head:
+            followed.head = chunk[:_HEAD_BYTES]
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for line in lines:
+            followed.offset += len(line) + 1
+            if followed.skipping:
+                followed.skipping = False
+                followed.unreadable += 1
+            elif len(line) > MAX_LINE_BYTES or not _fold_line(followed.run, line):
+                followed.unreadable += 1
+        if followed.skipping or len(pending) > MAX_LINE_BYTES:
+            # No writer line is this long; drop it rather than hold it.
+            followed.skipping = True
+            followed.offset += len(pending)
+            pending = b""
+
+
+def _payload(followed: _Followed, *, now: datetime) -> dict[str, Any]:
+    run = followed.run
     state, liveness = _state(run, this_host=socket.gethostname())
     quiet = _elapsed(run.last_event_at, now)
     # A run that has ended, cleanly or not, stops the clock at its last event.
@@ -336,5 +434,10 @@ def live_run(target_dir: Path, *, now: datetime) -> dict[str, Any] | None:
         "models": models,
         "sources": [{"name": name, "documents": count} for name, count in run.sources.items()],
         "finished": run.finished,
-        "unreadable_lines": unreadable,
+        "unreadable_lines": followed.unreadable,
     }
+
+
+def live_run(target_dir: Path, *, now: datetime) -> dict[str, Any] | None:
+    """One read of the newest run, from the start of its file. The UI keeps a reader."""
+    return LiveRunReader(target_dir).read(now=now)

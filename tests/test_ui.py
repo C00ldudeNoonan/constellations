@@ -19,6 +19,7 @@ import pytest
 from click.testing import CliRunner
 
 import stel.adapters.registry as adapter_registry
+import stel.ui as ui_module
 from stel.cli import cli
 from stel.ui import UiError, ui_server
 
@@ -298,6 +299,35 @@ def test_a_malformed_artifact_is_an_error_not_a_crash(serve: _Client, project: P
     assert serve.json("/api/run")[0] == 500
     assert serve.text("/run.html")[0] == 500
     assert serve.text("/")[0] == 200
+
+
+def test_a_manifest_without_its_project_is_an_error_page(
+    serve: _Client, project: Path
+) -> None:
+    """Issue #1021 (ALE-1068): every page reads `project`, and its absence raised
+    `jinja2.UndefinedError` outside the `UiError` boundary."""
+    _write(project, "manifest.json", {k: v for k, v in _MANIFEST.items() if k != "project"})
+    for path in ("/", "/lineage.html", "/model_raw_docs.html"):
+        status, body = serve.json(path)
+        assert status == 500 and "run `stel compile`" in body["error"]["message"]
+
+
+def test_an_unexpected_error_answers_500_without_its_text(
+    serve: _Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #1021 (ALE-1068): an exception no check foresaw is answered at the
+    boundary, and its text, which can quote an artifact, reaches neither the reply
+    nor the log."""
+    def broken(*args: object) -> None:
+        raise RuntimeError("secret-artifact-text")
+
+    monkeypatch.setattr(ui_module, "_page_context", broken)
+    monkeypatch.setattr(ui_module, "_api_payload", broken)
+    with caplog.at_level("DEBUG"):
+        for path in ("/", "/api/project"):
+            status, _, body = serve.get(path)
+            assert status == 500 and b"secret-artifact-text" not in body
+    assert "secret-artifact-text" not in caplog.text and "RuntimeError" in caplog.text
 
 
 def test_a_model_name_is_never_joined_into_a_path(serve: _Client) -> None:

@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 import stel.live_run as live_run_module
-from stel.live_run import live_run, process_liveness
+from stel.live_run import LiveRunReader, live_run, process_liveness
 from stel.ui import ui_server
 
 _NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
@@ -156,6 +156,74 @@ def test_bad_and_half_written_lines_are_skipped_not_fatal(tmp_path: Path) -> Non
     assert (a["done"], a["total"], b["rows"], b["elapsed_seconds"]) == (None, None, None, None)
 
 
+@pytest.mark.parametrize("change", ["truncated", "rewritten in place"])
+def test_a_file_replaced_under_the_same_name_is_read_from_the_start(
+    tmp_path: Path, change: str
+) -> None:
+    """Issue #1021 (ALE-1068): a reader that resumes from its offset must notice
+    the bytes before it are no longer the ones it folded."""
+    reader = LiveRunReader(tmp_path)
+    # Past the bytes the reader compares, so a truncation keeps them unchanged.
+    padding = [_event("model_progress", 6, model="b", done=i, total=99) for i in range(60)]
+    kept = [_started(10, command="old"), *padding]
+    path = _write(tmp_path, [*kept, _event("model_finished", 5, model="a", rows=1)])
+    assert path.stat().st_size > 8192
+    assert reader.read(now=_NOW) is not None
+    old_size = path.stat().st_size
+    if change == "truncated":
+        new = kept
+    else:
+        # Longer than before, so only the first bytes can tell it apart.
+        new = [_started(10, command="new"), *padding, *[_event("model_skipped", 5, model="b")] * 2]
+    path.write_text("".join(json.dumps(e) + "\n" for e in new), encoding="utf-8",
+                    newline="\n")
+    assert (path.stat().st_size < old_size) == (change == "truncated")
+    run = reader.read(now=_NOW)
+    assert run is not None
+    assert run["command"] == ("old" if change == "truncated" else "new")
+    assert run["models"][0]["status"] == "pending"  # `a` finished only in the old file
+
+
+def test_a_half_written_line_is_read_once_it_is_finished(tmp_path: Path) -> None:
+    """Issue #1021 (ALE-1068): the offset stops before an unterminated line, so
+    the next poll reads all of it rather than its second half."""
+    reader = LiveRunReader(tmp_path)
+    finished = json.dumps(_event("run_finished", 1, ok=2, errored=0, skipped=0))
+    path = _write(tmp_path, [_started(10)], tail=finished[:20])
+    first = reader.read(now=_NOW)
+    assert first is not None and first["finished"] is None
+    with path.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write(finished[20:] + "\n")
+    run = reader.read(now=_NOW)
+    assert run is not None and run["unreadable_lines"] == 0
+    assert run["finished"] == {"ok": 2, "errored": 0, "skipped": 0}
+
+
+@pytest.mark.parametrize("polls", [1, 2])
+def test_a_line_past_the_cap_is_dropped_not_held(
+    tmp_path: Path, polls: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #1021 (ALE-1068): the reader holds at most `MAX_LINE_BYTES` of one
+    line, so a huge line is counted unreadable even when it is valid JSON, whether
+    it arrives whole or across polls."""
+    cap = 64 * 1024  # below the read chunk, so both the whole and the split path run
+    monkeypatch.setattr(live_run_module, "MAX_LINE_BYTES", cap)
+    reader = LiveRunReader(tmp_path)
+    huge = json.dumps(_event("run_finished", 1, ok=9, pad="x" * (3 * cap)))
+    after = json.dumps(_event("model_finished", 1, model="a", rows=3)) + "\n"
+    if polls == 1:
+        _write(tmp_path, [_started(10)], tail=huge + "\n" + after)
+    else:
+        path = _write(tmp_path, [_started(10)], tail=huge[: cap + 10])
+        reader.read(now=_NOW)
+        with path.open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write(huge[cap + 10 :] + "\n" + after)
+    run = reader.read(now=_NOW)
+    assert run is not None and run["unreadable_lines"] == 1
+    assert run["finished"] is None
+    assert run["models"][0]["rows"] == 3
+
+
 @pytest.mark.parametrize("pid", [0, -1, 2**40])
 def test_a_pid_that_is_not_a_process_is_never_passed_to_the_os(
     pid: int, monkeypatch: pytest.MonkeyPatch
@@ -248,3 +316,68 @@ def test_a_linked_runs_directory_is_refused(get: Any, monkeypatch: pytest.Monkey
     monkeypatch.setattr(live_run_module, "is_link", lambda path: path.name == "runs")
     status, body = get("/api/live")
     assert status == 500 and "link" in body
+
+
+def test_an_out_of_range_duration_is_an_invalid_field_not_a_dropped_connection(
+    get: Any, project: Path
+) -> None:
+    """Issue #1021 (ALE-1068): JSON integers are unbounded, and `float(10**400)`
+    raised `OverflowError` past the error boundary, closing the connection."""
+    _write(project / "target", [
+        _started(10),
+        _event("model_finished", 5, model="a", duration_seconds=10**400),
+    ])
+    assert get("/live.html")[0] == 200
+    status, body = get("/api/live")
+    assert status == 200 and json.loads(body)["run"]["models"][0]["elapsed_seconds"] is None
+
+
+class _CountingReads:
+    """A binary handle that records how many bytes each read returned."""
+
+    def __init__(self, handle: Any, counts: list[int]) -> None:
+        self._handle = handle
+        self._counts = counts
+
+    def __enter__(self) -> _CountingReads:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._handle.close()
+
+    def fileno(self) -> int:
+        return self._handle.fileno()
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._handle.seek(offset, whence)
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._handle.read(size)
+        self._counts.append(len(data))
+        return data
+
+
+def test_a_poll_reads_what_was_appended_not_the_whole_file(
+    get: Any, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #1021 (ALE-1068): every poll reread and refolded the whole file; an
+    82 MB one took 13 s and 183 MB a request."""
+    progress = [_event("model_progress", 5, model="a", done=i, total=10**6)
+                for i in range(10_000)]
+    path = _write(project / "target", [_started(10), *progress])
+    assert path.stat().st_size > 1_000_000
+    counts: list[int] = []
+    real_open = Path.open
+
+    def counting_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        handle = real_open(self, *args, **kwargs)
+        return _CountingReads(handle, counts) if self.suffix == ".jsonl" else handle
+
+    monkeypatch.setattr(Path, "open", counting_open)
+    assert get("/api/live")[0] == 200
+    with real_open(path, "a", encoding="utf-8", newline="\n") as stream:
+        stream.write(json.dumps(_event("model_finished", 1, model="a", rows=7)) + "\n")
+    counts.clear()
+    run = json.loads(get("/api/live")[1])["run"]
+    assert run["models"][0]["rows"] == 7
+    assert 0 < sum(counts) < 16_384

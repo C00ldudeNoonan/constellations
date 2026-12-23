@@ -108,7 +108,10 @@ so do not put it on a network transport as it is.
   holds the text of your notes, the passages, the vectors, and the index.
   `profiles.yml` has one target, that file, and names no shared warehouse.
 - **Searches.** `stel search` and the MCP server read that file. A query is
-  not sent anywhere while the embedding provider is `deterministic`.
+  not sent anywhere while the embedding provider is `deterministic`. If you
+  later add `mcp-upstream` to `profiles.yml`, a search that names a
+  `group_model` or `scope: group` is also sent to that group server; every
+  other search still stays here.
 
 Treat `target/` like the notes themselves: keep it out of version control
 and out of synced or shared folders unless the notes are there too. stel

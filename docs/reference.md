@@ -75,7 +75,8 @@ filter (`access: public`, which is why `stel search` needs no identity), so
 serve it over stdio only. The warehouse file is created with your account's
 default permissions; stel forces owner-only mode on its cache files, not on
 the warehouse. The index lives in the warehouse file, and a server that has
-answered a search keeps that file open, so stop the server before `stel run`.
+answered a search keeps that file open, so stop the server before `stel run`;
+until then the run is [refused](#duckdb-native-search).
 
 This template is also the quickest way to a project of your own notes served
 next to a group's governed context: see [A personal project beside a group
@@ -4379,6 +4380,12 @@ extensions are installed on first connect, which requires network access once
 connection and closes only that connection, so pointing it at the warehouse
 file does not close the database out from under the warehouse adapter.
 
+Sharing the warehouse file has one cost: `stel mcp serve` keeps the store open
+after its first search, so `stel run` and `stel build` are refused until the
+server stops. Give the store its own `path` to keep the warehouse file free; a
+run that publishes the index still needs the store's file, and is refused while
+the server has it open.
+
 Three behaviors are worth knowing before choosing it:
 
 **Approximate vector search is opt-in.** DuckDB will not build a persistent
@@ -4790,9 +4797,24 @@ A served query used to open the warehouse three or more times, each a
 credential resolution of about two seconds on BigQuery; on a session that
 holds its connection, `warehouse_connect` appears on the first request only.
 A file-backed DuckDB warehouse still connects per request, because an open
-DuckDB file is an exclusive lock and a server that kept it would block
-`stel run` in another process for as long as it ran. A held connection that
-fails is discarded, and the next request reconnects.
+DuckDB file is an exclusive lock. A held connection that fails is discarded,
+and the next request reconnects.
+
+**Whether serving blocks `stel run` on a DuckDB warehouse depends on where the
+index is.** The server keeps the retrieval store open, not the warehouse:
+
+- **LanceDB store:** the index is a separate directory, so the warehouse file is
+  free between requests and `stel run` works beside a running server. A run that
+  starts while a request is using the warehouse is refused; run it again.
+- **`duckdb` store in the warehouse file:** the index and the warehouse are one
+  file. Once the server has answered a search it holds that file until it exits,
+  and a rebuild needs the server stopped first.
+
+A stel command that needs a DuckDB warehouse file another process has open exits
+1 with `code=duckdb_warehouse_locked`. Stop the process that has it open (the MCP
+server, another stel command or a DuckDB client) and run the command again. A
+file that cannot be opened for another reason is reported as
+`code=duckdb_connect_failed`.
 
 Filters are repeatable `FIELD OP VALUE` triples. Operators are `eq`, `ne`,
 `lt`, `le`, `gt`, `ge`, `in`, and `array_contains_any`; the last two take a

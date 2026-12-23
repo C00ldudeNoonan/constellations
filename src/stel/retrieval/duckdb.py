@@ -43,6 +43,7 @@ from typing import Any, Literal, Self
 import pyarrow as pa
 from pydantic import ConfigDict, Field, field_validator
 
+from ..duckdb_lock import held_by_another_process
 from ..hashing import canonical_fingerprint
 from ..optional_dependencies import optional_dependency_version
 from .base import (
@@ -292,26 +293,33 @@ class DuckDBStore(RetrievalStore):
 
         path = self._config.local_data_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        conn = None
+        locked = False
         try:
             conn = duckdb.connect(str(path))
-        except duckdb.IOException:
+        except Exception as error:
             # DuckDB is single-writer per file across processes, which matters
-            # far more here than for a remote store: a concurrent publisher is
-            # an ordinary operational condition, not a configuration mistake.
-            # Classified separately so an operator is not sent to check their
-            # profile when the answer is "something else has the file open".
-            # Only the exception *type* is inspected -- DuckDB's message
-            # carries the database path, which must not reach logs.
+            # far more here than for a remote store: a concurrent publisher or
+            # a server is an ordinary operational condition, not a
+            # configuration mistake. Classified separately so an operator is
+            # not sent to check their profile when the answer is "something
+            # else has the file open", nor told to stop a process when the
+            # file is missing or damaged (#996). DuckDB's message carries the
+            # database path, which must not reach logs, so the error is raised
+            # outside this handler: `from None` alone would leave the native
+            # exception reachable as `__context__`.
+            locked = isinstance(error, duckdb.IOException) and held_by_another_process(
+                str(error), path
+            )
+        if locked:
             raise RetrievalError(
                 "DuckDB database is already open by another process "
                 "(code=duckdb_database_locked). DuckDB allows one writer per "
-                "file; wait for the other publisher to finish, or give the "
-                "retrieval store its own path."
-            ) from None
-        except Exception:
-            raise RetrievalError(
-                "DuckDB operation 'connect' failed (code=duckdb_connect_failed)"
-            ) from None
+                "file; wait for the other publisher to finish, or stop the "
+                "`stel mcp serve` that is serving this index."
+            )
+        if conn is None:
+            raise RetrievalError("DuckDB operation 'connect' failed (code=duckdb_connect_failed)")
         try:
             self._load_extensions(conn)
         except Exception:

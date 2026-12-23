@@ -74,9 +74,10 @@ anything, and `stel test` runs the checks each model declares.
 
 Stop the MCP server before you run. Once the server below has answered a
 search it keeps `target/personal.duckdb` open, and DuckDB lets only one
-process hold a file it writes to, so `stel run` from another terminal fails
-with a "being used by another process" error until the server exits. Close
-the agent session that started it (or remove the server from the client),
+process hold a file it writes to, so `stel run` from another terminal is
+refused (`code=duckdb_warehouse_locked`) until the server exits. `stel search`,
+`stel plan` and `stel test` read the same file and are refused too. Close the
+agent session that started the server (or remove the server from the client),
 run, and start it again.
 
 ## Serve it to your agent

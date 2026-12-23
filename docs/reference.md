@@ -1766,6 +1766,11 @@ local file. Point `path:` at a `md:` database and supply the service token:
   logs, or generated dbt sources, and is revealed only at connection. If you
   omit it, DuckDB reads its own `motherduck_token` environment variable.
 - `token` is only valid on a `md:` path; a local DuckDB file needs none.
+- A connection MotherDuck refuses stops the command with
+  `code=motherduck_connect_failed` and what to check: that the token is set and
+  valid, that the database in `path` exists in that account, and that the
+  machine can reach MotherDuck. DuckDB's own message is not shown, because it
+  can carry the database name, account detail or authentication text.
 
 Because MotherDuck runs the DuckDB engine, the full capability set
 (transactions, atomic replace, incremental merge, paged state, SQL models,
@@ -1905,6 +1910,9 @@ secrets into environment variables, then replace the YAML value with one exact
 reference. Replace mixed interpolation such as
 `Bearer {{ env_var('TOKEN') }}` and credential defaults with an environment
 variable containing the complete value. Literal `keyfile` paths remain valid.
+`keyfile` is a path unless it is an exact `{{ env_var('NAME') }}`, which
+names a variable holding the path; a bare word such as `keyfile: sa` is the
+file `sa` in the project directory, never a variable named `sa`.
 
 Materialized tables, `--store-failures` tables, and incremental state all
 live in the configured dataset — no DuckDB involved. `stel clean` does not
@@ -2483,6 +2491,10 @@ in `token`, or `token_file_path`), `oauth` (a bearer `token`) or
 `externalbrowser`. `method:` is inferred for a key and for `token_file_path`;
 a bare `token` needs `method: pat` or `oauth`, and `externalbrowser` must be
 named. Secret fields accept only an exact `{{ env_var('NAME') }}` reference.
+`private_key_path` and `token_file_path` are paths, resolved against the
+project directory when relative, unless the value is an exact
+`{{ env_var('NAME') }}`, which names a variable holding the path; a bare
+word such as `rsa_key` is the file `rsa_key`, never a variable.
 `externalbrowser` opens a browser, so it is refused without an interactive
 terminal and under `stel mcp serve`. Password and MFA authentication are not
 supported and are refused by name. The session `QUERY_TAG` is `stel:run=<id>`
@@ -6163,7 +6175,8 @@ python -m spacy download en_core_web_sm
 ```
 
 Without the model, calls into `redact_pii` raise a clear `PIIError` pointing
-at this command.
+at this command. stel never downloads or installs the model itself, so a run
+that is offline or locked down fails the same way.
 
 For a customer-facing relation, use an allow-list projection:
 

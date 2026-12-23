@@ -180,15 +180,20 @@ class SnowflakeWarehouseConfig(WarehouseConfig):
     # ─── auth ─────────────────────────────────────────────────────────────
     method: AuthMethod | None = None
     private_key: CredentialReference | None = Field(default=None, repr=False, exclude=True)
+    # A path field takes a path or an exact `{{ env_var('NAME') }}`, which
+    # `prepare_profile_input` has already turned into a reference. Path is
+    # tried first, left to right: in Pydantic's default smart mode a bare
+    # word such as `rsa_key` matched the reference branch's environment-name
+    # check and was read as a variable (issue #1003, ALE-1070).
     private_key_path: Path | CredentialReference | None = Field(
-        default=None, repr=False, exclude=True
+        default=None, repr=False, exclude=True, union_mode="left_to_right"
     )
     private_key_passphrase: CredentialReference | None = Field(
         default=None, repr=False, exclude=True
     )
     token: CredentialReference | None = Field(default=None, repr=False, exclude=True)
     token_file_path: Path | CredentialReference | None = Field(
-        default=None, repr=False, exclude=True
+        default=None, repr=False, exclude=True, union_mode="left_to_right"
     )
 
     @classmethod

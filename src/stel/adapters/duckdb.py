@@ -108,6 +108,38 @@ def _connect_file(path: Path) -> duckdb.DuckDBPyConnection:
     raise AdapterError(_WAREHOUSE_LOCKED if locked else _WAREHOUSE_NOT_OPENED) from cause
 
 
+_MOTHERDUCK_NOT_CONNECTED = (
+    "Could not connect to MotherDuck (code=motherduck_connect_failed). Check that "
+    "the MotherDuck token is set and still valid (the profile's `token`, or "
+    "MotherDuck's own token variable when the profile names none), that the "
+    "database in the warehouse `path` exists in that account, and that this "
+    "machine can reach MotherDuck over the network."
+)
+
+
+def _connect_motherduck(config: DuckDBWarehouseConfig) -> duckdb.DuckDBPyConnection:
+    """Open a MotherDuck connection, or say why not without DuckDB's words (#1005).
+
+    The token, when configured, is revealed only here, into the native
+    connection config, and never logged or serialized. Without it, DuckDB reads
+    MotherDuck's own token environment variable. The native message can carry
+    the database name, account detail or authentication text, so only the
+    failure's class is kept. The error is raised outside the handler because
+    `from` alone would leave the native exception reachable as `__context__`.
+    """
+    # A missing credential raises its own error before the handler is entered.
+    connect_config: dict[str, str | bool | int | float | list[str]] | None = None
+    if config.token is not None:
+        connect_config = {"motherduck_token": config.token.resolve().reveal()}
+    try:
+        if connect_config is not None:
+            return duckdb.connect(str(config.path), config=connect_config)
+        return duckdb.connect(str(config.path))
+    except duckdb.Error as error:
+        cause = sanitized_adapter_cause(error)
+    raise AdapterError(_MOTHERDUCK_NOT_CONNECTED) from cause
+
+
 _DUCKDB_INTEGER_TYPES = frozenset(
     {
         "TINYINT", "SMALLINT", "INTEGER", "INT", "BIGINT", "HUGEINT",
@@ -554,17 +586,8 @@ class DuckDBAdapter(WarehouseAdapter):
         config = self.config
         assert isinstance(config, DuckDBWarehouseConfig)
         if config.is_motherduck:
-            # MotherDuck is the same engine reached over the network; the token
-            # (when supplied) is revealed only here, into the native connection
-            # config, and never logged or serialized. Without it, DuckDB reads
-            # its own `motherduck_token` env var.
-            if config.token is not None:
-                connect_config: dict[str, str | bool | int | float | list[str]] = {
-                    "motherduck_token": config.token.resolve().reveal()
-                }
-                self._con = duckdb.connect(str(config.path), config=connect_config)
-            else:
-                self._con = duckdb.connect(str(config.path))
+            # MotherDuck is the same engine reached over the network.
+            self._con = _connect_motherduck(config)
         else:
             db_path = self._resolved_path()
             db_path.parent.mkdir(parents=True, exist_ok=True)

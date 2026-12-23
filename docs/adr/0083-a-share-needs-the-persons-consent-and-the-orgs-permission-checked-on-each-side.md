@@ -107,6 +107,11 @@ a session by hand does not get past their own `deny`. Redactions and notices
 from all matching rules are combined. The outcome does not depend on where a
 rule sits in a file.
 
+There is one exception. When an org `require` matches, the person's standing
+`deny` rules are set aside before the ranking, and the `require` then counts as
+an `allow` from both sides. So an org `deny` still refuses the share, and a
+`hold` from either side still holds it.
+
 ### Required sharing
 
 `require` is org-only and off unless an admin writes a rule for named repos or
@@ -116,8 +121,9 @@ shared. It does not compel anyone.
 - The personal server shows the rule before that session is captured for
   sharing. If it was not shown, the rule does not apply to that session.
 - It covers findings only, never a transcript.
-- It stands in for the person's consent and overrides their standing `deny`
-  rules. It does not override an org `deny`, any `hold`, or redaction.
+- It stands in for the person's consent and sets aside their standing `deny`
+  rules, the one exception to strictest-wins above. It does not override an org
+  `deny`, any `hold`, or redaction.
 - The person can still withdraw that session during the hold or revoke it
   later. The admin is told; no approval is needed.
 
@@ -211,6 +217,9 @@ an additive transcript version that records them (ALE-1169). `topic` needs a
 classifier with a measured miss rate (ALE-1166). Until each exists, a policy
 that uses it is refused at load.
 
+`require` is not in the first release. It must name a repo or workflow, so no
+valid `require` rule can be written before ALE-1169.
+
 The transcript must also record `get_document` calls and the scope of each id
 before the audience rule can be relied on (ALE-1168). Sharing does not ship
 before that, or before ALE-1061 stops shell output surviving conversion.
@@ -293,6 +302,9 @@ has to be readable by personal servers that hold no warehouse credential.
 
 - **An org must write a policy before anyone can share.** The first run of a
   new group refuses every share and says why.
+- **Both 24-hour values are starting points, not measurements.** The default
+  hold and the policy cache lifetime were picked to leave time to notice a
+  mistake without stalling sharing. Revisit them once there is use to measure.
 - **Policies move at the speed of the cache.** A tightened org rule can take 24
   hours to reach a personal server. The arrival check closes that gap for new
   shares.

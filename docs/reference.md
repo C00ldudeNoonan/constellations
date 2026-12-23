@@ -6150,7 +6150,8 @@ python -m spacy download en_core_web_sm
 ```
 
 Without the model, calls into `redact_pii` raise a clear `PIIError` pointing
-at this command.
+at this command. stel never downloads or installs the model itself, so a run
+that is offline or locked down fails the same way.
 
 For a customer-facing relation, use an allow-list projection:
 

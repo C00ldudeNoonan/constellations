@@ -450,3 +450,46 @@ def test_support_tickets_redacted_example_omits_sensitive_source_fields() -> Non
     )
     assert "summary_redacted" in options["keep_fields"]
     assert options.get("include_raw_text", False) is False
+
+
+def test_missing_spacy_model_raises_without_downloading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing model raises PIIError; Presidio is never let download it (issue #1004).
+
+    Presidio's spaCy engine calls ``spacy.cli.download`` for an absent model,
+    which pip-installs it into the active environment mid-run. The model is
+    simulated as absent and every download route is made to fail loudly, so
+    the test touches no network and installs nothing whether or not the real
+    model is present.
+    """
+    pytest.importorskip("presidio_analyzer")
+    import socket
+    import subprocess
+
+    import spacy.cli
+    import spacy.util
+
+    attempts: list[str] = []
+
+    def _refuse(name: str) -> Any:
+        def _call(*args: object, **kwargs: object) -> None:
+            attempts.append(name)
+            raise AssertionError(f"{name} called while building the PII analyzer")
+
+        return _call
+
+    monkeypatch.chdir(tmp_path)  # no model directory named like the model here
+    monkeypatch.setattr(spacy.util, "is_package", lambda name: False)
+    monkeypatch.setattr(spacy.cli, "download", _refuse("spacy.cli.download"))
+    for name in ("run", "call", "check_call", "check_output", "Popen"):
+        monkeypatch.setattr(subprocess, name, _refuse(f"subprocess.{name}"))
+    monkeypatch.setattr(socket.socket, "connect", _refuse("socket.connect"))
+
+    with pytest.raises(
+        pii_module.PIIError,
+        match=r"spaCy model 'en_core_web_sm' is not installed\. "
+        r"Run: python -m spacy download en_core_web_sm",
+    ):
+        redact_pii("Call Alex at 555-0100.")
+    assert attempts == []

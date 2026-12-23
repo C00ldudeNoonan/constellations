@@ -206,6 +206,72 @@ def test_proxy_headers_are_not_an_identity_source_on_the_gateway(
     assert not [name for name in GATEWAY_ENV_VARS if "PROXY" in name]
 
 
+# ─── the grant TTL: one rule at both doors ─────────────────────────────────
+
+BAD_GRANT_TTLS = ["inf", "-inf", "nan", "0", "-5", "0.5", "3601", "sixty", "1e400"]
+
+
+@pytest.mark.parametrize("value", BAD_GRANT_TTLS)
+def test_the_cli_and_the_gateway_refuse_the_same_grant_ttl_with_the_same_words(
+    environment: Any, value: str
+) -> None:
+    """Issue #1002 (ALE-1063): the gateway read `STEL_MCP_GRANT_TTL_SECONDS`
+    with a bare `float()`, so `inf` kept a revoked grant applying until a
+    restart, `nan` meant no cache entry ever expired, and `0` became the
+    60-second default where `--grant-ttl-seconds 0` was refused. The CLI's
+    `FloatRange(min=1)` let `inf` and `nan` through too. Both doors now refuse
+    each of these before building anything, with one message that differs only
+    in the name of the setting."""
+    from click.testing import CliRunner
+
+    from stel.cli import cli
+    from stel.mcp_server.gateway import create_server
+
+    built = environment(**GATEWAY_IDENTITY, STEL_MCP_GRANT_TTL_SECONDS=value)
+    with pytest.raises(ValueError) as refused:
+        create_server()
+    assert built == [], "the service was built before the refusal"
+
+    result = CliRunner().invoke(
+        cli, ["mcp", "serve", "--grant-ttl-seconds", value], catch_exceptions=False
+    )
+    assert result.exit_code == 2, result.output
+    assert built == [], "the CLI built the service before the refusal"
+
+    gateway_message = str(refused.value)
+    assert gateway_message.startswith("STEL_MCP_GRANT_TTL_SECONDS must be ")
+    assert f"got {value!r}" in gateway_message
+    cli_message = " ".join(result.output.split())
+    expected = gateway_message.replace(
+        "STEL_MCP_GRANT_TTL_SECONDS", "--grant-ttl-seconds"
+    )
+    assert expected in cli_message
+
+
+@pytest.mark.parametrize(("value", "seconds"), [("1", 1.0), ("30", 30.0), ("3600", 3600.0)])
+def test_a_grant_ttl_in_range_reaches_the_service_as_written(
+    environment: Any, value: str, seconds: float
+) -> None:
+    """The gateway passes the operator's TTL through unchanged, the bounds
+    inclusive (#1002); before, a falsy value was replaced by the default."""
+    from stel.mcp_server.gateway import create_server
+
+    built = environment(**GATEWAY_IDENTITY, STEL_MCP_GRANT_TTL_SECONDS=value)
+    create_server()
+
+    assert built[0]["grant_ttl_seconds"] == seconds
+
+
+def test_an_unset_grant_ttl_is_the_default(environment: Any) -> None:
+    from stel.mcp_server.gateway import create_server
+    from stel.mcp_server.grants import DEFAULT_GRANT_TTL_SECONDS
+
+    built = environment(**GATEWAY_IDENTITY)
+    create_server()
+
+    assert built[0]["grant_ttl_seconds"] == DEFAULT_GRANT_TTL_SECONDS
+
+
 # ─── the gateway's identity ────────────────────────────────────────────────
 
 

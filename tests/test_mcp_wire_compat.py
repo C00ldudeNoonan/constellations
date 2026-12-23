@@ -97,6 +97,8 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "filters": None,
             "entity_scope": None,
             "detail": "lean",
+            "scope": "personal",
+            "group_model": None,
             "schema_version": "mcp_context/v2",
         },
         "required": ["model", "query"],
@@ -108,6 +110,7 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "entity_scope_applied",
             "safe_error_code",
             "error",
+            "scopes",
         ],
     },
     "get_document": {
@@ -117,6 +120,7 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "document_version_id": REQUIRED,
             "limit": 20,
             "cursor": None,
+            "scope": "personal",
             "schema_version": "mcp_context/v2",
         },
         "required": ["model", "document_id", "document_version_id"],
@@ -131,6 +135,7 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "chunks",
             "next_cursor",
             "error",
+            "scope",
         ],
     },
     "get_context_lineage": {
@@ -138,6 +143,7 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "model": REQUIRED,
             "reference_type": REQUIRED,
             "reference_id": REQUIRED,
+            "scope": "personal",
             "schema_version": "mcp_context/v2",
         },
         "required": ["model", "reference_type", "reference_id"],
@@ -152,6 +158,7 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "relation_types": None,
             "as_of": None,
             "limit": 25,
+            "scope": "personal",
             "schema_version": "mcp_context/v2",
         },
         "required": ["model"],
@@ -163,6 +170,7 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "as_of",
             "truncated",
             "error",
+            "scope",
         ],
     },
 }
@@ -781,8 +789,10 @@ def test_search_context_response(client: WireClient) -> None:
         "rank", "score", "document_id", "document_version_id", "context_id", "chunk_id",
         "snippet", "snippet_truncated", "source_version", "entities", "interval",
         "freshness", "citation", "lineage", "attributes", "matched_terms",
-        "served_model", "served_generation",
+        "served_model", "served_generation", "scope", "scope_rank",
     }  # fmt: skip
+    # This server reads no group, so it says nothing about scopes (ADR-0082).
+    assert (hit["scope"], hit["scope_rank"], body["scopes"]) == (None, None, [])
     assert CHUNK_HIDDEN not in json.dumps(body)
 
 

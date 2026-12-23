@@ -132,10 +132,17 @@ arrive JSON-shaped: a `date` or `timestamp` attribute is an ISO string.
 `stel search`. It is the only control over what leaves the governed boundary,
 so an attribute declared for filtering alone should say so.
 
-## The catalog with a group upstream
+## Reading a group upstream
 
-On a personal server whose target sets
-[`mcp-upstream`](mcp.md#one-server-that-reads-the-group-too),
+A personal server whose target sets
+[`mcp-upstream`](mcp.md#one-server-that-reads-the-group-too) can also ask its
+group's stel server. Everything here is additive within `mcp_context/v2`.
+Without `mcp-upstream`, every `scope` and `scope_rank` is null, every `scopes`
+is empty, and `scope: "group"` and `group_model` are refused as
+`capability_unavailable`.
+
+### The catalog
+
 `list_context_models` covers both sides:
 
 - Each entry's `scope` is `personal` or `group`. Names are never prefixed or
@@ -149,7 +156,75 @@ On a personal server whose target sets
 
 A group that does not answer is never an error response. The page holds your
 models, `next_cursor` is null, and the `group` entry in `scopes` is `missing`
-with the reason:
+with [the reason](#when-the-group-does-not-answer).
+
+### A merged search
+
+`search_context` with `group_model` searches `model` here, then asks the group
+for the same `limit` of `group_model`, with the same `query`, `mode`,
+`candidate_limit`, `filters`, `entity_scope` and `detail`:
+
+```json
+{
+  "results": [
+    {"rank": 1, "scope": "personal", "scope_rank": 1, "score": 0.41, "…": "…"},
+    {"rank": 2, "scope": "group", "scope_rank": 1, "score": 12.7, "…": "…"},
+    {"rank": 3, "scope": "personal", "scope_rank": 2, "score": 0.38, "…": "…"}
+  ],
+  "scopes": [
+    {"scope": "personal", "model": "notes_search", "status": "answered", "result_count": 2, "…": "…"},
+    {"scope": "group", "model": "runbook_search", "status": "answered", "result_count": 1, "…": "…"}
+  ]
+}
+```
+
+- **Order.** Personal 1, group 1, personal 2, group 2, and so on, cut to
+  `limit`; at equal rank the personal hit is first, and when one side runs out
+  the other fills the rest. So a full list is half personal however strong
+  either side's hits are.
+- **`score` compares only within a scope.** Each hit keeps the score its own
+  index gave it, and no score affects the order.
+- **`rank`** is the position in the merged list. `scope_rank` is the hit's
+  position among its own scope's hits, counted from 1; it is null on a search
+  that merged nothing.
+- **`scopes`** has one entry per side asked: `scope`, `model`, `status`,
+  `result_count`, `degraded`, `entity_scope_applied` and `error`.
+  `result_count` is how many hits that side answered with, which can be more
+  than the merged list kept. The top-level `degraded`, `entity_scope_applied`
+  and `safe_error_code` describe the personal half.
+- **Nothing is deduplicated.** A document both sides hold can appear twice,
+  once per scope.
+- **Your server decides first.** `model`, `limit`, `mode`, `entity_scope` and
+  every filter must be valid for your own model; if not, that is the response's
+  error and nothing is sent. Search the group alone for a filter only it
+  declares.
+
+A group half that fails is never an error response either: you get your own
+hits, and the `group` entry is `missing` with the reason. Your own server's
+limits count as reasons too. The group is given what is left of
+`--timeout-seconds` after your half, at most `mcp-upstream`'s own
+`timeout_seconds`, and is reported as `timeout` when nothing is left. When the
+two halves together would exceed `--max-response-bytes`, the group's is left
+out whole and reported as `response_limit`: ask for a smaller `limit`. A
+personal half with no room left even for that report is refused with
+`response_limit`, before the group is asked.
+
+### Calls to the group alone
+
+`search_context`, `get_document`, `get_context_lineage` and
+`get_entity_neighbors` take `scope`. `personal`, the default, is this server.
+`group` says that `model` names a group model and forwards the call, under the
+group's limits and grants; this server's own rate limit still counts it. Names
+are never rewritten. `group_model` with `scope: "group"` is an
+`invalid_request`.
+
+Hits, documents, lineage records and neighbors responses each carry `scope`.
+Whatever the group's server returns is labelled `group`, whatever it called
+itself. A document's `next_cursor` is the group's own: pass it back with the
+same `scope`. There is nothing else to return when the group fails, so the
+reason is the response's `error`.
+
+### When the group does not answer
 
 | What happened | `error.code` | Retryable |
 | --- | --- | --- |
@@ -162,9 +237,6 @@ with the reason:
 
 Each call makes one attempt. The group's own message is cut at 500 characters;
 every other message is stel's fixed text.
-
-Without `mcp-upstream`, `scope` is null and `scopes` is empty. Both fields are
-additive within `mcp_context/v2`.
 
 ## Entity neighborhoods
 

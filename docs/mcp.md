@@ -49,6 +49,12 @@ agree:
 uv run stel run
 ```
 
+If the search index is a `duckdb` store in the warehouse file, stop the server
+before you run the project again: from its first search until it exits, the
+server holds that file open and `stel run` is refused. A LanceDB store is a
+separate directory and has no such limit. See
+[DuckDB-native search](reference.md#duckdb-native-search).
+
 An exposed search index must descend from `agent_context/v1`
 `document_registry` and `document_chunks` relations. Its `id_field` must be
 `context_id` or `chunk_id`. Optional `context_entity_links` descendants add dbt
@@ -490,7 +496,9 @@ shape in the agent-context contract — are filtered by set overlap: the row's
 groups must share at least one element with the caller's grants. One grant row
 per group, exactly as for scalar attributes.
 
-Grants are cached per subject for `--grant-ttl-seconds` (default 60). That TTL
+Grants are cached per subject for `--grant-ttl-seconds` (default 60; from 1 to
+3600, and anything else, including `inf` or `nan`, is refused at startup, as
+`STEL_MCP_GRANT_TTL_SECONDS` is on the gateway). That TTL
 is the ceiling on how long a revoked grant keeps working — restart the server
 if a revocation must take effect immediately.
 
@@ -756,8 +764,8 @@ Half-formed: the connection pool exhausted alerts might be a retry storm
 from the zebra batch job. Not ready to share.
 ```
 
-Quote `published_at`. An unquoted date is read as a date rather than a string,
-and the run fails on it. Then build:
+`published_at` can be quoted or not: an unquoted date is stored as the same
+text. Then build:
 
 ```bash
 stel --project-dir notes build
@@ -848,7 +856,7 @@ command in this section and both configurations.
 - **Close the client before you rebuild, with this template.** The demo keeps
   its search index inside the warehouse file. Once the stdio server has
   answered a search it holds that file, and a `stel run` or `stel build` in
-  another terminal fails with DuckDB's file-in-use error until the client
+  another terminal is refused (`code=duckdb_warehouse_locked`) until the client
   disconnects. A project whose index is a LanceDB store, such as
   `examples/agent_context_from_builtin_pipeline/`, can be rebuilt while it is
   being served.

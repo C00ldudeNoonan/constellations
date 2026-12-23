@@ -11,10 +11,25 @@ Reduction happens here because this is the last code that sees the raw file:
 tool results contribute only an error flag and a byte count, tool arguments
 only a fingerprint plus known file-bearing argument values, and thinking
 blocks are dropped entirely.
+
+Some output reaches the file as an ordinary user turn rather than as a tool
+result, so the same drop rule is applied to it by shape (issue #972). Each of
+these is dropped whole, wherever it appears in a user turn's text:
+
+* `<bash-input>`, `<bash-stdout>`, `<bash-stderr>`: a `!` shell command and
+  its output;
+* `<local-command-stdout>`, `<local-command-stderr>`: a slash command's
+  output;
+* `<task-notification>`: a background task's or subagent's completion, whose
+  summary and result are tool output.
+
+A record flagged `isCompactSummary` is dropped entirely: it is a
+model-written summary of the turns before it, tool output included.
 """
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +48,23 @@ from .events import (
 
 HARNESS: Harness = "claude-code"
 
+# Wrappers whose content is shell, command or task output (see the module
+# docstring). The drop runs from the first opening tag to the *last* closing
+# tag: the output inside is arbitrary text, and output that prints a closing
+# tag itself (a grep over transcripts, a subagent quoting one) must not end its
+# wrapper early and leak the rest. With no closing tag the drop runs to the end
+# of the text: a torn record must not leak the output it was cut from.
+_OUTPUT_WRAPPERS = (
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "local-command-stdout",
+    "local-command-stderr",
+    "task-notification",
+)
+_OUTPUT_OPEN = re.compile(r"<(?:" + "|".join(_OUTPUT_WRAPPERS) + r")>")
+_OUTPUT_CLOSE = re.compile(r"</(?:" + "|".join(_OUTPUT_WRAPPERS) + r")>")
+
 
 def parse_claude_code(
     path: Path, *, capture_query: bool = False
@@ -48,7 +80,11 @@ def parse_claude_code(
         kind = entry.get("type")
         if kind not in ("user", "assistant"):
             continue
-        if entry.get("isSidechain") or entry.get("isMeta"):
+        if (
+            entry.get("isSidechain")
+            or entry.get("isMeta")
+            or entry.get("isCompactSummary")
+        ):
             continue
         if session_id is None and isinstance(entry.get("sessionId"), str):
             session_id = entry["sessionId"]
@@ -145,17 +181,16 @@ def _content_bytes(content: Any) -> int:
 def _user_text(content: Any) -> str | None:
     """The prompt text of a real user turn; None for tool-result carriers."""
     if isinstance(content, str):
-        stripped = content.strip()
-        return stripped or None
+        return _without_output(content) or None
     if not isinstance(content, list):
         return None
     texts = [
-        block["text"].strip()
+        text
         for block in content
         if isinstance(block, dict)
         and block.get("type") == "text"
         and isinstance(block.get("text"), str)
-        and block["text"].strip()
+        and (text := _without_output(block["text"]))
     ]
     if any(
         isinstance(block, dict) and block.get("type") == "tool_result"
@@ -163,6 +198,17 @@ def _user_text(content: Any) -> str | None:
     ):
         return None
     return "\n\n".join(texts) or None
+
+
+def _without_output(text: str) -> str:
+    """`text` with every shell, command and task output wrapper removed."""
+    opening = _OUTPUT_OPEN.search(text)
+    if opening is None:
+        return text.strip()
+    end = len(text)
+    for closing in _OUTPUT_CLOSE.finditer(text, opening.end()):
+        end = closing.end()
+    return (text[: opening.start()] + text[end:]).strip()
 
 
 def _assistant_events(

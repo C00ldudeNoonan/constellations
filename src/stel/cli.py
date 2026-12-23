@@ -1028,6 +1028,7 @@ def ls(
 
 
 def _ls_orphans(ctx: click.Context, project_dir: Path, *, output: str) -> None:
+    from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
     from .orphans import find_orphans, format_orphans
@@ -1039,6 +1040,8 @@ def _ls_orphans(ctx: click.Context, project_dir: Path, *, output: str) -> None:
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
+    except AdapterError as e:
+        raise click.ClickException(str(e)) from e
     if output == "json":
         click.echo(json.dumps(report.to_dict(), indent=2))
         return
@@ -1138,6 +1141,7 @@ def plan(
     target keeps a run log, what they cost. Reads only stel's own state table
     and run log: no source discovery, no provider call, no model table.
     """
+    from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
     from .cost_guard import project_cost
@@ -1169,7 +1173,7 @@ def plan(
             )
         except _CONFIG_ERRORS as e:
             raise ConfigClickError(str(e)) from e
-        except (SelectionError, PlanError) as e:
+        except (SelectionError, PlanError, AdapterError) as e:
             raise click.ClickException(str(e)) from e
         pending_artifact = write_pending_artifact(project_dir, report)
         if json_output:
@@ -1191,7 +1195,7 @@ def plan(
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
-    except (SelectionError, PlanError) as e:
+    except (SelectionError, PlanError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
     artifact = write_plan_artifact(project_dir, result)
     if json_output:
@@ -2002,6 +2006,7 @@ def test(
     state: Path | None,
 ) -> None:
     """Run schema tests against materialized tables."""
+    from .adapters import AdapterError
     from .checks import run_project_tests
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
@@ -2020,6 +2025,8 @@ def test(
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
+    except AdapterError as e:
+        raise click.ClickException(str(e)) from e
 
     if not results:
         click.echo("No tests defined.")
@@ -2122,6 +2129,7 @@ def eval_(
     search models (issue #137): recall/precision/hit-rate/MRR/NDCG@k against
     labeled queries, plus hard policy-filter assertions. Writes
     target-path/retrieval_eval.json."""
+    from .adapters import AdapterError
     from .cli_services.context import (
         CONFIG_ERRORS as _CONFIG_ERRORS,
     )
@@ -2179,7 +2187,7 @@ def eval_(
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
-    except RetrievalEvalError as e:
+    except (RetrievalEvalError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
 
     project, _sources, _models = _load(project_dir)
@@ -2261,6 +2269,7 @@ def _eval_compare(
     """`stel eval --compare` (issue #532): the per-model evaluation for every
     selected variant, then one comparison against the baseline. Exits 1 when
     any side fails, exactly as the plain form does for that side alone."""
+    from .adapters import AdapterError
     from .cli_services.context import (
         CONFIG_ERRORS as _CONFIG_ERRORS,
     )
@@ -2287,7 +2296,7 @@ def _eval_compare(
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
-    except RetrievalEvalError as e:
+    except (RetrievalEvalError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
 
     project, _sources, _models = _load(project_dir)
@@ -2408,6 +2417,23 @@ def codegen(
         raise ConfigClickError(str(e)) from e
     for path in written:
         click.echo(f"Wrote {path}")
+
+
+def _grant_ttl_seconds(
+    _ctx: click.Context, param: click.Parameter, value: str | None
+) -> float | None:
+    """`--grant-ttl-seconds` through the rule the gateway's
+    `STEL_MCP_GRANT_TTL_SECONDS` uses, so the two cannot disagree (issue
+    #1002): `click.FloatRange(min=1)` let `inf` and `nan` through."""
+    if value is None:
+        return None
+    # Lazy, like the rest of `mcp serve`: the MCP server is an optional extra.
+    from .mcp_server.grants import parse_grant_ttl_seconds
+
+    try:
+        return parse_grant_ttl_seconds(value, name="--grant-ttl-seconds")
+    except ValueError as error:
+        raise click.BadParameter(str(error), param=param) from error
 
 
 @cli.group()
@@ -2570,12 +2596,13 @@ def mcp() -> None:
 )
 @click.option(
     "--grant-ttl-seconds",
-    type=click.FloatRange(min=1.0),
+    type=str,
     default=None,
     show_default="60",
+    callback=_grant_ttl_seconds,
     help=(
-        "How long a subject's grants are cached. This is the ceiling on how "
-        "long a revoked grant keeps applying."
+        "How long a subject's grants are cached, from 1 to 3600 seconds. This "
+        "is the ceiling on how long a revoked grant keeps applying."
     ),
 )
 @click.option(

@@ -73,7 +73,7 @@ from stel.adapters.duckdb import DuckDBAdapter
 from stel.adapters.serialized import SerializedAdapter
 from stel.cli import cli
 from stel.config.identifiers import LEGACY_SCHEMA_NAME
-from stel.credentials import ProtectedCredential
+from stel.credentials import CredentialReference, ProtectedCredential
 from stel.interrupts import check_interruption, interrupt_on_termination
 from stel.logging_setup import configure_diagnostics_file
 from stel.timing import PhaseTimings
@@ -134,6 +134,26 @@ def test_keyfile_absolutized_relative_to_project(tmp_path: Path) -> None:
     assert isinstance(cfg, BigQueryWarehouseConfig)
     resolved = cfg.absolutize(tmp_path)
     assert resolved.keyfile == (tmp_path / "secrets" / "sa.json").resolve()
+
+
+def test_a_bare_word_keyfile_is_a_path_not_a_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #1003 (ALE-1070): `keyfile: sa` used to be read as an env-var name.
+
+    A variable of that name is set, so the old reading would have silently
+    used its value; only `{{ env_var('NAME') }}` is a reference.
+    """
+    monkeypatch.setenv("sa", "/somewhere/else.json")
+    cfg = parse_warehouse_config({"type": "bigquery", "project": "p", "keyfile": "sa"})
+    assert isinstance(cfg, BigQueryWarehouseConfig)
+
+    assert cfg.absolutize(tmp_path).keyfile == (tmp_path / "sa").resolve()
+    referenced = parse_warehouse_config(
+        {"type": "bigquery", "project": "p", "keyfile": "{{ env_var('sa') }}"}
+    )
+    assert isinstance(referenced, BigQueryWarehouseConfig)
+    assert isinstance(referenced.keyfile, CredentialReference)
 
 
 # ─── SQL dialect ────────────────────────────────────────────────────────────

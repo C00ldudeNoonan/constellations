@@ -7877,8 +7877,14 @@ run results under `target-path`:
   nothing acts on it, a reused pid or a hostname shared by two containers can
   mislead it, and under
   `run --watch` a failed re-run stays "running" while the watcher lives. Lines
-  that do not parse are skipped and counted, and a half-written last line is
-  left for the next poll.
+  that do not parse are skipped and counted, a half-written last line is
+  left for the next poll, and a line over 1 MiB is dropped and counted. Each
+  poll reads only what was appended since the last one, so following a long run
+  costs the same every two seconds however large its file has grown; a file
+  truncated or rewritten under the same name is read again from the start. A
+  number in an event that is negative or too large for a float is shown as
+  missing. A malformed artifact, the live file included, answers an error
+  page, never a dropped connection or a traceback.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on

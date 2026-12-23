@@ -22,6 +22,7 @@ Imports of the context service are lazy: only `--sentences` pays for them.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -34,7 +35,7 @@ from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescap
 
 from .config import load_project
 from .docs import DocsError, read_json, read_manifest, read_run_results
-from .live_run import LiveRunError, live_run
+from .live_run import LiveRunError, LiveRunReader
 from .loopback import (
     LOOPBACK_HOST,
     LoopbackHandler,
@@ -57,6 +58,8 @@ from .star_map import (
 
 if TYPE_CHECKING:
     from .mcp_server.service import ContextService
+
+log = logging.getLogger(__name__)
 
 _TEMPLATES = Path(__file__).parent / "templates"
 _STATIC_DIR = _TEMPLATES / "ui" / "static"
@@ -98,10 +101,12 @@ class UiError(Exception):
 
 @dataclass(frozen=True)
 class UiState:
-    """The project the UI shows: a name and the directory its artifacts live in."""
+    """The project the UI shows: a name, the directory its artifacts live in, and
+    the reader that follows its newest run between polls."""
 
     project_name: str
     target_dir: Path
+    live_reader: LiveRunReader
 
     def artifact_path(self, filename: str) -> Path | None:
         """The artifact file, or None if it does not exist. A link is refused."""
@@ -144,7 +149,7 @@ class UiState:
     def live(self) -> dict[str, Any] | None:
         """The newest run-event file, or None if no run has written one."""
         try:
-            return live_run(self.target_dir, now=datetime.now(UTC))
+            return self.live_reader.read(now=datetime.now(UTC))
         except LiveRunError as error:
             raise UiError(str(error)) from error
 
@@ -209,6 +214,17 @@ def _ui_handler(
                     self._page(path, parsed.query)
             except UiError as error:
                 self.refuse(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
+            except ConnectionError:
+                raise  # the client went away; there is no one to answer
+            except Exception as error:
+                # The error boundary for whatever an artifact's shape can still
+                # break (issue #1021, ALE-1068). Its text can quote the artifact,
+                # so neither the reply nor the log carries it: the type only.
+                log.warning("stel ui could not answer a request: %s", type(error).__name__)
+                self.refuse(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    "stel ui could not read target/; re-run the command that wrote it",
+                )
 
         def _api(self, path: str) -> None:
             if self.require_same_origin_fetch():
@@ -426,7 +442,9 @@ def ui_server(
     )
     if not target_dir.is_dir():
         raise UiError(f"No {target_dir}. Run `stel compile` first.")
-    state = UiState(project_name=project.name, target_dir=target_dir)
+    state = UiState(
+        project_name=project.name, target_dir=target_dir, live_reader=LiveRunReader(target_dir)
+    )
     handler_for = _ui_handler
     static = StaticTree(_STATIC_DIR)
     if not sentences:

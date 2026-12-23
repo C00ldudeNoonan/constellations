@@ -18,7 +18,7 @@ history (issue #311).
 | [0007](0007-native-drive-files-carry-a-change-token.md) | Native Drive files carry a change token named as such, never a fake content hash | accepted |
 | [0008](0008-reprocess-guard-defaults-to-fail.md) | Paid models refuse an unannounced reprocess by default; the guard reads the plan, not per-stage state | accepted |
 | [0008](0008-mcp-hits-carry-declared-attributes.md) | A returnable attribute is additive within `mcp_context/v1`, not a v2 | accepted |
-| [0009](0009-serving-holds-the-warehouse-when-the-adapter-allows.md) | The serving session holds its warehouse connection only when the adapter says one may outlive a request | accepted |
+| [0009](0009-serving-holds-the-warehouse-when-the-adapter-allows.md) | The serving session holds its warehouse connection only when the adapter says one may outlive a request | accepted; amended by [0084](0084-a-served-duckdb-index-blocks-a-run-and-the-run-is-refused.md) |
 | [0010](0010-warehouse-identity-is-a-granted-attribute.md) | The warehouse identity a governed read runs as is a granted attribute, resolved per subject; missing or ambiguous is a refusal | accepted |
 | [0011](0011-an-entitlement-interval-is-one-row-and-one-attribute.md) | An entitlement interval is one row, one attribute, and never a one-sided bound | accepted |
 | [0012](0012-native-failure-detail-goes-to-an-operator-named-file.md) | The native detail behind a sanitized failure goes to a file the operator named, never to a log level | accepted; amended by [0014](0014-a-debug-switch-owns-its-destination.md), [0020](0020-a-native-panics-stderr-write-is-documented-not-intercepted.md) |
@@ -92,6 +92,7 @@ history (issue #311).
 | [0080](0080-the-docs-site-is-mkdocs-material-over-the-github-markdown.md) | The docs site is MkDocs Material built from the GitHub Markdown in place; a build hook rewrites its links, and nothing is copied into a site-only tree | accepted; generator superseded by 0081 |
 | [0081](0081-the-docs-site-builds-with-zensical-from-a-staged-copy.md) | The docs site builds with Zensical from a copy staged before each build, because Zensical reads `mkdocs.yml` but runs no hooks | accepted |
 | [0082](0082-a-personal-server-reads-the-groups-context-as-an-mcp-client-and-interleaves-by-rank.md) | A personal stel server reaches the group's context only as an MCP client of the group's server, with the person's own token, on stdio; a merged search names a model on each side and interleaves the two lists by rank, and a missing group scope is reported, never silent | accepted |
+| [0084](0084-a-served-duckdb-index-blocks-a-run-and-the-run-is-refused.md) | A server that has answered a search holds a DuckDB index's file, so `stel run` beside it is refused rather than the server releasing the file; only a non-DuckDB index can be rebuilt while served | accepted; amends 0009 |
 
 ## When to write one
 

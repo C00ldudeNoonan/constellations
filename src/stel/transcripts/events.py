@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .contract import Harness
+from .contract import ContextScope, ContextTool, Harness, IdsStatus
 
 
 @dataclass(frozen=True)
@@ -52,6 +52,28 @@ class ContextCall:
     # not an empty one: conflating them would poison the zero-result rate,
     # which is the cheapest retrieval-quality signal there is (Codex review).
     error_code: str | None
+    # Aligned with the id tuple each is named for.
+    returned_context_scopes: tuple[ContextScope, ...]
+    returned_chunk_scopes: tuple[ContextScope, ...]
+    ids_status: IdsStatus
+
+
+@dataclass(frozen=True)
+class ContextRead:
+    """The reduced record of a stel call that is not a retrieval to judge
+    (issue #1017); see `contract.TranscriptContextRead`, its landing shape."""
+
+    tool: ContextTool
+    model: str | None
+    requested_document_id: str | None
+    requested_document_version_id: str | None
+    returned_document_ids: tuple[str, ...]
+    returned_document_version_ids: tuple[str, ...]
+    returned_context_ids: tuple[str, ...]
+    returned_chunk_ids: tuple[str, ...]
+    scope: ContextScope
+    ids_status: IdsStatus
+    error_code: str | None
 
 
 @dataclass(frozen=True)
@@ -60,8 +82,8 @@ class ToolCall:
     bodies — only the fingerprint, the file paths named by known file-bearing
     argument keys, and the outcome accounting.
 
-    `context` is the one exception: a stel `search_context` call also carries
-    the reduced retrieval record (issue #380).
+    `context` is the one exception: a call to one of stel's context tools also
+    carries its reduced record (issues #380 and #1017).
     """
 
     name: str
@@ -71,7 +93,7 @@ class ToolCall:
     ok: bool | None
     result_bytes: int | None
     timestamp: datetime | None
-    context: ContextCall | None = None
+    context: ContextCall | ContextRead | None = None
 
 
 SessionEvent = UserTurn | AssistantProse | ToolCall

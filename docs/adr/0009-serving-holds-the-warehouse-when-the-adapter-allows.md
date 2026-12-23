@@ -1,6 +1,6 @@
 # ADR-0009: The serving session holds its warehouse connection only when the adapter says one may outlive a request
 
-- **Status:** accepted
+- **Status:** accepted; amended by [ADR-0084](0084-a-served-duckdb-index-blocks-a-run-and-the-run-is-refused.md)
 - **Date:** 2026-09-07
 - **Prompted by:** #523
 

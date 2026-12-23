@@ -43,7 +43,7 @@ class MarkdownBackend(BaseBackend):
                     warnings.append(f"Frontmatter key '{key}' missing in {path.name}")
                 fields[key] = frontmatter.get(key)
         else:
-            fields.update(frontmatter)
+            fields.update(_string_keys(frontmatter, warnings))
 
         # Dynamic frontmatter is unknowable during compile. Derived fields
         # intentionally win so their documented meaning remains deterministic.
@@ -83,3 +83,24 @@ class MarkdownBackend(BaseBackend):
 
         body = "\n".join(lines[end_idx + 1 :]).lstrip("\n")
         return fm, body
+
+
+def _string_keys(frontmatter: dict[Any, Any], warnings: list[str]) -> dict[str, Any]:
+    """The frontmatter's string-keyed fields; any other key is dropped with a warning.
+
+    YAML allows a key that is not a string (`2026: x`, `true: x`, `~: x`), and
+    a field name must be one: with no projection such a key reached row
+    building, outside the per-document error boundary, and failed every model
+    in the run with an `AttributeError` (issue #1006). The key is dropped
+    rather than turned into text, because `1` and `"1"` would then name one
+    column and one value would silently replace the other. The warning names
+    no key: frontmatter is document content.
+    """
+    kept = {key: value for key, value in frontmatter.items() if isinstance(key, str)}
+    if len(kept) < len(frontmatter):
+        # One fixed message, so the run's warning summary counts documents.
+        warnings.append(
+            "Frontmatter key is not a string (an unquoted number, boolean or null) "
+            "and is dropped; quote it to keep it"
+        )
+    return kept

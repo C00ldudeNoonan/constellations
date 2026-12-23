@@ -167,6 +167,11 @@
       "case": "backend:llm",
       "field": "extraction.backend_implementation",
       "reason": "#941 added relation placement to adapters/base.py, which the llm backend source digest covers; its output is unchanged, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
+    },
+    {
+      "case": "backend:markdown",
+      "field": "extraction.backend_implementation",
+      "reason": "#1006 made the markdown backend drop a frontmatter key that is not a string, with a warning, instead of aborting the run; such a document never built before, so no published row changes: after upgrading run `stel plan` and `stel adopt --select <model>` for markdown models rather than reprocessing."
     }
   ]
 }

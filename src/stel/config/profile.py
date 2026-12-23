@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -436,6 +437,61 @@ class RunLogConfig(AppendLogConfig):
     relation: str = "stel_run_log"
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+class McpUpstreamConfig(BaseModel):
+    """The one group stel MCP server this target may read (ADR-0082).
+
+    `url` is checked here so a token is never sent over plaintext or to a host
+    hidden behind user information. Its messages never quote the value.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    url: str
+    token_env: CredentialReference = Field(repr=False, exclude=True)
+    # Must also be less than `stel mcp serve --timeout-seconds`, which is a
+    # serve flag and so is checked when the server starts (`server.py`).
+    timeout_seconds: float = Field(default=10.0, gt=0, le=60, allow_inf_nan=False)
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        _check_upstream_url(value)
+        return value
+
+
+def _check_upstream_url(value: str) -> None:
+    # Before parsing, because `urlsplit` drops tabs and newlines and reads a
+    # backslash differently from the HTTP client: the host checked here has to
+    # be the host connected to.
+    if "\\" in value or not all("!" <= character <= "~" for character in value):
+        raise ValueError(
+            "url must be printable ASCII with no spaces or backslashes"
+        )
+    malformed = False
+    host: str | None = None
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        malformed = parsed.port == 0
+    except ValueError:
+        malformed = True
+    if malformed or host is None:
+        raise ValueError("url must be a valid https URL")
+    if "@" in parsed.netloc:
+        raise ValueError("url must not contain user information")
+    if "?" in value or "#" in value:
+        raise ValueError("url must not contain a query or fragment")
+    if parsed.scheme != "https" and not (
+        parsed.scheme == "http" and host in _LOOPBACK_HOSTS
+    ):
+        raise ValueError(
+            "url must be https; http is accepted only for localhost, 127.0.0.1 or ::1"
+        )
+
+
 class TargetConfig(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -452,6 +508,11 @@ class TargetConfig(BaseModel):
     run_log: RunLogConfig | None = Field(default=None, alias="run-log")
     mcp_query_log: QueryLogConfig | None = Field(
         default=None, alias="mcp-query-log"
+    )
+    # The group's MCP server, read next to this project's own context by a
+    # stdio `stel mcp serve` (issue #1016, ADR-0082).
+    mcp_upstream: McpUpstreamConfig | None = Field(
+        default=None, alias="mcp-upstream"
     )
     # Operator-owned source roots for this target. Keys are source names from
     # project YAML; values replace SourceConfig.path after target resolution.

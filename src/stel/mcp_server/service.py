@@ -84,6 +84,7 @@ from .contracts import (
     ListContextModelsResponse,
     MatchedTerm,
     MCPErrorCode,
+    ScopeReport,
     SearchContextRequest,
     SearchContextResponse,
     SearchContextResult,
@@ -108,6 +109,7 @@ from .repository import (
 )
 from .serving_state import freshness as serving_freshness
 from .serving_state import read_activations
+from .upstream import GroupContext, HttpGroupContext
 
 
 class ContextServerSettings(BaseModel):
@@ -549,7 +551,9 @@ class ContextService:
         authorization: AuthorizationProvider,
         warehouse_identity: WarehouseIdentityResolver | None = None,
         settings: ContextServerSettings | None = None,
+        group_context: GroupContext | None = None,
     ) -> None:
+        self._group_context = group_context
         self._catalog = catalog
         self._repository = repository
         self._search = context_search
@@ -615,10 +619,19 @@ class ContextService:
             if enforce_warehouse_identity:
                 _refuse_unenforceable_identity(session)
                 warehouse_identity = GrantWarehouseIdentityResolver(store)
-        catalog = ArtifactCatalog.load(
-            project_dir, expected_target=session.resolve(None).profile.target_name
-        )
+        profile = session.resolve(None).profile
+        catalog = ArtifactCatalog.load(project_dir, expected_target=profile.target_name)
         effective_settings = settings or ContextServerSettings()
+        # Built, not contacted: a personal server has to start with no network
+        # (ADR-0082). The first call that asks the group reports a failure.
+        group_context = (
+            HttpGroupContext(
+                profile.mcp_upstream,
+                max_response_bytes=effective_settings.max_response_bytes,
+            )
+            if profile.mcp_upstream is not None
+            else None
+        )
         return cls(
             catalog=catalog,
             repository=repository,
@@ -629,7 +642,17 @@ class ContextService:
             authorization=authorization or ClaimAuthorizationProvider(),
             warehouse_identity=warehouse_identity,
             settings=effective_settings,
+            group_context=group_context,
         )
+
+    @property
+    def settings(self) -> ContextServerSettings:
+        return self._settings
+
+    @property
+    def group_context(self) -> GroupContext | None:
+        """The group server this one may read, or None without `mcp-upstream`."""
+        return self._group_context
 
     @property
     def catalog(self) -> ArtifactCatalog:
@@ -912,7 +935,7 @@ class ContextService:
             response = self._limiter.run(
                 operation, principal_key=self._rate_limit_key()
             )
-            if len(response.model_dump_json().encode()) > self._settings.max_response_bytes:
+            if self._exceeds_response_limit(response):
                 raise ContextServiceError(
                     MCPErrorCode.RESPONSE_LIMIT,
                     "The context response exceeded its configured size limit",
@@ -957,6 +980,10 @@ class ContextService:
                     retryable=True,
                 )
             )
+
+    def _exceeds_response_limit(self, response: _ToolResponse) -> bool:
+        size = len(response.model_dump_json().encode())
+        return size > self._settings.max_response_bytes
 
     def _rate_limit_key(self) -> str | None:
         """The subject to rate-limit on, or None for the anonymous bucket.
@@ -1093,12 +1120,15 @@ class ContextService:
     ) -> ListContextModelsResponse:
         started = monotonic()
         principal = self._principal()
+        cursor = _decode_list_cursor(
+            request.cursor, federated=self._group_context is not None
+        )
         available: list[ContextResource] = []
         # Per resource, not once for the catalog: a caller with no warehouse
         # identity may still list every public model, and resolving once up
         # front would deny the whole catalog instead.
         identities: dict[str, WarehouseIdentity] = {}
-        for resource in self._catalog.all():
+        for resource in () if cursor.on_group else self._catalog.all():
             try:
                 self._authorization.search_policy_filters(
                     principal,
@@ -1114,7 +1144,7 @@ class ContextService:
                 continue
             identities[resource.name] = identity
             available.append(resource)
-        after = _decode_list_cursor(request.cursor)
+        after = cursor.after
         if after is not None:
             available = [resource for resource in available if resource.name > after]
         page_limit = min(request.limit, self._settings.max_results)
@@ -1159,14 +1189,81 @@ class ContextService:
                     "result_count": len(models),
                     # A caller who can see no models at all is usually a
                     # grants misconfiguration, and this is where that shows.
-                    "zero_results": not models,
+                    # A page of the group's models asked this catalog nothing.
+                    "zero_results": None if cursor.on_group else not models,
                     "elapsed_ms": round((monotonic() - started) * 1000, 3),
                 }
             )
-        return ListContextModelsResponse(
-            models=models,
-            next_cursor=next_cursor,
+        personal = ListContextModelsResponse(models=models, next_cursor=next_cursor)
+        if self._group_context is None:
+            return personal
+        return self._with_group_catalog(
+            self._group_context, personal, cursor, room=page_limit - len(page)
         )
+
+    def _with_group_catalog(
+        self,
+        group: GroupContext,
+        personal: ListContextModelsResponse,
+        cursor: _ListCursor,
+        *,
+        room: int,
+    ) -> ListContextModelsResponse:
+        """The page with the group's models after this server's own (ADR-0082).
+
+        The group is asked only once the personal models are exhausted and the
+        page has room. When it cannot answer, the page says so in `scopes` and
+        ends the listing: a cursor to retry from would loop a client that pages
+        until there is none.
+        """
+        labelled = tuple(
+            model.model_copy(update={"scope": "personal"}) for model in personal.models
+        )
+        asked = (
+            ()
+            if cursor.on_group
+            else (
+                ScopeReport(
+                    scope="personal", status="answered", result_count=len(labelled)
+                ),
+            )
+        )
+        own = personal.model_copy(update={"models": labelled, "scopes": asked})
+        if personal.next_cursor is not None:
+            return own
+        # What reads the group from where this page would have.
+        group_later = own.model_copy(
+            update={"next_cursor": _encode_group_cursor(cursor.upstream)}
+        )
+        if room == 0:
+            return group_later
+        reply = group.list_context_models(
+            ListContextModelsRequest(limit=room, cursor=cursor.upstream)
+        )
+        if reply.error is not None:
+            missing = ScopeReport(scope="group", status="missing", error=reply.error)
+            return own.model_copy(update={"scopes": (*asked, missing)})
+        # Labelled here, whatever the upstream called itself.
+        theirs = tuple(
+            model.model_copy(update={"scope": "group"}) for model in reply.models
+        )
+        answered = ScopeReport(
+            scope="group", status="answered", result_count=len(theirs)
+        )
+        merged = ListContextModelsResponse(
+            models=(*labelled, *theirs),
+            next_cursor=(
+                None
+                if reply.next_cursor is None
+                else _encode_group_cursor(reply.next_cursor)
+            ),
+            scopes=(*asked, answered),
+        )
+        if labelled and self._exceeds_response_limit(merged):
+            # Each half fits and the two together do not: the group's models
+            # get a page of their own rather than costing the personal ones.
+            return group_later
+        return merged
 
     def _activation(
         self, resource: ContextResource, activations: Mapping[str, datetime]
@@ -2675,17 +2772,36 @@ def _decode_cursor(value: str) -> Mapping[str, Any]:
     return decoded
 
 
-def _decode_list_cursor(value: str | None) -> str | None:
+@dataclass(frozen=True, slots=True)
+class _ListCursor:
+    """Where a catalog page starts: which side, and where on it."""
+
+    on_group: bool = False
+    # The last personal model already listed.
+    after: str | None = None
+    # The group server's own cursor, opaque here.
+    upstream: str | None = None
+
+
+def _encode_group_cursor(upstream: str | None) -> str:
+    return _encode_cursor({"kind": "group_models", "cursor": upstream})
+
+
+def _decode_list_cursor(value: str | None, *, federated: bool) -> _ListCursor:
     if value is None:
-        return None
+        return _ListCursor()
     payload = _decode_cursor(value)
+    if federated and payload.get("kind") == "group_models":
+        upstream = payload.get("cursor")
+        if upstream is None or isinstance(upstream, str):
+            return _ListCursor(on_group=True, upstream=upstream)
     after = payload.get("after")
     if payload.get("kind") != "models" or not isinstance(after, str):
         raise ContextServiceError(
             MCPErrorCode.INVALID_REQUEST,
             "The pagination cursor is invalid",
         )
-    return after
+    return _ListCursor(after=after)
 
 
 def _decode_document_cursor(

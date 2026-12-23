@@ -1,0 +1,344 @@
+"""A group context server for tests of the personal side (issue #1016, ADR-0082).
+
+Three stand-ins, from the least real to the most:
+
+- `FakeGroupContext` implements the `GroupContext` protocol, for the service.
+- `ScriptedServer` is a loopback HTTP server that misbehaves on request, for the
+  client's failure mapping.
+- `group_server` is stel's own MCP server on a loopback port, verifying tokens
+  and applying grants over the wire tests' fixture data.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from stel.mcp_server.authorization import (
+    AccessTokenPrincipalResolver,
+    ClaimAuthorizationProvider,
+    Principal,
+    PrincipalResolver,
+    StaticPrincipalResolver,
+)
+from stel.mcp_server.contracts import (
+    ContextModelSummary,
+    GetContextLineageRequest,
+    GetContextLineageResponse,
+    GetDocumentRequest,
+    GetDocumentResponse,
+    GetEntityNeighborsRequest,
+    GetEntityNeighborsResponse,
+    ListContextModelsRequest,
+    ListContextModelsResponse,
+    RetrievalCapability,
+    SearchContextRequest,
+    SearchContextResponse,
+    ToolError,
+)
+from stel.mcp_server.grants import Grant, GrantAuthorizationProvider, StaticGrantStore
+from stel.mcp_server.server import create_mcp_server
+from stel.mcp_server.service import ContextServerSettings, ContextService
+from stel.mcp_server.upstream import GroupContext
+from tests.test_mcp_server import (
+    CHUNK_ALLOWED_1,
+    CONTEXT_ALLOWED_1,
+    DOC_ALLOWED,
+    VERSION_ALLOWED,
+    FakeRepository,
+    FakeSearch,
+    _artifact_catalog,
+    _fixture_rows,
+)
+
+__all__ = [
+    "CHUNK_ALLOWED_1",
+    "CONTEXT_ALLOWED_1",
+    "DOC_ALLOWED",
+    "GROUP_TOKEN",
+    "VERSION_ALLOWED",
+    "FakeGroupContext",
+    "ScriptedServer",
+    "group_model",
+    "group_server",
+    "personal_service",
+]
+
+GROUP_TOKEN = "distinctive-group-token-value"
+
+
+# ─── the double ────────────────────────────────────────────────────────────
+
+
+def group_model(name: str) -> ContextModelSummary:
+    return ContextModelSummary(
+        name=name,
+        description=None,
+        contract="agent_context/v1",
+        grain="document_chunks",
+        access="governed",
+        schema_fields=(),
+        retrieval=RetrievalCapability(
+            modes=("text",), consistency="strong", filter_fields=()
+        ),
+        freshness="fresh",
+        last_successful_materialization=None,
+    )
+
+
+class FakeGroupContext(GroupContext):
+    """Lists `models`, a page at a time, or fails every call with `error`."""
+
+    def __init__(
+        self,
+        *names: str,
+        error: ToolError | None = None,
+        timeout_seconds: float = 10.0,
+    ) -> None:
+        self.models = tuple(group_model(name) for name in names)
+        self.error = error
+        self._timeout_seconds = timeout_seconds
+        self.listed: list[ListContextModelsRequest] = []
+
+    @property
+    def timeout_seconds(self) -> float:
+        return self._timeout_seconds
+
+    def list_context_models(
+        self, request: ListContextModelsRequest
+    ) -> ListContextModelsResponse:
+        self.listed.append(request)
+        if self.error is not None:
+            return ListContextModelsResponse(error=self.error)
+        # A cursor of the group's own making, which only the group can read.
+        start = 0 if request.cursor is None else int(request.cursor.removeprefix("at-"))
+        end = start + request.limit
+        return ListContextModelsResponse(
+            models=self.models[start:end],
+            next_cursor=f"at-{end}" if end < len(self.models) else None,
+        )
+
+    def search_context(self, request: SearchContextRequest) -> SearchContextResponse:
+        return SearchContextResponse(error=self.error)
+
+    def get_document(self, request: GetDocumentRequest) -> GetDocumentResponse:
+        return GetDocumentResponse(error=self.error)
+
+    def get_context_lineage(
+        self, request: GetContextLineageRequest
+    ) -> GetContextLineageResponse:
+        return GetContextLineageResponse(error=self.error)
+
+    def get_entity_neighbors(
+        self, request: GetEntityNeighborsRequest
+    ) -> GetEntityNeighborsResponse:
+        return GetEntityNeighborsResponse(error=self.error)
+
+
+def personal_service(
+    group: GroupContext | None,
+    *,
+    settings: ContextServerSettings | None = None,
+    repository: FakeRepository | None = None,
+    principal_resolver: PrincipalResolver | None = None,
+) -> ContextService:
+    """A service with two models of its own: `context_search`, `public_search`."""
+    return ContextService(
+        catalog=_artifact_catalog(with_public_model=True),
+        repository=repository or FakeRepository(_fixture_rows()),
+        context_search=FakeSearch(),
+        principal_resolver=principal_resolver
+        or StaticPrincipalResolver(
+            Principal(
+                "me", tenant_id="research", policy_claims={"classification": "internal"}
+            )
+        ),
+        authorization=ClaimAuthorizationProvider(),
+        settings=settings,
+        group_context=group,
+    )
+
+
+# ─── a server that misbehaves ──────────────────────────────────────────────
+
+
+class ScriptedServer:
+    """Answers the MCP handshake, then answers `tools/call` with `on_call`.
+
+    `on_request`, when set, sees every request first and answers it itself by
+    returning True, as a server that refuses at the HTTP layer does.
+    """
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.on_request: Callable[[BaseHTTPRequestHandler], bool] | None = None
+        self.on_call: Callable[[BaseHTTPRequestHandler, Any], None] = lambda *_: None
+        self.open_connections = 0
+        self._lock = threading.Lock()
+        script = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:
+                super().setup()
+                with script._lock:
+                    script.open_connections += 1
+
+            def finish(self) -> None:
+                try:
+                    super().finish()
+                finally:
+                    with script._lock:
+                        script.open_connections -= 1
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _answer(self) -> None:
+                length = int(self.headers.get("content-length") or 0)
+                raw = self.rfile.read(length)
+                message = json.loads(raw) if raw else {}
+                script.requests.append(
+                    {
+                        "verb": self.command,
+                        "path": self.path,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                        "message": message,
+                    }
+                )
+                if script.on_request is not None and script.on_request(self):
+                    return
+                if message.get("method") == "initialize":
+                    result = {
+                        "protocolVersion": message["params"]["protocolVersion"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "group", "version": "1"},
+                    }
+                    send_json(self, 200, rpc_result(message, result), session="s-1")
+                elif message.get("method") == "tools/call":
+                    script.on_call(self, message)
+                else:
+                    send_json(self, 202 if self.command == "POST" else 200, None)
+
+            do_POST = do_GET = do_DELETE = _answer
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, request: Any, client_address: Any) -> None:
+                return  # a client that hung up, which several tests arrange
+
+        self._server = Server(("127.0.0.1", 0), Handler)
+        self.port = int(self._server.server_address[1])
+        self.url = f"http://127.0.0.1:{self.port}/mcp"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def calls(self) -> list[dict[str, Any]]:
+        return [r for r in self.requests if r["message"].get("method") == "tools/call"]
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def rpc_result(message: Any, result: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+
+
+def tool_result(structured: Any, *, is_error: bool = False) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": json.dumps(structured)}],
+        "structuredContent": structured,
+        "isError": is_error,
+    }
+
+
+def send_body(
+    handler: BaseHTTPRequestHandler, status: int, body: bytes, **headers: str
+) -> None:
+    handler.send_response(status)
+    for name, value in headers.items():
+        handler.send_header(name.replace("_", "-"), value)
+    handler.send_header("content-length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def send_json(
+    handler: BaseHTTPRequestHandler, status: int, payload: Any, *, session: str | None = None
+) -> None:
+    body = b"" if payload is None else json.dumps(payload).encode()
+    headers = {"content_type": "application/json"}
+    if session is not None:
+        headers["mcp_session_id"] = session
+    send_body(handler, status, body, **headers)
+
+
+# ─── stel's own server ─────────────────────────────────────────────────────
+
+
+class _OneToken:
+    """Verifies `GROUP_TOKEN` as `subject` and nothing else."""
+
+    def __init__(self, subject: str) -> None:
+        self._subject = subject
+
+    async def verify_token(self, token: str) -> Any:
+        from mcp.server.auth.provider import AccessToken
+
+        if token != GROUP_TOKEN:
+            return None
+        return AccessToken(
+            token=token, client_id="personal", scopes=[], subject=self._subject
+        )
+
+
+@contextmanager
+def group_server(*, json_response: bool) -> Iterator[tuple[str, FakeRepository]]:
+    """stel's server over streamable HTTP. Yields its URL and its repository,
+    whose `logged` rows are the group's query log."""
+    import uvicorn
+
+    repository = FakeRepository(_fixture_rows())
+    service = ContextService(
+        catalog=_artifact_catalog(),
+        repository=repository,
+        context_search=FakeSearch(),
+        principal_resolver=AccessTokenPrincipalResolver(),
+        authorization=GrantAuthorizationProvider(
+            StaticGrantStore(
+                [
+                    Grant("alice", "tenant_id", "research"),
+                    Grant("alice", "classification", "internal"),
+                ]
+            )
+        ),
+    )
+    app = create_mcp_server(
+        service,
+        token_verifier=_OneToken("alice"),
+        issuer_url="https://issuer.example",
+        public_url="https://stel.example/mcp",
+        transport="streamable-http",
+    ).http_app(json_response=json_response)
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, log_config=None, log_level="critical")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not server.started:
+            assert thread.is_alive() and time.monotonic() < deadline, "no group server"
+            time.sleep(0.02)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        yield f"http://127.0.0.1:{port}/mcp", repository
+    finally:
+        server.should_exit = True
+        thread.join(30)
+        service.close()

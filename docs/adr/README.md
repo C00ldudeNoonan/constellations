@@ -91,6 +91,7 @@ history (issue #311).
 | [0079](0079-stel-ui-names-a-star-maps-sentence-endpoint-by-the-pages-own-path.md) | `stel ui` names a star map's sentence endpoint by the page's own path, behind `--sentences` | accepted |
 | [0080](0080-the-docs-site-is-mkdocs-material-over-the-github-markdown.md) | The docs site is MkDocs Material built from the GitHub Markdown in place; a build hook rewrites its links, and nothing is copied into a site-only tree | accepted; generator superseded by 0081 |
 | [0081](0081-the-docs-site-builds-with-zensical-from-a-staged-copy.md) | The docs site builds with Zensical from a copy staged before each build, because Zensical reads `mkdocs.yml` but runs no hooks | accepted |
+| [0082](0082-a-personal-server-reads-the-groups-context-as-an-mcp-client-and-interleaves-by-rank.md) | A personal stel server reaches the group's context only as an MCP client of the group's server, with the person's own token, on stdio; a merged search names a model on each side and interleaves the two lists by rank, and a missing group scope is reported, never silent | accepted |
 
 ## When to write one
 

@@ -1,0 +1,45 @@
+version: 2
+
+# The context model: what `stel search` queries and `stel mcp serve` serves.
+models:
+  - name: notes_search
+    description: "Search over every note in this personal store"
+    depends_on: [ref('chunk_embeddings')]
+    materialization: incremental
+    tags: [retrieval]
+    search:
+      # No per-row policy filter: this store has one reader. See the comment
+      # on `allow_public_indexes` in profiles.yml.
+      access: public
+      store: local
+      collection: personal_notes
+      id_field: context_id
+      document_id_field: document_id
+      chunk_id_field: chunk_id
+      text_fields: [text]
+      return_text_fields: [text]
+      vector:
+        field: embedding
+        dimensions: 8
+        metric: cosine
+        search: exact
+        embedding: inherit
+      full_text:
+        fields: [text]
+      attributes:
+        - name: title
+          data_type: string
+          returned: true
+        - name: section
+          data_type: string
+          returned: true
+          nullable: true
+      display_fields: [title]
+      query:
+        modes: [vector, text, hybrid]
+        consistency: strong
+      # A changed vector size (a new embedding provider) rebuilds this index in
+      # place. The stricter default, `fail`, protects other readers of a
+      # shared index from a silent rebuild; this one has only you.
+      on_index_change: rebuild
+      batch_size: 100

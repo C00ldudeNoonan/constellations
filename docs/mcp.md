@@ -490,7 +490,9 @@ shape in the agent-context contract — are filtered by set overlap: the row's
 groups must share at least one element with the caller's grants. One grant row
 per group, exactly as for scalar attributes.
 
-Grants are cached per subject for `--grant-ttl-seconds` (default 60). That TTL
+Grants are cached per subject for `--grant-ttl-seconds` (default 60; from 1 to
+3600, and anything else, including `inf` or `nan`, is refused at startup, as
+`STEL_MCP_GRANT_TTL_SECONDS` is on the gateway). That TTL
 is the ceiling on how long a revoked grant keeps working — restart the server
 if a revocation must take effect immediately.
 

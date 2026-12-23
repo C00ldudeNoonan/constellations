@@ -2410,6 +2410,23 @@ def codegen(
         click.echo(f"Wrote {path}")
 
 
+def _grant_ttl_seconds(
+    _ctx: click.Context, param: click.Parameter, value: str | None
+) -> float | None:
+    """`--grant-ttl-seconds` through the rule the gateway's
+    `STEL_MCP_GRANT_TTL_SECONDS` uses, so the two cannot disagree (issue
+    #1002): `click.FloatRange(min=1)` let `inf` and `nan` through."""
+    if value is None:
+        return None
+    # Lazy, like the rest of `mcp serve`: the MCP server is an optional extra.
+    from .mcp_server.grants import parse_grant_ttl_seconds
+
+    try:
+        return parse_grant_ttl_seconds(value, name="--grant-ttl-seconds")
+    except ValueError as error:
+        raise click.BadParameter(str(error), param=param) from error
+
+
 @cli.group()
 @_project_context_options
 def mcp() -> None:
@@ -2570,12 +2587,13 @@ def mcp() -> None:
 )
 @click.option(
     "--grant-ttl-seconds",
-    type=click.FloatRange(min=1.0),
+    type=str,
     default=None,
     show_default="60",
+    callback=_grant_ttl_seconds,
     help=(
-        "How long a subject's grants are cached. This is the ceiling on how "
-        "long a revoked grant keeps applying."
+        "How long a subject's grants are cached, from 1 to 3600 seconds. This "
+        "is the ceiling on how long a revoked grant keeps applying."
     ),
 )
 @click.option(

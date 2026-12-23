@@ -308,7 +308,9 @@ def serve_stdio(
         target=target,
         profiles_dir=profiles_dir,
         grants_relation=grants_relation,
-        grant_ttl_seconds=grant_ttl_seconds or DEFAULT_GRANT_TTL_SECONDS,
+        grant_ttl_seconds=(
+            DEFAULT_GRANT_TTL_SECONDS if grant_ttl_seconds is None else grant_ttl_seconds
+        ),
         enforce_warehouse_identity=enforce_warehouse_identity,
         settings=settings,
     )
@@ -397,7 +399,9 @@ def network_service(
         target=target,
         profiles_dir=profiles_dir,
         grants_relation=grants_relation,
-        grant_ttl_seconds=grant_ttl_seconds or DEFAULT_GRANT_TTL_SECONDS,
+        grant_ttl_seconds=(
+            DEFAULT_GRANT_TTL_SECONDS if grant_ttl_seconds is None else grant_ttl_seconds
+        ),
         enforce_warehouse_identity=enforce_warehouse_identity,
         settings=settings,
         principal_resolver=principal_resolver,

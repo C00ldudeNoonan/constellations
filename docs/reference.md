@@ -120,7 +120,8 @@ filter (`access: public`, which is why `stel search` needs no identity), so
 serve it over stdio only. The warehouse file is created with your account's
 default permissions; stel forces owner-only mode on its cache files, not on
 the warehouse. The index lives in the warehouse file, and a server that has
-answered a search keeps that file open, so stop the server before `stel run`.
+answered a search keeps that file open, so stop the server before `stel run`;
+until then the run is [refused](#duckdb-native-search).
 
 ### Optional dependencies
 

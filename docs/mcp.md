@@ -854,7 +854,7 @@ command in this section and both configurations.
 - **Close the client before you rebuild, with this template.** The demo keeps
   its search index inside the warehouse file. Once the stdio server has
   answered a search it holds that file, and a `stel run` or `stel build` in
-  another terminal fails with DuckDB's file-in-use error until the client
+  another terminal is refused (`code=duckdb_warehouse_locked`) until the client
   disconnects. A project whose index is a LanceDB store, such as
   `examples/agent_context_from_builtin_pipeline/`, can be rebuilt while it is
   being served.

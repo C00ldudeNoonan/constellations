@@ -334,11 +334,19 @@ def test_a_served_demo_project_cannot_be_rebuilt_until_the_client_disconnects(
 ) -> None:
     """The documented limit of keeping the index in the warehouse file.
 
+    The refusal is stel's, against the real server rather than a stand-in
+    holder: a code and no traceback, with DuckDB's message, which names the
+    file, left out (#996).
+
     If the first assertion starts failing, the limit is gone: delete that
     bullet from `docs/mcp.md` rather than loosening this.
     """
-    assert outcome.rebuild_while_served.returncode != 0
-    assert "warehouse.duckdb" in outcome.rebuild_while_served.stderr
+    assert outcome.rebuild_while_served.returncode == 1
+    refusal = outcome.rebuild_while_served.stderr
+    assert "code=duckdb_warehouse_locked" in refusal
+    assert "stel mcp serve" in refusal
+    assert "Traceback" not in refusal
+    assert "warehouse.duckdb" not in refusal
     assert outcome.rebuild_after_disconnect.returncode == 0, (
         outcome.rebuild_after_disconnect.stderr
     )

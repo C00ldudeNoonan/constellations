@@ -3,9 +3,10 @@
 A warehouse authenticator that opens a browser (Snowflake `externalbrowser`)
 blocks until someone completes it. Under `stel mcp serve` nobody is watching
 that process, so the first warehouse call would hang until the client's own
-timeout, which is the failure issue #365 fixed for gcloud. The serving
-entry point records the refusal here once; an adapter asks before it builds a
-connection. A module of its own, importing nothing, so the CLI can set it
+timeout, which is the failure issue #365 fixed for gcloud. The serving code
+both `stel mcp serve` and the FastMCP Gateway entrypoint go through
+(`mcp_server/server.py`) records the refusal here once (ALE-1069); an adapter
+asks before it builds a connection. A module of its own, importing nothing, so the CLI can set it
 without loading an adapter.
 """
 from __future__ import annotations

@@ -448,7 +448,8 @@ class SnowflakeAdapter(WarehouseAdapter):
         if interactive_auth_refused():
             raise AdapterError(
                 "`method: externalbrowser` opens a browser and cannot run under "
-                "`stel mcp serve`; use `key-pair`, `pat` or `oauth`"
+                "`stel mcp serve` or the FastMCP Gateway; use `key-pair`, `pat` or "
+                "`oauth`"
             )
         stdin = sys.stdin
         if stdin is None or not stdin.isatty():

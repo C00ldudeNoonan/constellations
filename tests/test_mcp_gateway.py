@@ -272,6 +272,61 @@ def test_an_unset_grant_ttl_is_the_default(environment: Any) -> None:
     assert built[0]["grant_ttl_seconds"] == DEFAULT_GRANT_TTL_SECONDS
 
 
+# ─── browser sign-in: refused at every door ───────────────────────────────
+
+DOORS = ["gateway", "cli-stdio", "cli-network"]
+
+
+@pytest.mark.parametrize("door", DOORS)
+def test_every_door_refuses_a_browser_sign_in_before_the_service_is_built(
+    environment: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, door: str
+) -> None:
+    """Issue #1023 (ALE-1069): `stel mcp serve` refused interactive auth
+    (Snowflake `externalbrowser`, #365), but the gateway's `create_server` did
+    not, so a gateway-hosted server would have tried to open a browser on the
+    host. The refusal now lives in the serving code both doors go through, and
+    must be in force by the time the service -- whose warm-up opens the
+    warehouse -- is built."""
+    from click.testing import CliRunner
+
+    from stel.cli import cli
+    from stel.interactive_auth import interactive_auth_refused
+    from stel.mcp_server.gateway import create_server
+
+    built_while_refused: list[bool] = []
+    build = ContextService.from_project
+
+    def from_project(project_dir: Path, **kwargs: Any) -> ContextService:
+        built_while_refused.append(interactive_auth_refused())
+        return build(project_dir, **kwargs)
+
+    monkeypatch.setattr(ContextService, "from_project", staticmethod(from_project))
+    # The CLI would go on to run the transport; building is what is under test.
+    monkeypatch.setattr("stel.mcp_server.server._run", lambda *_a, **_k: None)
+    assert not interactive_auth_refused()
+
+    if door == "gateway":
+        environment(**GATEWAY_IDENTITY)
+        create_server()
+    else:
+        environment()
+        network = [] if door == "cli-stdio" else [
+            "--transport", "streamable-http",
+            "--jwt-issuer", JWT["STEL_MCP_JWT_ISSUER"],
+            "--jwt-audience", JWT["STEL_MCP_JWT_AUDIENCE"],
+            "--jwt-jwks-uri", JWT["STEL_MCP_JWT_JWKS_URI"],
+            "--public-url", JWT["STEL_MCP_PUBLIC_URL"],
+        ]  # fmt: skip
+        result = CliRunner().invoke(
+            cli,
+            ["--project-dir", str(tmp_path), "mcp", "serve", *network],
+            catch_exceptions=False,
+        )
+        assert result.exit_code == 0, result.output
+
+    assert built_while_refused == [True]
+
+
 # ─── the gateway's identity ────────────────────────────────────────────────
 
 

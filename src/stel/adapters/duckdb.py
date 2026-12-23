@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ..config.profile import WarehouseConfig
 from ..credentials import CredentialReference
+from ..duckdb_lock import held_by_another_process
 from ..hashing import canonical_fingerprint
 from ..logging_setup import REPORTER_ECHO_EXTRA
 from ..memory import container_memory_limit_bytes
@@ -72,6 +73,39 @@ if TYPE_CHECKING:
     import pyarrow as pa
 
 log = logging.getLogger(__name__)
+
+
+_WAREHOUSE_LOCKED = (
+    "The DuckDB warehouse file is already open in another process "
+    "(code=duckdb_warehouse_locked). DuckDB lets one process write to a file at a "
+    "time, and `stel mcp serve` keeps the file open when a search index is stored in "
+    "it. Stop the process that has it open (an MCP server, another stel command or a "
+    "DuckDB client), then run this command again."
+)
+_WAREHOUSE_NOT_OPENED = (
+    "The DuckDB warehouse file could not be opened (code=duckdb_connect_failed). "
+    "Check that the warehouse `path` in the profile names a DuckDB database file, "
+    "that this user can read and write it, and that the installed duckdb version "
+    "is not older than the one that wrote it."
+)
+
+
+def _connect_file(path: Path) -> duckdb.DuckDBPyConnection:
+    """Open a database file, or say why not without DuckDB's own words (#996).
+
+    DuckDB's message carries the file's path and, for a held file, the holder's
+    executable, pid and user, so only the failure's class is kept. The error is
+    raised outside the handler because `from` alone would leave the native
+    exception reachable as `__context__`.
+    """
+    try:
+        return duckdb.connect(str(path))
+    except duckdb.Error as error:
+        locked = isinstance(error, duckdb.IOException) and held_by_another_process(
+            str(error), path
+        )
+        cause = sanitized_adapter_cause(error)
+    raise AdapterError(_WAREHOUSE_LOCKED if locked else _WAREHOUSE_NOT_OPENED) from cause
 
 
 _DUCKDB_INTEGER_TYPES = frozenset(
@@ -534,7 +568,7 @@ class DuckDBAdapter(WarehouseAdapter):
         else:
             db_path = self._resolved_path()
             db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._con = duckdb.connect(str(db_path))
+            self._con = _connect_file(db_path)
         # Pin the session to UTC (issue #339). DuckDB defaults `TimeZone` to
         # the host's local zone and converts `TIMESTAMP WITH TIME ZONE` values
         # into it on read, so a genuinely-UTC timestamp came back bearing the

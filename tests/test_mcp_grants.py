@@ -285,6 +285,15 @@ def test_grants_are_read_per_subject_and_scoped_to_that_subject() -> None:
     assert all(read[1][0].column == "subject_id" for read in repository.reads)
 
 
+@pytest.mark.parametrize("ttl", [float("inf"), float("nan"), 0.0, -1.0])
+def test_the_grant_store_refuses_a_ttl_that_never_expires(ttl: float) -> None:
+    """Issue #1002 (ALE-1063): `ttl <= 0` alone let `nan` (no entry ever
+    expires, the cache grows without bound) and `inf` (a revoked grant applies
+    until restart) through. The store is the last line behind both doors."""
+    with pytest.raises(ValueError, match="finite and positive"):
+        WarehouseGrantStore(_FakeRepository(_rows()), relation="stel_grants", ttl_seconds=ttl)
+
+
 def test_grants_are_cached_and_the_ttl_bounds_revocation() -> None:
     """The cache is a revocation delay, so the test states it as one."""
     now = {"t": 0.0}

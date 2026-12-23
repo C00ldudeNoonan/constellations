@@ -48,6 +48,7 @@ from .deployment import (
     NetworkIdentity,
     network_identity,
 )
+from .grants import parse_grant_ttl_seconds
 from .server import create_mcp_server, network_service
 from .service import ContextServerSettings, ContextService
 
@@ -150,7 +151,11 @@ def create_server() -> Any:
         # `STEL_PROFILES_DIR` is read by profile resolution itself.
         profiles_dir=None,
         grants_relation=grants_relation,
-        grant_ttl_seconds=None if grant_ttl is None else float(grant_ttl),
+        grant_ttl_seconds=(
+            None
+            if grant_ttl is None
+            else parse_grant_ttl_seconds(grant_ttl, name=MCP_GRANT_TTL_SECONDS_ENV)
+        ),
         enforce_warehouse_identity=_flag(MCP_ENFORCE_WAREHOUSE_IDENTITY_ENV),
         settings=gateway_settings(),
     )

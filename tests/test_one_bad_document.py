@@ -17,6 +17,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from stel.backends.email_backend import EmailBackend
 from stel.runner import run_project
 
 # Runs a whole project, so it belongs to the `e2e` tier (issue #518).
@@ -97,6 +98,11 @@ def test_an_8bit_email_header_is_decoded_with_replacement(
     assert rows["good.eml"] == ("hello", None)
     # The stray byte after the date does not stop it parsing.
     assert rows["bad.eml"] == ("caf\ufffd", "2024-01-01T00:00:00+00:00")
+    if include_headers:
+        # The row's JSON serialises a `Header` to the same text, so only the
+        # backend's own output tells a decoded header from a raw one.
+        fields = EmailBackend().extract(project / "data" / "bad.eml", {"include_headers": True})
+        assert all(type(value) is str for value in fields.fields["headers"].values())
 
 
 @pytest.mark.parametrize(
@@ -151,3 +157,24 @@ def test_an_alias_shared_without_a_cycle_is_kept(tmp_path: Path) -> None:
     assert result.errors == []
     assert result.warnings == {}
     assert _rows(project, "tags") == {"shared.md": ("[[1, 2], [1, 2]]",)}
+
+
+def test_a_cycle_under_a_key_the_model_does_not_keep_changes_no_row(tmp_path: Path) -> None:
+    """The cycle check runs on what the projection keeps: a model that keeps
+    only `title` published it before #970 for a document whose unkept `tags`
+    was cyclic, and still does, with no warning."""
+    model = (
+        "version: 2\nmodels:\n  - name: raw_docs\n    source: ref('docs')\n"
+        "    extraction:\n      backend: markdown\n"
+        "      options:\n        frontmatter_fields: [title]\n"
+        "    materialization: full\n"
+    )
+    project = _project(
+        tmp_path, ".md", model, {"bad.md": b"---\ntitle: bad\ntags: &t [*t]\n---\nhi\n"}
+    )
+
+    (result,) = run_project(project, profiles_dir=project)
+
+    assert result.errors == []
+    assert result.warnings == {}
+    assert _rows(project, "title, body")["bad.md"] == ("bad", "hi\n")

@@ -63,6 +63,13 @@ class MarkdownBackend(BaseBackend):
                 fields[key] = frontmatter.get(key)
         else:
             fields.update(frontmatter)
+        # Checked after the projection, so a cycle under a key the model does
+        # not keep leaves the row it published before unchanged (issue #970).
+        if _contains_itself(fields):
+            warnings.append(
+                "Frontmatter YAML is cyclic: an alias refers to a value that contains it"
+            )
+            fields = dict.fromkeys(wanted) if wanted else {}
 
         # Dynamic frontmatter is unknowable during compile. Derived fields
         # intentionally win so their documented meaning remains deterministic.
@@ -98,11 +105,6 @@ class MarkdownBackend(BaseBackend):
 
         if not isinstance(fm, dict):
             warnings.append("Frontmatter must parse as a YAML mapping")
-            fm = {}
-        elif _contains_itself(fm):
-            warnings.append(
-                "Frontmatter YAML is cyclic: an alias refers to a value that contains it"
-            )
             fm = {}
 
         body = "\n".join(lines[end_idx + 1 :]).lstrip("\n")

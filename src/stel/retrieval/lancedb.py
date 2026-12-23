@@ -460,6 +460,13 @@ class LanceDBConfig(RetrievalStoreConfig):
     def storage_location(self) -> str:
         return self.path
 
+    def is_local(self) -> bool:
+        # A mirror is a byte copy of every served generation, so one on an
+        # object store publishes the store as surely as the primary would.
+        if self.is_cloud_uri:
+            return False
+        return self.mirror is None or not _CLOUD_URI_RE.match(self.mirror)
+
     def local_data_path(self) -> Path:
         """Filesystem path for local-disk operations (mkdir, co-located lock).
 

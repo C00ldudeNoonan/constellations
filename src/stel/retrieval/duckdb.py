@@ -158,6 +158,11 @@ class DuckDBConfig(RetrievalStoreConfig):
     def storage_location(self) -> str:
         return self.path
 
+    def is_local(self) -> bool:
+        # Always a file: `absolutize` reads every path, `md:` included, as a
+        # file under the project, so this store never opens a remote database.
+        return True
+
     @field_validator("path")
     @classmethod
     def _validate_path(cls, value: str) -> str:

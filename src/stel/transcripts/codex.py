@@ -12,25 +12,38 @@ pseudo-user messages Codex injects.
 Tolerant by contract, and the reduction point for this harness: tool outputs
 contribute a byte count only, tool arguments a fingerprint plus known
 file-bearing argument values.
+
+Repository and workflow (issue #1038). `session_meta.git.repository_url` is
+the remote when the session started; it is normalized here and the raw URL,
+which can carry a token, goes no further. A session an automation started has
+`session_meta.thread_source: automation`, and the automation's prompt opens with
+`Automation: <title>` and `Automation ID: <id>` lines; the id is the
+workflow's name. Rollouts show no slash command or skill, and one without
+`thread_source` cannot show an automation either, so its workflows are not
+recorded rather than recorded as none.
 """
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from ..hashing import canonical_fingerprint
 from .context_calls import parse_context_call
-from .contract import Harness
+from .contract import Harness, TranscriptRepository
 from .events import (
     AssistantProse,
     ParsedSession,
     SessionEvent,
     ToolCall,
     UserTurn,
+    WorkflowStart,
     file_arguments,
     parse_timestamp,
+    workflow_name,
 )
+from .repository import repository_from_remote
 
 HARNESS: Harness = "codex"
 
@@ -38,6 +51,9 @@ _TOOL_CALL_TYPES = ("custom_tool_call", "function_call")
 _TOOL_OUTPUT_TYPES = ("custom_tool_call_output", "function_call_output")
 # Pseudo-user messages Codex injects; real prompts never start with these.
 _INJECTED_USER_PREFIXES = ("<environment_context>", "<user_instructions>")
+_AUTOMATION_SOURCE = "automation"
+_AUTOMATION_PROMPT = "Automation:"
+_AUTOMATION_ID = re.compile(r"^Automation ID:[ \t]*(\S*)[ \t]*$", re.M)
 
 
 def parse_codex(
@@ -48,20 +64,34 @@ def parse_codex(
     session_id: str | None = None
     project_path: str | None = None
     git_branch: str | None = None
+    repository: TranscriptRepository | None = None
+    directories: list[str] = []
+    # Only the first session_meta counts, as for the session id.
+    thread_source: str | None = None
+    meta_seen = False
     outputs = _tool_outputs(lines)
     events: list[SessionEvent] = []
     for kind, timestamp, payload in lines:
+        cwd = payload.get("cwd")
+        if kind in ("session_meta", "turn_context") and isinstance(cwd, str) and cwd:
+            if cwd not in directories:
+                directories.append(cwd)
         if kind == "session_meta":
             raw_id = payload.get("session_id") or payload.get("id")
             if session_id is None and isinstance(raw_id, str):
                 session_id = raw_id
-            if project_path is None and isinstance(payload.get("cwd"), str):
-                project_path = payload["cwd"]
+            if project_path is None and isinstance(cwd, str):
+                project_path = cwd
             git = payload.get("git")
             if git_branch is None and isinstance(git, dict):
                 branch = git.get("branch")
                 if isinstance(branch, str):
                     git_branch = branch
+            if not meta_seen:
+                repository = _recorded_repository(git)
+                source = payload.get("thread_source")
+                thread_source = source if isinstance(source, str) else None
+            meta_seen = True
             continue
         if kind != "response_item":
             continue
@@ -78,6 +108,8 @@ def parse_codex(
                 events.append(call)
     if session_id is None or not any(isinstance(e, UserTurn) for e in events):
         return None
+    if thread_source == _AUTOMATION_SOURCE:
+        events = _with_automation(events)
     return ParsedSession(
         harness=HARNESS,
         session_id=session_id,
@@ -85,7 +117,46 @@ def parse_codex(
         project_path=project_path,
         git_branch=git_branch,
         events=tuple(events),
+        directories=tuple(directories),
+        repository=repository,
+        records_workflows=thread_source is not None,
     )
+
+
+def _recorded_repository(git: Any) -> TranscriptRepository | None:
+    """The remote the rollout recorded; None when it recorded no git block,
+    so the checkout is read instead."""
+    if not isinstance(git, dict):
+        return None
+    url = git.get("repository_url")
+    return repository_from_remote(url if isinstance(url, str) and url.strip() else None)
+
+
+def _with_automation(events: list[SessionEvent]) -> list[SessionEvent]:
+    """`events` with the automation recorded after the prompt that names it.
+
+    Codex can put injected instructions in a user message ahead of the
+    automation's own prompt, so that prompt is the first opening with
+    `Automation:`. With none, the session is still an automation's, under an
+    unknown name, recorded after the first prompt.
+    """
+    turns = [index for index, event in enumerate(events) if isinstance(event, UserTurn)]
+    for index in turns:
+        prompt = events[index]
+        assert isinstance(prompt, UserTurn)
+        if not prompt.text.startswith(_AUTOMATION_PROMPT):
+            continue
+        match = _AUTOMATION_ID.search(prompt.text)
+        name = workflow_name(match.group(1)) if match is not None else None
+        return _inserted(events, index, name)
+    return _inserted(events, turns[0], None)
+
+
+def _inserted(
+    events: list[SessionEvent], index: int, name: str | None
+) -> list[SessionEvent]:
+    workflow = WorkflowStart(kind="scheduled", name=name, timestamp=events[index].timestamp)
+    return [*events[: index + 1], workflow, *events[index + 1 :]]
 
 
 def _payload_lines(path: Path) -> list[tuple[str, Any, dict[str, Any]]]:

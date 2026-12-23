@@ -141,7 +141,7 @@ not published before its judge fails.
 | Backend    | Reads             | Notes                                                                                     |
 |------------|-------------------|-------------------------------------------------------------------------------------------|
 | `json`     | `*.json`          | Projects keys per `options.fields`. Deterministic, no API.                                |
-| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Invalid or cyclic frontmatter is dropped with a warning. Deterministic, no API. |
+| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Invalid or cyclic frontmatter is dropped with a warning. [Dates are ISO 8601 text](#frontmatter-value-types). Deterministic, no API. |
 | `pdf`      | `*.pdf`           | Per-page text via pypdf. Warns on empty extracts (likely scanned). Deterministic, no API. |
 | `html`     | `*.html`/`*.htm`  | Body text + CSS selectors + OpenGraph/meta via BeautifulSoup. Deterministic, no API.      |
 | `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`; a raw 8-bit header byte reads as U+FFFD. Deterministic, no API. |
@@ -152,6 +152,37 @@ option model, and decorating it with `@register(options_model=...)`. Bare
 `@register` remains a pass-through compatibility path for existing third-party
 backends, but new backends should publish a typed option contract so compile
 and runtime enforce the same configuration.
+
+### Frontmatter value types
+
+The `markdown` backend writes an unquoted YAML date or timestamp as ISO 8601
+text, so the column is a string column (`VARCHAR`/`STRING`) whether the other
+documents hold a date, a timestamp, a quoted date or any other text:
+
+| Frontmatter | Value |
+|---|---|
+| `2026-12-01` | `2026-12-01` |
+| `2026-12-01 10:00:00` | `2026-12-01T10:00:00` (no offset is added) |
+| `2026-12-01T10:00:00+02:00` | `2026-12-01T10:00:00+02:00` (the offset is kept, not converted to UTC) |
+| `2026-12-01T10:00:00Z` | `2026-12-01T10:00:00+00:00` |
+
+Fractional seconds are cut to microseconds. The same holds for a date inside a
+list or mapping, and for a mapping key. A quoted value is text already and is
+kept exactly as written.
+
+For a typed column, [declare the field](#declared-extraction-schema) as `date`
+or `timestamp`; both accept quoted and unquoted values:
+
+- `date` takes dates only. A value with a time fails the model rather than
+  losing its time; declare `timestamp` for it.
+- `timestamp` reads a date as midnight UTC and a time without an offset as UTC.
+  A field where some documents give an offset and others do not fails the model.
+
+Other values keep their YAML type, and an undeclared column takes a type that
+fits the documents built together: numbers mixed with text become text, integers
+mixed with floats become floats, and booleans mixed with integers become `1` and
+`0`. Declare `data_type` where documents may disagree. A list or mapping is
+stored as JSON text.
 
 ## Security Notes
 

@@ -131,6 +131,7 @@ def test_index_lists_models_and_nav(serve: _Client) -> None:
     assert status == 200
     assert "ui_test" in page and "raw_docs" in page and "summary" in page
     assert 'href="/run.html"' in page and 'href="/plan.html"' in page
+    assert 'href="/history.html"' in page
     # Description is operator-controlled text; it must come out escaped.
     assert "raw &lt;b&gt;docs&lt;/b&gt;" in page
 
@@ -171,7 +172,8 @@ def test_pending_page(serve: _Client) -> None:
 
 def test_pages_have_no_run_control_and_no_external_script(serve: _Client) -> None:
     """The UI never runs anything and loads nothing from another origin."""
-    for path in ("/", "/live.html", "/run.html", "/plan.html", "/pending.html", "/lineage.html"):
+    for path in ("/", "/live.html", "/run.html", "/history.html", "/plan.html", "/pending.html",
+                 "/lineage.html"):
         page = serve.text(path)[1].lower()
         assert "<form" not in page and "<button" not in page
         assert "http://" not in page.replace("http://127.0.0.1", "")
@@ -262,13 +264,17 @@ def test_page_embeds_the_token_the_poll_compares(serve: _Client) -> None:
 # --- boundary ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", ["/api/status", "/api/run", "/api/models", "/api/plan"])
+@pytest.mark.parametrize(
+    "path", ["/api/status", "/api/run", "/api/models", "/api/plan", "/api/runs"]
+)
 def test_api_requires_same_origin_fetch(serve: _Client, path: str) -> None:
     assert serve.get(path, fetch_site=None)[0] == HTTPStatus.FORBIDDEN
     assert serve.get(path, fetch_site="cross-site")[0] == HTTPStatus.FORBIDDEN
 
 
-@pytest.mark.parametrize("path", ["/", "/api/run", "/static/poll.js", "/run.html"])
+@pytest.mark.parametrize(
+    "path", ["/", "/api/run", "/static/poll.js", "/run.html", "/history.html", "/api/runs"]
+)
 def test_foreign_host_is_refused_everywhere(serve: _Client, path: str) -> None:
     assert serve.get(path, host="evil.example")[0] == HTTPStatus.FORBIDDEN
 
@@ -358,9 +364,19 @@ def test_serving_opens_no_warehouse_connection(
 
     monkeypatch.setattr(duckdb, "connect", refuse)
     monkeypatch.setattr(adapter_registry, "create_adapter", refuse)
+    run_id = "c" * 32
+    runs = project / "target" / "runs"
+    runs.mkdir()
+    (runs / f"20261216T000000Z-{run_id}.jsonl").write_text(
+        json.dumps({"schema_version": 1, "event": "run_finished", "ok": 1, "errored": 0,
+                    "skipped": 0}) + "\n",
+        encoding="utf-8",
+    )
     before = {p.name for p in project.rglob("*")}
     for path in ("/", "/lineage.html", "/model_summary.html", "/run.html", "/plan.html",
-                 "/pending.html", "/api/project", "/api/models", "/api/run", "/api/status"):
+                 "/pending.html", "/history.html", f"/runs/{run_id}.html", "/live.html",
+                 "/api/project", "/api/models", "/api/run", "/api/status", "/api/runs",
+                 f"/api/runs/{run_id}", "/api/live"):
         assert serve.get(path)[0] == 200
     assert {p.name for p in project.rglob("*")} == before
 

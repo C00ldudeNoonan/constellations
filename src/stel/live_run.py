@@ -6,6 +6,11 @@ linked `runs/` or event file is never followed, a half-written last line is
 ignored until the writer finishes it, and a line past `MAX_LINE_BYTES` is
 dropped. `LiveRunReader` reads each poll from where the last one stopped.
 
+`RunHistoryReader` folds the same way every event file `run_events.py` kept
+(at most `RUN_EVENTS_KEEP`), for the history page and each run's detail page
+(ALE-1056). Those files are the whole of the history: the UI keeps no record of
+its own, so the retention bound and `stel clean` are the writer's.
+
 A run with no `run_finished` is either still going or crashed, and the file
 cannot say which. On the host that wrote it the writer's pid can be asked, so
 the page shows "process alive" or "process gone" next to how long the file has
@@ -23,12 +28,17 @@ import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
 from .paths import is_link
-from .run_events import RUN_EVENTS_DIRNAME, RUN_EVENTS_SCHEMA_VERSION, run_event_files
+from .run_events import (
+    RUN_EVENTS_DIRNAME,
+    RUN_EVENTS_KEEP,
+    RUN_EVENTS_SCHEMA_VERSION,
+    run_event_files,
+)
 
 Liveness = Literal["alive", "dead", "unknown"]
 
@@ -281,13 +291,36 @@ class _Followed:
     skipping: bool = False
 
 
-def _newest_file(target_dir: Path) -> Path | None:
+def _event_files(target_dir: Path) -> list[Path]:
+    """The event files under `target/runs/`, oldest first. A linked `runs/` is refused."""
     runs_dir = target_dir / RUN_EVENTS_DIRNAME
     if is_link(runs_dir):
         raise LiveRunError(f"target/{RUN_EVENTS_DIRNAME} is a link; stel reads only its own")
     # Linked and foreign-named entries are already left out of the listing.
-    files = run_event_files(runs_dir)
+    return run_event_files(runs_dir)
+
+
+def _newest_file(target_dir: Path) -> Path | None:
+    files = _event_files(target_dir)
     return files[-1] if files else None
+
+
+def _follow(path: Path, previous: _Followed | None) -> _Followed:
+    """`path` folded up to its last complete line, reading on from `previous` when
+    it is still the same file. Raises `OSError`; the caller drops `previous` then."""
+    with path.open("rb") as handle:
+        stat = os.fstat(handle.fileno())
+        identity = (stat.st_dev, stat.st_ino)
+        followed = previous
+        if followed is None or not _same_file(followed, path, identity, handle, stat):
+            followed = _Followed(path=path, identity=identity)
+        _read_new(followed, handle)
+    return followed
+
+
+def _read_error(error: OSError) -> LiveRunError:
+    # The errno class only: the message carries the path.
+    return LiveRunError(f"cannot read the run-event file: {type(error).__name__}")
 
 
 def _elapsed(start: datetime | None, end: datetime | None) -> float | None:
@@ -352,21 +385,13 @@ class LiveRunReader:
             self._followed = None
             return None
         try:
-            with path.open("rb") as handle:
-                stat = os.fstat(handle.fileno())
-                identity = (stat.st_dev, stat.st_ino)
-                followed = self._followed
-                if followed is None or not _same_file(followed, path, identity, handle, stat):
-                    followed = _Followed(path=path, identity=identity)
-                _read_new(followed, handle)
+            followed = _follow(path, self._followed)
         except FileNotFoundError:
             self._followed = None
             return None  # pruned or cleaned between the listing and the read
         except OSError as error:
             self._followed = None
-            raise LiveRunError(
-                f"cannot read the run-event file: {type(error).__name__}"
-            ) from error
+            raise _read_error(error) from error
         self._followed = followed
         return followed
 
@@ -436,6 +461,107 @@ def _payload(followed: _Followed, *, now: datetime) -> dict[str, Any]:
         "finished": run.finished,
         "unreadable_lines": followed.unreadable,
     }
+
+
+def _file_invocation_id(path: Path) -> str:
+    """The id in the file's name, which `is_run_event_name` checked is 32 hex digits.
+
+    A link or row names a run by this, never by the `invocation_id` inside the
+    file, which is untrusted text.
+    """
+    return path.stem.rpartition("-")[2]
+
+
+def _file_started_at(path: Path) -> str | None:
+    """The start time the file's name carries, for a file whose `run_started` is unreadable."""
+    try:
+        stamp = datetime.strptime(path.stem.partition("-")[0], "%Y%m%dT%H%M%SZ")
+    except ValueError:
+        return None
+    return stamp.replace(tzinfo=UTC).isoformat()
+
+
+def _outcome(payload: dict[str, Any]) -> str:
+    """'succeeded' | 'failed' for a finished run; otherwise its live state."""
+    finished = payload["finished"]
+    if finished is None:
+        return payload["state"]
+    return "failed" if finished["errored"] else "succeeded"
+
+
+def _history_row(followed: _Followed, *, now: datetime) -> dict[str, Any]:
+    payload = _payload(followed, now=now)
+    finished = payload["finished"]
+    statuses = [model["status"] for model in payload["models"]]
+    # `run_finished` is the runner's own count; an unfinished run has only the fold.
+    built, failed, skipped = (
+        (finished["ok"], finished["errored"], finished["skipped"])
+        if finished is not None
+        else (statuses.count("done"), statuses.count("failed"), statuses.count("skipped"))
+    )
+    return {
+        "invocation_id": _file_invocation_id(followed.path),
+        "command": payload["command"],
+        "target": payload["target"],
+        "started_at": payload["started_at"] or _file_started_at(followed.path),
+        "elapsed_seconds": payload["elapsed_seconds"],
+        "outcome": _outcome(payload),
+        "models_built": built,
+        "models_failed": failed,
+        "models_skipped": skipped,
+        "unreadable_lines": payload["unreadable_lines"],
+    }
+
+
+class RunHistoryReader:
+    """Every kept event file, folded, newest first; and one of them in full.
+
+    Only the newest `RUN_EVENTS_KEEP` files are read, however many a hand or
+    another tool left in `target/runs/`, so a request's cost has the same bound
+    as the writer's retention. A finished file is folded once: later requests
+    find it unchanged and read nothing past its first bytes.
+    """
+
+    def __init__(self, target_dir: Path) -> None:
+        self._target_dir = target_dir
+        self._followed: dict[Path, _Followed] = {}
+        self._lock = threading.Lock()
+
+    def runs(self, *, now: datetime) -> list[dict[str, Any]]:
+        """One summary row per kept run, newest first."""
+        with self._lock:
+            files = _event_files(self._target_dir)[-RUN_EVENTS_KEEP:]
+            # Forget what was pruned or cleaned, so the cache has the listing's bound.
+            self._followed = {p: f for p, f in self._followed.items() if p in files}
+            rows = []
+            for path in reversed(files):
+                followed = self._advance(path)
+                if followed is not None:
+                    rows.append(_history_row(followed, now=now))
+            return rows
+
+    def run(self, invocation_id: str, *, now: datetime) -> dict[str, Any] | None:
+        """The detail of the kept run with this id, as the live page shows a run; None if none."""
+        with self._lock:
+            files = _event_files(self._target_dir)[-RUN_EVENTS_KEEP:]
+            # Matched against the listing, never joined into a path.
+            path = next((p for p in files if _file_invocation_id(p) == invocation_id), None)
+            if path is None:
+                return None
+            followed = self._advance(path)
+            return None if followed is None else _payload(followed, now=now)
+
+    def _advance(self, path: Path) -> _Followed | None:
+        try:
+            followed = _follow(path, self._followed.get(path))
+        except FileNotFoundError:
+            self._followed.pop(path, None)
+            return None  # pruned or cleaned between the listing and the read
+        except OSError as error:
+            self._followed.pop(path, None)
+            raise _read_error(error) from error
+        self._followed[path] = followed
+        return followed
 
 
 def live_run(target_dir: Path, *, now: datetime) -> dict[str, Any] | None:

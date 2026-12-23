@@ -70,6 +70,7 @@ nav:
   - Home: index.md
   - Get started:
       - Your first pipeline: tutorials/first-pipeline.md
+      - From documents to agent context: tutorials/documents-to-agent-context.md
       - Examples: reference/examples-in-this-repo.md
   - How-to guides:
       - Plan and run a change: reference/planning-a-change-stel-plan.md

@@ -1,0 +1,152 @@
+# The docs site (issues #974 and #980, ADR-0080, ADR-0081), built by Zensical,
+# which reads this file. Build with:
+#   uv sync --only-group docs --locked
+#   uv run --no-sync python scripts/docs_site.py
+#   uv run --no-sync zensical build --strict
+# The Markdown under docs/ stays written for GitHub. scripts/docs_site.py
+# stages the site's sources into site-src/: README.md as the home page, the
+# reference split into pages, and links rewritten for the site.
+site_name: stel
+site_description: >-
+  dbt for unstructured data: declarative pipelines that turn documents, text
+  and files into warehouse tables, embeddings and governed agent context.
+site_url: https://c00ldudenoonan.github.io/constellations/
+repo_url: https://github.com/C00ldudeNoonan/constellations
+repo_name: C00ldudeNoonan/constellations
+copyright: MIT licensed
+
+# Written by scripts/docs_site.py; never edit it. Staging leaves out what
+# must not be published (docs/research/, docs/private/, the ADR template).
+docs_dir: site-src
+strict: true
+
+validation:
+  links:
+    absolute_links: relative_to_docs
+    anchors: warn
+    unrecognized_links: warn
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.indexes
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.details
+
+plugins:
+  - search
+
+nav:
+  # Organized by Diataxis (ALE-1129, #978): learn, do, look up, understand.
+  # Pages under reference/ are cut from docs/reference.md at build time, one
+  # per `## ` section; scripts/docs_site.py fails the build if one is left out.
+  - Home: index.md
+  - Get started:
+      - Your first pipeline: reference/you-have-a-folder-of-files-get-them-into-your-warehouse.md
+      - Examples: reference/examples-in-this-repo.md
+  - How-to guides:
+      - Plan and run a change: reference/planning-a-change-stel-plan.md
+      - Guard against source deletions: reference/guarding-source-deletions.md
+      - Experiment with variants: reference/experimenting-with-variants.md
+      - Import an ontology: reference/importing-an-ontology.md
+      - Stream a large corpus: reference/streaming-large-corpora.md
+      - Change a published index: reference/changing-a-published-indexs-configuration.md
+      - Recover a BigQuery writer claim: reference/bigquery-writer-claim-recovery.md
+      - Upgrade a pre-rename warehouse: reference/upgrading-a-warehouse-built-before-the-rename.md
+      - Compose with dbt: reference/composing-with-dbt.md
+      - Orchestrate with Dagster: orchestration-dagster.md
+      - Serve context over MCP: mcp.md
+      - Run a vLLM server: vllm.md
+      - Mine agent transcripts: reference/agent-transcripts.md
+      - Suggest context improvements: reference/suggesting-context-improvements.md
+      - Export a graph: reference/graph-export.md
+      - Explore a star map: reference/star-map-visualization.md
+  - Reference:
+      - reference/index.md
+      - Command line:
+          - The CLI: reference/the-cli.md
+          - Selectors: reference/selectors.md
+          - Progress output: reference/progress-output.md
+      - Profiles:
+          - Profiles: reference/profiles.md
+          - MotherDuck: reference/motherduck.md
+          - BigQuery: reference/bigquery.md
+          - Vertex AI embeddings: reference/vertex-ai-embeddings.md
+      - Sources:
+          - Warehouse tables: reference/warehouse-table-sources.md
+          - GCS: reference/gcs-sources.md
+          - Google Drive: reference/google-drive-sources.md
+          - Extraction backends: reference/backends.md
+      - Models:
+          - Document extraction: reference/document-extraction-contract.md
+          - Chunking: reference/chunking-rag.md
+          - Embeddings: reference/embedding-models.md
+          - LLM transformations: reference/llm-transformation-models.md
+          - Built-in text preprocessing: reference/built-in-text-preprocessing.md
+          - Classic text and document ML: reference/classic-text-and-document-ml.md
+          - Matrix expansion (for_each): reference/matrix-model-expansion-for_each.md
+          - Classification evals: reference/classification-eval-models.md
+          - Relation extraction evals: reference/relation-extraction-eval-models.md
+          - Tests: reference/tests.md
+      - Serving:
+          - Search indexes: reference/search-indexes-local-proof-of-concept.md
+          - DuckDB-native search: reference/duckdb-native-search.md
+      - Outputs:
+          - Artifacts: reference/artifacts.md
+          - Append-only logs: reference/append-only-logs.md
+      - Contracts:
+          - Agent context contract v1: architecture/agent-context-v1.md
+          - SQL models: architecture/sql-models.md
+          - Bounded warehouse snapshots: reference/bounded-warehouse-snapshots.md
+  - Concepts:
+      - Where stel fits: reference/where-stel-fits.md
+      - What stel does: reference/what-stel-actually-does.md
+      - Security model: reference/security-notes.md
+      - Serving readiness: reference/serving-readiness-and-coordination.md
+      - Memory and corpus size: reference/memory-and-corpus-size.md
+      - Benchmarks: reference/benchmarks.md
+      - Classic ML: classic-ml.md
+      - "SaaS context: land, then render": saas-context.md
+      - Compatibility: compatibility.md
+      - Architecture:
+          - Adapter capabilities: architecture/adapter-capabilities.md
+          - Bounded memory: architecture/bounded-memory.md
+          - Idempotent re-entry: architecture/idempotent-reentry.md
+          - Provider abstraction: architecture/provider-abstraction.md
+          - Semantic retrieval: architecture/semantic-retrieval.md
+      - Experiments and reviews:
+          - BigQuery-native retrieval: architecture/bigquery-native-retrieval.md
+          - Context assembly: architecture/context-assembly.md
+          - Summary pages: architecture/summary-pages.md
+  - Decisions: adr/README.md
+  - Contributing:
+      - Repository layout: reference/layout.md
+      - Roadmap: reference/roadmap.md
+      - Release process: release.md

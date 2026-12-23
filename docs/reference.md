@@ -5,19 +5,19 @@ documents — PDFs, markdown, HTML, JSON, email, free-form text — into warehou
 tables. Incremental processing, schema tests, dbt-style selectors, profiles,
 and a manifest artifact you can wire into other tools.
 
-The current v0.2 preview is pure Python and supports DuckDB and BigQuery
-warehouses, local and GCS sources, document chunk models, executable classic
-text-ML providers, native warehouse-materialized embedding models with a
-deterministic offline provider plus Google Vertex AI, and an incremental local
-LanceDB search-index proof of concept. Additional warehouse, embedding, and
-retrieval work follows the focused platform scope below; Rust and PyO3 are
-explicitly out of scope through v0.2.
+stel is an active, pure-Python preview. It supports DuckDB, MotherDuck and
+BigQuery warehouses; local, GCS and Google Drive sources; document chunk
+models; executable classic text-ML providers; native warehouse-materialized
+embedding models, with a deterministic offline provider and Google Vertex AI;
+and incremental search indexes stored in DuckDB or LanceDB. Additional
+warehouse, embedding and retrieval work follows the focused platform scope
+below. Rust and PyO3 are out of scope.
 
 ### Supported and planned platforms
 
 | Role | Shipped | Active roadmap |
 |------|---------|----------------|
-| Warehouse | DuckDB, MotherDuck, BigQuery | [Snowflake](https://github.com/C00ldudeNoonan/dbt-ml/issues/187) (`type: snowflake` is registered, not yet usable) |
+| Warehouse | DuckDB, MotherDuck, BigQuery | [Snowflake](https://github.com/C00ldudeNoonan/constellations/issues/187) (`type: snowflake` is registered, not yet usable) |
 | Document source | local files, GCS | improvements within the same local/GCP scope |
 | Retrieval store | local LanceDB | production hardening of the portable LanceDB contract |
 | Embedded dbt execution | dbt-duckdb preview | remaining dbt-duckdb integration work |
@@ -88,6 +88,39 @@ and the inputs `stel concept-cloud` and `stel mcp serve` need. Its embeddings
 come from the offline `deterministic` provider, so text search carries its
 relevance; its `README.md` says where to swap in a real provider. That README
 walks through each command, and a test runs every `stel` command in it.
+
+The same template is the quickest way to a project of your own notes served
+next to a group's governed context: see [A personal project beside a group
+server](mcp.md#a-personal-project-beside-a-group-server).
+
+### Or start a personal context store
+
+`stel init <name> --template personal` scaffolds a search index over your own
+notes: every markdown file under the project's `notes/` folder, built into one
+local DuckDB file and served to your own agent with `stel mcp serve`.
+
+```bash
+stel init mine --template personal
+cd mine
+stel run
+stel search --model notes_search --query "drafts" --mode text
+```
+
+It runs with no credentials. Embeddings come from the offline `deterministic`
+provider, which sends nothing off the machine and costs nothing, so text
+search carries relevance until you switch to a hosted provider; the project's
+`README.md` says what that switch sends to the provider and how it is billed.
+A note needs no frontmatter and no headings.
+
+The profile has one target, `target/personal.duckdb`, and names no shared
+warehouse. Every row is marked not public under the tenant `personal`, so the
+MCP server returns notes only to a caller started with
+`STEL_MCP_TENANT_ID=personal`. The search index itself has no per-row policy
+filter (`access: public`, which is why `stel search` needs no identity), so
+serve it over stdio only. The warehouse file is created with your account's
+default permissions; stel forces owner-only mode on its cache files, not on
+the warehouse. The index lives in the warehouse file, and a server that has
+answered a search keeps that file open, so stop the server before `stel run`.
 
 ### Optional dependencies
 
@@ -422,7 +455,7 @@ extraction models preflight credentials even if their response cache is warm.
 ## The CLI
 
 ```
-stel init <name> [--template {json,pdf,markdown,html,demo}]  # scaffold a fresh project
+stel init <name> [--template {json,pdf,markdown,html,demo,personal}]  # scaffold a fresh project
 stel seed [--count N] [--type {invoices,posts,...,tickets,emails}]
 stel compile                                             # parse YAML, validate DAG, write manifest.json
 stel graph                                               # Mermaid DAG to stdout
@@ -483,7 +516,62 @@ file, one-based line and column, and full configuration path without echoing
 the rejected input value; duplicate mapping keys are rejected at their second
 declaration. Configuration failures exit 2.
 
-### Guarding source deletions
+### Useful flags
+
+- `--watch` on `run` polls the source paths once a second and re-runs when a
+  file under them is created, modified or deleted, once the tree has been quiet
+  for one interval. Symlinks and Windows junctions inside a watched path are not
+  followed. The baseline is taken before the first run starts, so a file saved
+  during that run triggers a re-run. A change is detected by a file's modified
+  time or size, so a rewrite that keeps both (a same-length edit whose mtime does
+  not move, such as an mtime-preserving copy or two writes inside one clock tick
+  on a coarse-mtime filesystem) is not noticed; touch the file to force a re-run.
+  Ctrl-C to stop.
+- `--threads N` parallelizes per-document extraction within an extraction
+  model. Most useful for PDF / LLM / HTML (I/O- or API-bound). The LLM cache
+  is lock-serialized so threading is safe.
+- `--approve-source-deletions MODEL=FINGERPRINT` approves one reviewed source
+  snapshot for a guarded incremental extraction model. It can be repeated for
+  distinct models; see [guarding source deletions](#guarding-source-deletions).
+- `--select` / `--exclude` limit source discovery as well as model execution;
+  an unrelated GCS branch is never listed or authenticated.
+- `--source-filter GLOB` (repeatable) on `run`/`build` scopes a run to the
+  *documents* whose source-relative path matches the glob (`*` spans `/`, so
+  `--source-filter 'AAPL/*'` selects a whole prefix) — distinct from `--select`,
+  which chooses models. It's the seam for orchestrator-driven **partitioned**
+  processing (one ticker/partition per run, parallelized, backfillable). A
+  filtered run is **additive/upsert-only**: it never deletes, requires
+  incremental extraction models, and is rejected with `--full-refresh`. Deletion
+  of removed documents is reconciled by a periodic unfiltered full run.
+  On object-store sources each glob's leading static segment narrows the
+  listing itself, and **several filters list one narrowed prefix each rather
+  than falling back to the whole bucket prefix** — so K filters cost K cheap
+  listings and batch size stays an orchestration knob. A glob with no static
+  segment (`'*/2024*'`) has nothing to narrow on and lists everything.
+- `--read-filter FIELD OP VALUE` (repeatable) extends the same partitioned-run
+  seam past extraction to `ref()`-based models (issue #417). It builds a typed
+  predicate pushed down to the warehouse and narrows what **python transform
+  parent reads** and **embed source reads** see — ops are `eq`, `ne`, `lt`,
+  `le`, `gt`, `ge`, and `in` (a JSON array of strings):
+
+  ```bash
+  stel build --select document_embeddings --read-filter cik eq 0000320193
+  stel build --select sec_document_text --read-filter filing_date ge 2024-01-01
+  ```
+
+  Either filter flag makes the **whole invocation** a subset run: chunk,
+  transform, embed, and search-index models all skip their removed-row
+  reconciliation, because absence from a deliberately narrowed run is not
+  removal — a partitioned invocation must never delete every other
+  partition's rows. Reconciliation is deferred, not lost: the next unfiltered
+  run performs it. Like `--source-filter`, a read filter is rejected with
+  `--full-refresh`, and every selected transform/embed model must be
+  incremental — a full materialization would replace its whole table with
+  the slice. Values are passed as strings; a filter on a typed column relies
+  on the warehouse's comparison semantics for string literals against that
+  type, so prefer string partition keys.
+
+## Guarding source deletions
 
 Incremental extraction normally removes previously published documents absent
 from the next source listing. An incomplete listing can therefore remove valid
@@ -553,7 +641,7 @@ run an unfiltered build after reviewing the source instead. The guard protects
 the extraction deletion decision; it does not verify source completeness or
 guarantee later models complete successfully.
 
-### BigQuery writer claim recovery
+## BigQuery writer claim recovery
 
 On `run`, `build` and `adopt`, SIGINT and SIGTERM unwind the command. stel
 stops new BigQuery submissions. Once in-flight work unwinds, claim cleanup
@@ -597,62 +685,7 @@ See [ADR-0048](adr/0048-bigquery-writers-hold-a-non-expiring-claim.md) for the
 claim protocol and [ADR-0058](adr/0058-bigquery-writer-recovery-requires-quiescence.md)
 for recovery.
 
-### Useful flags
-
-- `--watch` on `run` polls the source paths once a second and re-runs when a
-  file under them is created, modified or deleted, once the tree has been quiet
-  for one interval. Symlinks and Windows junctions inside a watched path are not
-  followed. The baseline is taken before the first run starts, so a file saved
-  during that run triggers a re-run. A change is detected by a file's modified
-  time or size, so a rewrite that keeps both (a same-length edit whose mtime does
-  not move, such as an mtime-preserving copy or two writes inside one clock tick
-  on a coarse-mtime filesystem) is not noticed; touch the file to force a re-run.
-  Ctrl-C to stop.
-- `--threads N` parallelizes per-document extraction within an extraction
-  model. Most useful for PDF / LLM / HTML (I/O- or API-bound). The LLM cache
-  is lock-serialized so threading is safe.
-- `--approve-source-deletions MODEL=FINGERPRINT` approves one reviewed source
-  snapshot for a guarded incremental extraction model. It can be repeated for
-  distinct models; see [guarding source deletions](#guarding-source-deletions).
-- `--select` / `--exclude` limit source discovery as well as model execution;
-  an unrelated GCS branch is never listed or authenticated.
-- `--source-filter GLOB` (repeatable) on `run`/`build` scopes a run to the
-  *documents* whose source-relative path matches the glob (`*` spans `/`, so
-  `--source-filter 'AAPL/*'` selects a whole prefix) — distinct from `--select`,
-  which chooses models. It's the seam for orchestrator-driven **partitioned**
-  processing (one ticker/partition per run, parallelized, backfillable). A
-  filtered run is **additive/upsert-only**: it never deletes, requires
-  incremental extraction models, and is rejected with `--full-refresh`. Deletion
-  of removed documents is reconciled by a periodic unfiltered full run.
-  On object-store sources each glob's leading static segment narrows the
-  listing itself, and **several filters list one narrowed prefix each rather
-  than falling back to the whole bucket prefix** — so K filters cost K cheap
-  listings and batch size stays an orchestration knob. A glob with no static
-  segment (`'*/2024*'`) has nothing to narrow on and lists everything.
-- `--read-filter FIELD OP VALUE` (repeatable) extends the same partitioned-run
-  seam past extraction to `ref()`-based models (issue #417). It builds a typed
-  predicate pushed down to the warehouse and narrows what **python transform
-  parent reads** and **embed source reads** see — ops are `eq`, `ne`, `lt`,
-  `le`, `gt`, `ge`, and `in` (a JSON array of strings):
-
-  ```bash
-  stel build --select document_embeddings --read-filter cik eq 0000320193
-  stel build --select sec_document_text --read-filter filing_date ge 2024-01-01
-  ```
-
-  Either filter flag makes the **whole invocation** a subset run: chunk,
-  transform, embed, and search-index models all skip their removed-row
-  reconciliation, because absence from a deliberately narrowed run is not
-  removal — a partitioned invocation must never delete every other
-  partition's rows. Reconciliation is deferred, not lost: the next unfiltered
-  run performs it. Like `--source-filter`, a read filter is rejected with
-  `--full-refresh`, and every selected transform/embed model must be
-  incremental — a full materialization would replace its whole table with
-  the slice. Values are passed as strings; a filter on a typed column relies
-  on the warehouse's comparison semantics for string literals against that
-  type, so prefer string partition keys.
-
-### Upgrading a warehouse built before the rename
+## Upgrading a warehouse built before the rename
 
 stel's internal warehouse objects are named after the tool, so renaming the
 tool renamed them: `dbt_ml_state` became `stel_state`, the serving ledger and
@@ -1347,7 +1380,7 @@ Axis names must be valid identifiers. Empty axis lists and slug collisions
 (two combinations that produce the same name) are rejected at project load
 time with a clear error.
 
-### Experimenting with variants
+## Experimenting with variants
 
 `for_each` is also the way to try a change without touching the model that
 is serving. The pattern, worked on the chain where the cost lives:
@@ -1675,7 +1708,29 @@ Set `temp_directory` when the default — a directory beside the database file �
 is on a volume too small to spill into. A bounded DuckDB spills rather than
 failing, so it needs somewhere to go.
 
-### MotherDuck
+### Provider plugins and provider options
+
+Separately packaged inference/embedding providers install as normal Python
+distributions and are discovered through versioned entry-point groups
+(`stel.inference_providers.v3` / `stel.embedding_providers.v3`) — no
+wrapper import needed. Discovery is deterministic and fails closed before any
+source or provider I/O: duplicate or built-in-shadowing names, broken plugins,
+and name mismatches are configuration errors, and a plugin built against a
+different provider contract version is reported as incompatible rather than
+"not found". `stel providers list` shows every provider with its
+distribution and implementation identity.
+
+A provider may publish a strict options model; operators configure it under
+`llm.provider_options:` or `embedding.provider_options:` in the profile
+(opaque to core, validated by the selected provider, rejected in model YAML).
+Every provider option field is
+classified: `credential` fields are protected references that never enter
+artifacts or fingerprints, `semantic` fields join the response-cache key and
+model identity, `execution` fields never invalidate state, and
+`artifact-safe` fields may appear in manifest descriptors. See
+[docs/architecture/provider-abstraction.md](architecture/provider-abstraction.md).
+
+## MotherDuck
 
 MotherDuck is the managed deployment of DuckDB — the same `type: duckdb`
 adapter and the same capability contract, reached over the network instead of a
@@ -1717,150 +1772,7 @@ group per database. Queries and `stel serve` are not writers. `stel writer-claim
 is BigQuery only and says so on an `md:` target. The decision and the claim
 design that was set aside are in ADR-0074.
 
-### Provider plugins and provider options
-
-Separately packaged inference/embedding providers install as normal Python
-distributions and are discovered through versioned entry-point groups
-(`stel.inference_providers.v3` / `stel.embedding_providers.v3`) — no
-wrapper import needed. Discovery is deterministic and fails closed before any
-source or provider I/O: duplicate or built-in-shadowing names, broken plugins,
-and name mismatches are configuration errors, and a plugin built against a
-different provider contract version is reported as incompatible rather than
-"not found". `stel providers list` shows every provider with its
-distribution and implementation identity.
-
-A provider may publish a strict options model; operators configure it under
-`llm.provider_options:` or `embedding.provider_options:` in the profile
-(opaque to core, validated by the selected provider, rejected in model YAML).
-Every provider option field is
-classified: `credential` fields are protected references that never enter
-artifacts or fingerprints, `semantic` fields join the response-cache key and
-model identity, `execution` fields never invalidate state, and
-`artifact-safe` fields may appear in manifest descriptors. See
-[docs/architecture/provider-abstraction.md](architecture/provider-abstraction.md).
-
-### Vertex AI embeddings
-
-Install the extra and authenticate with
-[Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc).
-User ADC and service-account ADC follow the same path; the provider deliberately
-rejects `api_key_env` during profile resolution. stel splits runner batches at
-Vertex model limits—one input for Gemini embedding models and five for other
-text embedding models—while preserving input order and reporting the actual
-API-call count.
-
-```bash
-pip install 'stel[vertex]'
-gcloud auth application-default login
-```
-
-Bind the model's provider to operator-owned project and location settings in
-the active target:
-
-```yaml
-my_project:
-  target: prod
-  outputs:
-    prod:
-      warehouse:
-        type: bigquery
-        project: my-gcp-project
-        dataset: stel
-      embedding:
-        provider: vertex
-        timeout_seconds: 60
-        provider_options:
-          project: my-gcp-project       # optional if ADC can infer it
-          location: us-central1         # a region, not `global` -- see below
-          task_type: RETRIEVAL_DOCUMENT
-          query_task_type: RETRIEVAL_QUERY
-          auto_truncate: false
-          max_tokens_per_request: 18000  # estimated tokens; tune for your corpus
-```
-
-**Prefer a regional location to `global` for embeddings that serve queries.**
-Both work, and `location` is execution routing rather than embedding
-semantics, so changing it does not alter the embedding identity and needs no
-republish. But an embedding request on a connection that is not already warm
-was measured at ~10.2s against `global`, and ~0.27s against `us-central1`
-(issue #536).
-
-The cost is **the server's time to first byte on a new connection**, and
-nothing on the client. An httpcore trace of a cold call puts 81ms in the TCP
-connect, 47ms in the TLS handshake and 1ms in sending the request, then
-10.327s waiting for the first response byte; a second call on the same
-connection answers in 0.168s. It is not DNS, TLS, credential refresh, retry
-backoff, or connection-pool settings — raising httpx's `keepalive_expiry`
-changes nothing, because the connection is closed either way before the next
-request.
-
-It is also specific to embeddings rather than to `global` as such: a
-`gemini-2.5-flash-lite` inference call over the same `global` endpoint answers
-in 0.48s after the same idle gap. Only the embedding service shows it.
-
-That means it bites exactly one request pattern: a sparse one. A bulk `embed:`
-backfill issues requests back to back, keeps its connection warm, and barely
-notices. An agent querying a served index a few seconds apart pays it on every
-query, and it dominated the query profile until it was found. `global` remains
-the right choice when a model or quota is only available there.
-
-The model ID and output dimensionality remain reviewable model semantics:
-
-```yaml
-- name: document_embeddings
-  depends_on: [ref('document_chunks')]
-  embed:
-    provider: vertex
-    model: gemini-embedding-001         # or text-embedding-005 /
-                                        # text-multilingual-embedding-002
-    text_field: text
-    id_field: chunk_id
-    dimensions: 768
-    batch_size: 128
-    max_retries: 4
-  materialization: incremental
-```
-
-stel passes `dimensions` as Vertex `output_dimensionality`, splits each runner
-batch by the profile's request budgets, and configures the SDK with the model's
-retry count and the profile timeout. Document and query task types are separate
-so an inherited search identity uses `RETRIEVAL_QUERY` at query time. Vertex model
-availability, input limits, supported dimensions, and locations can change;
-check the current
-[Vertex text embeddings documentation](https://cloud.google.com/vertex-ai/generative-ai/docs/embeddings/get-text-embeddings)
-before choosing production settings.
-
-**A request token budget is an estimate, not a tokenizer.** `gemini-embedding*`
-models carry one text per request. For other text embedding models,
-`max_tokens_per_request` defaults to 18000, `max_texts_per_request` to
-250, and `max_concurrent_requests` to 8. The local estimate uses three characters
-per token. Numeric tables and unusual text can contain more tokens than this
-estimate predicts, even when each individual text fits its model's input limit.
-Vertex's aggregate input token limit is separate from the per-text limit.
-
-When Vertex reports the recognized aggregate token-limit rejection (HTTP 400),
-stel raises a non-retryable `ProviderRequestError` with code `request_token_limit`
-and emits a warning with the request's text count, estimated tokens, actual tokens
-and limit, plus the packing settings to reduce.
-The native message, response body and input text are omitted. Other HTTP 400
-errors retain the usual sanitized HTTP classification; they are not assumed to
-be packing failures. This diagnostic is local to Vertex embeddings.
-
-Reduce `embedding.provider_options.max_tokens_per_request` in the active target's
-profile and rerun. **6000 is a measured starting point for numeric SEC chunks,
-not a universal safe limit.** If that still fails, reduce it further or lower
-`max_texts_per_request`. An individual text over its own model limit needs a
-smaller upstream chunk; changing the request budget cannot repair that case.
-stel does not automatically truncate text or split and retry a rejected request.
-Hidden extra calls would exceed the request count reserved before execution.
-The SDK's configured retries still apply to transient statuses, not this HTTP 400.
-
-Packing settings are execution-only: tuning them preserves embedding/config
-identity and permits an incremental rerun using the existing response cache and
-completed publication checkpoints. No full refresh is needed. Model, dimensions,
-task types and `auto_truncate` still affect embedding identity.
-
-### BigQuery
+## BigQuery
 
 Install the extra, then point a target at a GCP project. Non-secret profile
 fields mirror dbt-bigquery. Authentication supports ADC (`method: oauth`, the
@@ -1894,7 +1806,7 @@ bigquery.readsessions permissions) on the query execution project
 access on the data project. Bounded snapshot payloads use that API so wide
 vectors and document text do not pass through the REST result endpoint.
 
-#### Compressing the read (issue #454)
+### Compressing the read (issue #454)
 
 Read sessions transfer uncompressed by default. On a wide corpus that is real
 volume: a 768-float vector plus full chunk text is roughly 6KB a row, so a
@@ -1987,7 +1899,7 @@ drop or mutate the BigQuery dataset; it only removes known local target
 artifacts. `emit-dbt-sources` emits `database: <project>` / `schema: <dataset>`
 so a dbt-bigquery project can consume the tables directly.
 
-#### Writing a model or log to another dataset
+### Writing a model or log to another dataset
 
 A target can place a model, the run log or the MCP query log in a dataset other
 than its own, so it can carry its own grants (issue #941, ADR-0078). The key
@@ -2033,7 +1945,7 @@ economics:
   under `on_code_change: fail` needs `--accept-reprocess`. Either way, drop the
   old table yourself.
 
-#### Partitioning & clustering (`warehouse_options`)
+### Partitioning & clustering (`warehouse_options`)
 
 Models may declare adapter-specific physical layout under
 `warehouse_options:` (issue #91), mirroring dbt-bigquery's `partition_by` /
@@ -2081,7 +1993,7 @@ and one run's changed documents must fit in a single flush
 flushes. Time partitioning with a `field` is required. When in doubt,
 stay on `merge` — it is always correct.
 
-#### Incremental change detection (`update_when_changed`)
+### Incremental change detection (`update_when_changed`)
 
 By default an incremental merge rewrites every column of a matched row,
 including large payload columns, even when the row is byte-identical to
@@ -2103,7 +2015,7 @@ natural fingerprint for extraction models. Leaving it unset keeps the
 always-overwrite behavior. It is a publication optimization, so it does
 not change `code_version` — enabling it never reprocesses documents.
 
-#### Reducing the incremental MERGE scan (clustering)
+### Reducing the incremental MERGE scan (clustering)
 
 `update_when_changed` bounds how much a MERGE *writes*; clustering the target on
 the incremental/merge key can reduce how much it *reads*. Each incremental
@@ -2155,7 +2067,7 @@ Notes and boundaries:
   `STEL_VERBOSE`) surfaces each MERGE's job id and bytes processed so you can
   measure all of this against real cost.
 
-#### Pruning the MERGE and the reuse read to the batch (partitioning and clustering)
+### Pruning the MERGE and the reuse read to the batch (partitioning and clustering)
 
 A MERGE joined only on the key reads every partition and every block of the
 target that *might* hold one of the batch's keys — on a table partitioned by
@@ -2344,6 +2256,127 @@ different local roots or `gs://` prefixes in dev/staging/prod. Keys are source
 names from project YAML; values replace only `source.path`, leaving
 `document_id` and incremental identity based on the source-relative object path
 and content/generation hash.
+
+## Vertex AI embeddings
+
+Install the extra and authenticate with
+[Application Default Credentials](https://cloud.google.com/docs/authentication/provide-credentials-adc).
+User ADC and service-account ADC follow the same path; the provider deliberately
+rejects `api_key_env` during profile resolution. stel splits runner batches at
+Vertex model limits—one input for Gemini embedding models and five for other
+text embedding models—while preserving input order and reporting the actual
+API-call count.
+
+```bash
+pip install 'stel[vertex]'
+gcloud auth application-default login
+```
+
+Bind the model's provider to operator-owned project and location settings in
+the active target:
+
+```yaml
+my_project:
+  target: prod
+  outputs:
+    prod:
+      warehouse:
+        type: bigquery
+        project: my-gcp-project
+        dataset: stel
+      embedding:
+        provider: vertex
+        timeout_seconds: 60
+        provider_options:
+          project: my-gcp-project       # optional if ADC can infer it
+          location: us-central1         # a region, not `global` -- see below
+          task_type: RETRIEVAL_DOCUMENT
+          query_task_type: RETRIEVAL_QUERY
+          auto_truncate: false
+          max_tokens_per_request: 18000  # estimated tokens; tune for your corpus
+```
+
+**Prefer a regional location to `global` for embeddings that serve queries.**
+Both work, and `location` is execution routing rather than embedding
+semantics, so changing it does not alter the embedding identity and needs no
+republish. But an embedding request on a connection that is not already warm
+was measured at ~10.2s against `global`, and ~0.27s against `us-central1`
+(issue #536).
+
+The cost is **the server's time to first byte on a new connection**, and
+nothing on the client. An httpcore trace of a cold call puts 81ms in the TCP
+connect, 47ms in the TLS handshake and 1ms in sending the request, then
+10.327s waiting for the first response byte; a second call on the same
+connection answers in 0.168s. It is not DNS, TLS, credential refresh, retry
+backoff, or connection-pool settings — raising httpx's `keepalive_expiry`
+changes nothing, because the connection is closed either way before the next
+request.
+
+It is also specific to embeddings rather than to `global` as such: a
+`gemini-2.5-flash-lite` inference call over the same `global` endpoint answers
+in 0.48s after the same idle gap. Only the embedding service shows it.
+
+That means it bites exactly one request pattern: a sparse one. A bulk `embed:`
+backfill issues requests back to back, keeps its connection warm, and barely
+notices. An agent querying a served index a few seconds apart pays it on every
+query, and it dominated the query profile until it was found. `global` remains
+the right choice when a model or quota is only available there.
+
+The model ID and output dimensionality remain reviewable model semantics:
+
+```yaml
+- name: document_embeddings
+  depends_on: [ref('document_chunks')]
+  embed:
+    provider: vertex
+    model: gemini-embedding-001         # or text-embedding-005 /
+                                        # text-multilingual-embedding-002
+    text_field: text
+    id_field: chunk_id
+    dimensions: 768
+    batch_size: 128
+    max_retries: 4
+  materialization: incremental
+```
+
+stel passes `dimensions` as Vertex `output_dimensionality`, splits each runner
+batch by the profile's request budgets, and configures the SDK with the model's
+retry count and the profile timeout. Document and query task types are separate
+so an inherited search identity uses `RETRIEVAL_QUERY` at query time. Vertex model
+availability, input limits, supported dimensions, and locations can change;
+check the current
+[Vertex text embeddings documentation](https://cloud.google.com/vertex-ai/generative-ai/docs/embeddings/get-text-embeddings)
+before choosing production settings.
+
+**A request token budget is an estimate, not a tokenizer.** `gemini-embedding*`
+models carry one text per request. For other text embedding models,
+`max_tokens_per_request` defaults to 18000, `max_texts_per_request` to
+250, and `max_concurrent_requests` to 8. The local estimate uses three characters
+per token. Numeric tables and unusual text can contain more tokens than this
+estimate predicts, even when each individual text fits its model's input limit.
+Vertex's aggregate input token limit is separate from the per-text limit.
+
+When Vertex reports the recognized aggregate token-limit rejection (HTTP 400),
+stel raises a non-retryable `ProviderRequestError` with code `request_token_limit`
+and emits a warning with the request's text count, estimated tokens, actual tokens
+and limit, plus the packing settings to reduce.
+The native message, response body and input text are omitted. Other HTTP 400
+errors retain the usual sanitized HTTP classification; they are not assumed to
+be packing failures. This diagnostic is local to Vertex embeddings.
+
+Reduce `embedding.provider_options.max_tokens_per_request` in the active target's
+profile and rerun. **6000 is a measured starting point for numeric SEC chunks,
+not a universal safe limit.** If that still fails, reduce it further or lower
+`max_texts_per_request`. An individual text over its own model limit needs a
+smaller upstream chunk; changing the request budget cannot repair that case.
+stel does not automatically truncate text or split and retry a rejected request.
+Hidden extra calls would exceed the request count reserved before execution.
+The SDK's configured retries still apply to transient statuses, not this HTTP 400.
+
+Packing settings are execution-only: tuning them preserves embedding/config
+identity and permits an incremental rerun using the existing response cache and
+completed publication checkpoints. No full refresh is needed. Model, dimensions,
+task types and `auto_truncate` still affect embedding identity.
 
 ## Warehouse-table sources
 
@@ -2796,7 +2829,7 @@ Offline dbt export, code generation, and embedded execution support CSV and
 inline vocabularies; they reject unresolved warehouse vocabularies. See the
 runnable [`vocabulary_sources` example](../examples/vocabulary_sources/README.md).
 
-### Importing an ontology
+## Importing an ontology
 
 An `ontologies:` block imports classes, relation types and vocabulary terms
 from a SKOS or OWL file instead of retyping them (issue #767). It needs the
@@ -3046,7 +3079,7 @@ explicitly (`source: "selector"`), with selector order setting the level;
 its matches win over the heuristic, and semantic heading tags always work.
 A selector that matches nothing logs a warning on the run.
 
-### Streaming large corpora
+## Streaming large corpora
 
 Extraction streams rows to the warehouse every `flush_every` documents
 (default 5000), so corpus size is bounded by the flush size, not memory:
@@ -3319,7 +3352,7 @@ collision instead, and re-running refuses it again, because a generated field
 is written over whatever the upstream put there: the upstream column has to be
 renamed.
 
-### Bounded warehouse snapshots
+## Bounded warehouse snapshots
 
 Warehouse consumers that publish to a serving sink can use the adapter's
 `table_snapshot()` context instead of eager `read_table()`. The context exposes
@@ -4194,7 +4227,146 @@ SEC corpus (issue #683), where recall@20 stayed within the spread between
 two fresh builds. Past it there is no data. An index built before this was
 recorded starts counting at its next extension, from what it held then.
 
-### DuckDB-native search
+### Declaring how long an index stays fresh
+
+`search: freshness: stale_after:` says how long the published contents stay
+current enough to report as fresh over MCP:
+
+```yaml
+models:
+  - name: sec_chunk_search
+    search:
+      freshness:
+        stale_after: {count: 2, period: day}
+```
+
+`stale_after` takes the same `{count, period}` shape as source freshness, with
+`period` one of `minute`, `hour`, `day`, or `week`. It is measured from the
+moment the serving generation was **activated**, not from the last time a
+publisher ran — a publish that fails and keeps serving its predecessor has
+refreshed nothing, so it does not reset the clock. An index whose publishes
+have been failing therefore reports `pipeline_stale` once it passes the
+threshold, while still answering queries from the generation it has (issue
+#682).
+
+Declaring the block is optional. Without it `list_context_models` reports when
+the index was last activated and leaves the age unjudged, as `fresh`; it
+reports `unknown` only when there is no activation on record at all. Nothing
+refuses a query on this basis — it is a signal for the caller, and
+`stel serving status` is the operator's fuller view. See
+[How current an index is](mcp.md#how-current-an-index-is).
+
+### Segmented search groups
+
+One search index over a corpus too large to publish whole can be split into
+**members** that each publish one slice of the same upstream, and declared as
+one **group** that serves under one name. The motivating case is a 3.6M-row
+filings corpus whose single publish cannot finish; cut by filing year, the
+largest member is a few pages long.
+
+A member says which rows it owns on its own `search:` block, and the project
+file names the group. `for_each` can generate members, but a tag or a shared
+name never makes a group; only the declaration does.
+
+```yaml
+# stel_project.yml
+search_groups:
+  - name: filings            # the one logical serving name
+    members: [filings_old, filings_mid, filings_new, filings_unfiled]
+```
+
+```yaml
+# models/filings.yml  (each member repeats the whole search block, bar these)
+models:
+  - name: filings_mid
+    depends_on: [ref('filing_chunks')]
+    materialization: incremental
+    search:
+      collection: filings_mid
+      # ... the same store, vector, attributes and query as every member ...
+      attributes:
+        - {name: filing_year, data_type: integer, nullable: true, filter_role: user}
+      partition:
+        field: filing_year
+        type: integer          # date, integer or string
+        lower: 2023            # inclusive; omit to leave the start open
+        upper: 2025            # exclusive; omit to leave the end open
+  - name: filings_unfiled
+    # ... same block ...
+      partition: {field: filing_year, type: integer, nulls: true}
+```
+
+A member reads only its own rows, and reconciles stale keys against the same
+rows, so a filing re-dated into another year leaves the member it left on the
+next publish (issue #764). Each member keeps its own collection, state and
+serving ledger, and publishes independently.
+
+**What the compiler checks**, before source discovery, credentials or any
+remote call:
+
+- **Coverage.** Every value of the field belongs to exactly one member, and so
+  does null. Ranges are half-open (`[lower, upper)`) and must meet end to end.
+  The first range leaves its start open and the last leaves its end open, which
+  is how the group takes values beyond any finite bound, and exactly one member
+  declares `nulls: true`, since a range never selects a null. A gap, an
+  overlap, a missing open end or a missing or second null member is refused,
+  naming the members involved. (Predicates are conjunctive, so a catch-all is
+  built from the open ends and the null member rather than from one
+  disjunction.)
+- **One corpus.** Members read one upstream relation, share one store, one
+  embedding identity, the same query modes, access mode and policy filters, and
+  the same schema; each publishes to its own collection. Only `collection`,
+  `partition`, `freshness` and execution cadence may differ.
+- **A routable field.** The partition field is a declared `search.attributes`
+  entry on every member, so a query's filter on it is enforced inside each
+  member, and it is `nullable: true` because the null member publishes those
+  rows.
+- **No stray partition.** A `search.partition` on a model that no group names,
+  and a member with none, are both refused.
+
+**Changing a bound is a membership migration.** The partition is part of each
+member's identity: it reaches the collection descriptor and every fingerprint,
+so a moved bound changes the member's `config_fingerprint` and is never reused
+silently. Under the default `on_index_change: fail` the publish is refused and
+the member keeps serving what it published. Under `on_index_change: rebuild`
+the member builds a new generation from its new rows, and the rows that moved
+out are simply not in it. Move both sides of a boundary, then republish every
+member that changed.
+
+**The manifest records the group.** `manifest.json` (serving manifest v6)
+carries `search_groups`: each group's name, partition field and type, a
+`version` that changes whenever any bound does, and each member's bounds,
+logical collection and the `config_fingerprint` it must publish under. A
+member's own serving resource carries its `partition`. A query reads
+membership and bounds from this artifact, never from project YAML at query
+time.
+
+**A group is unavailable until every member has published under the manifest's
+current bounds.** A member counts as published when its live serving generation
+carries the manifest's `config_fingerprint` for it; one still holding rows cut
+under old bounds, or none yet, keeps the whole group unavailable, because
+serving the others would answer from a partial corpus without saying so.
+
+The MCP catalog lists the group once. Its members remain individually accessible
+by name. `search_context` routes validated partition filters to the matching
+members, pins the group's members before reading, and fuses their results by
+document rank. An unfiltered query searches every member. If the selected members
+exceed `stel mcp serve --max-group-fanout` (default 16), the query fails with a
+request to narrow the filter or raise the limit; it never silently omits members.
+Every member must have a serving generation under the compiled group definition.
+Each member must declare `document_id_field`, and every returned hit must have a
+non-empty document ID; a group query fails rather than falling back to chunk-grain
+fusion when an ID is missing.
+Results include the member and generation that served them; the query log's
+`served_generations` records the selected members, including those with no hits.
+Group freshness is stale if any member is stale, and its last successful
+materialization is the oldest member activation when all have one.
+
+Before replacing a monolithic index with a group, compare recall and latency on
+held-out old, recent and unfiltered questions, as required by
+[ADR-0037](adr/0037-a-segmented-search-group-declares-its-partitions.md).
+
+## DuckDB-native search
 
 When the warehouse is already DuckDB, a separate retrieval system is an extra
 moving part for no reason. The `duckdb` store serves vector and full-text
@@ -4250,7 +4422,7 @@ itself.
 Ownership is stamped in the table comment and read back through DuckDB's
 catalog, so a table stel did not create is refused rather than published into.
 
-#### What is and is not atomic
+### What is and is not atomic
 
 Stating this explicitly because the guarantees differ from a remote store's,
 and the difference is invisible until it matters:
@@ -4309,7 +4481,7 @@ The project model declares the portable serving contract:
       consistency: strong
 ```
 
-#### `search: exact` does not scale, and stel now says so
+### `search: exact` does not scale, and stel now says so
 
 `search: exact` is the default and builds **no vector index**, so every query
 reads the entire vector column. That is the right choice for most collections
@@ -4337,7 +4509,7 @@ local NVMe store is materially faster, so the warning errs toward arriving
 early. It is a warning, not a refusal: `exact` returns the same rows at any
 size, and paying for it is a decision you are entitled to make.
 
-#### Choosing the index `approximate` builds
+### Choosing the index `approximate` builds
 
 `search: approximate` builds one of three structures, declared with
 `vector: {index: ...}`. The choice matters most for the publisher's memory
@@ -4389,7 +4561,7 @@ Three things follow from how the field is stamped:
   extension has one HNSW); declaring another type against it is refused at
   compile time, naming the LanceDB store.
 
-#### Re-ranking an approximate result — `refine_factor`
+### Re-ranking an approximate result — `refine_factor`
 
 `ivf_pq` answers from compressed codes, so both the order it returns and the
 `score` it reports are approximations of the true distance. On a 100k-row
@@ -4431,7 +4603,7 @@ query. The cap was 100 when the knob shipped, from the 100k-row case above
 where 10 sufficed; the measurement under `nprobes` below needed 300 on a
 3.67M-row corpus, so it was raised (issue #684).
 
-#### Widening an approximate search — `nprobes`
+### Widening an approximate search — `nprobes`
 
 Every `approximate` index is IVF-partitioned: the vectors are clustered into
 about `sqrt(rows)` partitions by LanceDB's default — ~1,900 at 3.67M rows —
@@ -4547,7 +4719,7 @@ stel search --model chunk_search --query "labor market" \
   --filter category in '["employment", "wages"]'
 ```
 
-#### How hybrid ranks
+### How hybrid ranks
 
 Hybrid runs the vector and the text query separately, each returning up to
 `candidate_limit` chunks, and fuses the two rankings with reciprocal rank
@@ -4574,7 +4746,7 @@ recall@5 was 0.56, below text alone at 0.62; fusing documents raises it to
 0.62 and nDCG@5 from 0.57 to 0.61. ADR-0036 records the measurement and the
 alternatives.
 
-#### Where a query's time goes
+### Where a query's time goes
 
 `-v` reports the query's wall clock by phase on stderr, so it composes with
 `--output json` on stdout:
@@ -4705,36 +4877,7 @@ that model's exact provider identity for query-time embedding and rejects stale
 or dimension-incompatible indexes. Externally generated vectors still declare
 a complete embedding identity and require a precomputed query vector.
 
-### Declaring how long an index stays fresh
-
-`search: freshness: stale_after:` says how long the published contents stay
-current enough to report as fresh over MCP:
-
-```yaml
-models:
-  - name: sec_chunk_search
-    search:
-      freshness:
-        stale_after: {count: 2, period: day}
-```
-
-`stale_after` takes the same `{count, period}` shape as source freshness, with
-`period` one of `minute`, `hour`, `day`, or `week`. It is measured from the
-moment the serving generation was **activated**, not from the last time a
-publisher ran — a publish that fails and keeps serving its predecessor has
-refreshed nothing, so it does not reset the clock. An index whose publishes
-have been failing therefore reports `pipeline_stale` once it passes the
-threshold, while still answering queries from the generation it has (issue
-#682).
-
-Declaring the block is optional. Without it `list_context_models` reports when
-the index was last activated and leaves the age unjudged, as `fresh`; it
-reports `unknown` only when there is no activation on record at all. Nothing
-refuses a query on this basis — it is a signal for the caller, and
-`stel serving status` is the operator's fuller view. See
-[How current an index is](mcp.md#how-current-an-index-is).
-
-### Changing a published index's configuration
+## Changing a published index's configuration
 
 A published collection records a **semantic descriptor** of the configuration
 it was built from. On the next publish stel compares the two and classifies the
@@ -4915,117 +5058,6 @@ Collections published before descriptors existed carry only the older stamp.
 The first publish after upgrading recomputes that older stamp to prove the
 configuration is unchanged and rewrites it in place. Rows are untouched: there
 is no rebuild, no re-embed, and nothing to run by hand.
-
-#
-### Segmented search groups
-
-One search index over a corpus too large to publish whole can be split into
-**members** that each publish one slice of the same upstream, and declared as
-one **group** that serves under one name. The motivating case is a 3.6M-row
-filings corpus whose single publish cannot finish; cut by filing year, the
-largest member is a few pages long.
-
-A member says which rows it owns on its own `search:` block, and the project
-file names the group. `for_each` can generate members, but a tag or a shared
-name never makes a group; only the declaration does.
-
-```yaml
-# stel_project.yml
-search_groups:
-  - name: filings            # the one logical serving name
-    members: [filings_old, filings_mid, filings_new, filings_unfiled]
-```
-
-```yaml
-# models/filings.yml  (each member repeats the whole search block, bar these)
-models:
-  - name: filings_mid
-    depends_on: [ref('filing_chunks')]
-    materialization: incremental
-    search:
-      collection: filings_mid
-      # ... the same store, vector, attributes and query as every member ...
-      attributes:
-        - {name: filing_year, data_type: integer, nullable: true, filter_role: user}
-      partition:
-        field: filing_year
-        type: integer          # date, integer or string
-        lower: 2023            # inclusive; omit to leave the start open
-        upper: 2025            # exclusive; omit to leave the end open
-  - name: filings_unfiled
-    # ... same block ...
-      partition: {field: filing_year, type: integer, nulls: true}
-```
-
-A member reads only its own rows, and reconciles stale keys against the same
-rows, so a filing re-dated into another year leaves the member it left on the
-next publish (issue #764). Each member keeps its own collection, state and
-serving ledger, and publishes independently.
-
-**What the compiler checks**, before source discovery, credentials or any
-remote call:
-
-- **Coverage.** Every value of the field belongs to exactly one member, and so
-  does null. Ranges are half-open (`[lower, upper)`) and must meet end to end.
-  The first range leaves its start open and the last leaves its end open, which
-  is how the group takes values beyond any finite bound, and exactly one member
-  declares `nulls: true`, since a range never selects a null. A gap, an
-  overlap, a missing open end or a missing or second null member is refused,
-  naming the members involved. (Predicates are conjunctive, so a catch-all is
-  built from the open ends and the null member rather than from one
-  disjunction.)
-- **One corpus.** Members read one upstream relation, share one store, one
-  embedding identity, the same query modes, access mode and policy filters, and
-  the same schema; each publishes to its own collection. Only `collection`,
-  `partition`, `freshness` and execution cadence may differ.
-- **A routable field.** The partition field is a declared `search.attributes`
-  entry on every member, so a query's filter on it is enforced inside each
-  member, and it is `nullable: true` because the null member publishes those
-  rows.
-- **No stray partition.** A `search.partition` on a model that no group names,
-  and a member with none, are both refused.
-
-**Changing a bound is a membership migration.** The partition is part of each
-member's identity: it reaches the collection descriptor and every fingerprint,
-so a moved bound changes the member's `config_fingerprint` and is never reused
-silently. Under the default `on_index_change: fail` the publish is refused and
-the member keeps serving what it published. Under `on_index_change: rebuild`
-the member builds a new generation from its new rows, and the rows that moved
-out are simply not in it. Move both sides of a boundary, then republish every
-member that changed.
-
-**The manifest records the group.** `manifest.json` (serving manifest v6)
-carries `search_groups`: each group's name, partition field and type, a
-`version` that changes whenever any bound does, and each member's bounds,
-logical collection and the `config_fingerprint` it must publish under. A
-member's own serving resource carries its `partition`. A query reads
-membership and bounds from this artifact, never from project YAML at query
-time.
-
-**A group is unavailable until every member has published under the manifest's
-current bounds.** A member counts as published when its live serving generation
-carries the manifest's `config_fingerprint` for it; one still holding rows cut
-under old bounds, or none yet, keeps the whole group unavailable, because
-serving the others would answer from a partial corpus without saying so.
-
-The MCP catalog lists the group once. Its members remain individually accessible
-by name. `search_context` routes validated partition filters to the matching
-members, pins the group's members before reading, and fuses their results by
-document rank. An unfiltered query searches every member. If the selected members
-exceed `stel mcp serve --max-group-fanout` (default 16), the query fails with a
-request to narrow the filter or raise the limit; it never silently omits members.
-Every member must have a serving generation under the compiled group definition.
-Each member must declare `document_id_field`, and every returned hit must have a
-non-empty document ID; a group query fails rather than falling back to chunk-grain
-fusion when an ID is missing.
-Results include the member and generation that served them; the query log's
-`served_generations` records the selected members, including those with no hits.
-Group freshness is stale if any member is stale, and its last successful
-materialization is the oldest member activation when all have one.
-
-Before replacing a monolithic index with a group, compare recall and latency on
-held-out old, recent and unfiltered questions, as required by
-[ADR-0037](adr/0037-a-segmented-search-group-declares-its-partitions.md).
 
 ## Suggesting context improvements
 
@@ -6366,7 +6398,7 @@ tests:
 ```
 
 **Traditional ML / statistical data-quality checks** (deterministic, no LLM, no
-sampling — see [issue #10](https://github.com/C00ldudeNoonan/dbt-ml/issues/10)
+sampling — see [issue #10](https://github.com/C00ldudeNoonan/constellations/issues/10)
 for the full design including the optional LLM-judge tier):
 
 ```yaml
@@ -7868,11 +7900,11 @@ src/stel/
 ## Roadmap
 
 The live plan is maintained in GitHub issues tagged
-[`roadmap`](https://github.com/C00ldudeNoonan/dbt-ml/issues?q=is%3Aissue+label%3Aroadmap).
-Already shipped in the v0.2 preview: the warehouse adapter seam, DuckDB and
+[`roadmap`](https://github.com/C00ldudeNoonan/constellations/issues?q=is%3Aissue+label%3Aroadmap).
+Already shipped: the warehouse adapter seam, DuckDB and
 BigQuery, GCS sources, recursive/token chunk models, layout-preserving HTML/PDF
-metadata, PII redaction, the first classic-ML providers, and the local LanceDB
-search-index proof of concept.
+metadata, PII redaction, the first classic-ML providers, and search indexes
+stored in DuckDB or LanceDB.
 
 Active platform work is limited to DuckDB/MotherDuck, BigQuery/GCP, and
 Snowflake. LanceDB remains the reference retrieval store; additional hosted

@@ -134,11 +134,20 @@ not published before its judge fails.
 | Backend    | Reads             | Notes                                                                                     |
 |------------|-------------------|-------------------------------------------------------------------------------------------|
 | `json`     | `*.json`          | Projects keys per `options.fields`. Deterministic, no API.                                |
-| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Deterministic, no API.                 |
+| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Invalid or cyclic frontmatter is dropped with a warning. Deterministic, no API. |
 | `pdf`      | `*.pdf`           | Per-page text via pypdf. Warns on empty extracts (likely scanned). Deterministic, no API. |
 | `html`     | `*.html`/`*.htm`  | Body text + CSS selectors + OpenGraph/meta via BeautifulSoup. Deterministic, no API.      |
-| `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`. Deterministic, no API.                      |
+| `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`; a raw 8-bit header byte reads as U+FFFD. Deterministic, no API. |
 | `llm`      | `*.txt`/`*.md`    | Registered inference provider → structured fields. Provider, model, and protected credential reference come from the active profile. |
+
+A document its parser cannot read is reported by type and position, never by
+its content: a PDF pypdf rejects fails with `UnreadablePdfError: pypdf could not
+parse the PDF (PdfReadError)` (pypdf's exception type in the parentheses), and
+invalid frontmatter warns `Invalid frontmatter YAML (ScannerError) at line 2,
+column 20`, counting lines in the file with the opening `---` as line 1. pypdf's
+own log records quote the file too and are discarded. pypdf's native message
+is available only through `--diagnostics-file`; a frontmatter failure keeps
+only its type and position, so it writes nothing there.
 
 Add a new backend by inheriting from `BaseBackend`, defining a strict Pydantic
 option model, and decorating it with `@register(options_model=...)`. Bare
@@ -7389,6 +7398,16 @@ and the file paths named by file-bearing arguments become per-exchange
 `files_touched`, the corpus's best search filter. Sidechain (subagent) and
 meta records, and Codex instruction/environment messages, never land.
 
+Claude Code also writes some output as an ordinary user turn, and that is
+dropped too (issue #972): a `!` shell command and its output
+(`<bash-input>`, `<bash-stdout>`, `<bash-stderr>`), a slash command's output
+(`<local-command-stdout>`, `<local-command-stderr>`), a background task's or
+subagent's completion notice (`<task-notification>`), and the summary
+compaction writes (a record flagged `isCompactSummary`). Everything from
+the first wrapper's opening tag to the last wrapper's closing tag goes, to
+the end of the text if none is closed, so output that prints a closing tag
+cannot end its wrapper early; words a prompt types before and after are kept.
+
 **stel's own MCP calls are the one exception** (issue #380). A
 `search_context` call against stel's server carries the retrieval judgment
 the feedback loop is built on, so each one lands in the exchange's
@@ -7398,7 +7417,10 @@ call returned nothing, and which of the returned ids the assistant went on to
 name in the prose that followed. A call that *failed* records its MCP
 `error_code` and is never marked `zero_results`: a denied or timed-out search
 returned nothing because it failed, and counting it as an empty retrieval
-would corrupt the zero-result rate this corpus exists to measure. The result body itself is still dropped, and
+would corrupt the zero-result rate this corpus exists to measure. Only values
+shaped like stel's own are copied out: an id that is not 32 lowercase hex
+characters is dropped, and an error code that is not one of stel's MCP error
+codes lands as `unknown`. The result body itself is still dropped, and
 the fingerprint uses the same function and domain as the MCP query log, so a
 transcript row joins directly to a served-side log row.
 
@@ -7414,7 +7436,11 @@ documents remain valid.
 (default 300): that file is a live session, and its sealed exchanges land on
 a later pass. Landing writes are atomic and named `{harness}-{session_id}.json`,
 so a grown session rewrites exactly one document and content-hash-based
-extraction reprocesses only it. Both parsers are tolerant by contract —
+extraction reprocesses only it. The session id is read from inside the
+transcript, so it must be a plain identifier (letters, digits, `-` and `_`, at
+most 128 characters; both harnesses write UUIDs): `convert` refuses any other
+with an error naming the file, and `sync` skips that file, lists it on stderr
+and carries on with the rest. Both parsers are tolerant by contract —
 unknown record types and torn tail lines skip rather than fail, since neither
 harness versions its transcript format.
 

@@ -167,6 +167,21 @@
       "case": "backend:llm",
       "field": "extraction.backend_implementation",
       "reason": "#941 added relation placement to adapters/base.py, which the llm backend source digest covers; its output is unchanged, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
+    },
+    {
+      "case": "backend:email",
+      "field": "extraction.backend_implementation",
+      "reason": "#970 made the email backend decode a header carrying a raw 8-bit byte with replacement instead of aborting the run; every document it published before still extracts to the same row, so after upgrading run `stel plan` and `stel adopt --select <model>` for the email backend models rather than reprocessing."
+    },
+    {
+      "case": "backend:markdown",
+      "field": "extraction.backend_implementation",
+      "reason": "#970 made the markdown backend drop cyclic frontmatter with a warning instead of aborting the run, and #968 made it report a parse failure by exception type and position instead of the parser's message; every document it published before still extracts to the same row, so after upgrading run `stel plan` and `stel adopt --select <model>` for the markdown backend models rather than reprocessing."
+    },
+    {
+      "case": "backend:pdf",
+      "field": "extraction.backend_implementation",
+      "reason": "#968 made the pdf backend report a parse failure by exception type and position instead of the parser's message; the rows it extracts are unchanged, so after upgrading run `stel plan` and `stel adopt --select <model>` for the pdf backend models rather than reprocessing."
     }
   ]
 }

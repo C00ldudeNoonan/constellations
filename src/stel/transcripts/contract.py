@@ -12,16 +12,30 @@ version, incompatible changes bump `transcript/v<N>`.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 # v1.1 adds `TranscriptExchange.context_calls` (issue #380). Additive: v1
 # documents are still valid, and readers that ignore the field are unaffected.
 TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.1"
 
 Harness = Literal["claude-code", "codex"]
+
+# The session id comes from inside the transcript file and names the landing
+# file, so it is untrusted input that reaches a filesystem path (issue #966).
+# Both harnesses write UUIDs; anything with a separator, a dot, whitespace or
+# non-ASCII is refused rather than sanitized, so two hostile ids can never
+# collapse onto one landing name.
+SESSION_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+_SESSION_ID = re.compile(SESSION_ID_PATTERN)
+
+
+def is_plain_session_id(session_id: str) -> bool:
+    """True when `session_id` is safe to use as part of a landing file name."""
+    return _SESSION_ID.fullmatch(session_id) is not None
 
 
 class TranscriptContextCall(BaseModel):
@@ -77,7 +91,7 @@ class TranscriptDocument(BaseModel):
         TRANSCRIPT_SCHEMA_VERSION
     )
     harness: Harness
-    session_id: str
+    session_id: str = Field(pattern=SESSION_ID_PATTERN)
     source_path: str
     project_path: str | None
     git_branch: str | None

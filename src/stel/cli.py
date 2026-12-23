@@ -459,7 +459,7 @@ _SEEDERS_BY_TYPE: dict[str, Seeder] = {
 }
 
 
-_AVAILABLE_TEMPLATES = ("json", "pdf", "markdown", "html", "demo")
+_AVAILABLE_TEMPLATES = ("json", "pdf", "markdown", "html", "demo", "personal")
 _TEMPLATED_SUFFIXES = frozenset({".yml", ".yaml", ".md", ".py", ".sql"})
 _TEMPLATES_ROOT = Path(__file__).parent / "templates"
 # Importing a template's transform module (a test does; so can a user poking
@@ -477,8 +477,9 @@ _TEMPLATE_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
     default="json",
     show_default=True,
     help=(
-        "Which backend to scaffold for, or `demo` for a complete offline "
-        "project with its own documents."
+        "Which backend to scaffold for, `demo` for a complete offline "
+        "project with its own documents, or `personal` for a local search "
+        "store over your own notes folder."
     ),
 )
 def init(name: str, template: str) -> None:
@@ -511,6 +512,12 @@ def init(name: str, template: str) -> None:
     if template == "demo":
         click.echo("  stel build")
         click.echo("  # then follow README.md: search, incremental rebuilds, the star map, MCP")
+        return
+    if template == "personal":
+        click.echo("  # put your markdown notes in ./notes/ (two samples are there already)")
+        click.echo("  stel run")
+        click.echo('  stel search --model notes_search --query "drafts" --mode text')
+        click.echo("  # then follow README.md: serving it to an agent, and what embedding sends")
         return
     if template == "json":
         click.echo("  uv run stel seed --count 20")

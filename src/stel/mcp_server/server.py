@@ -156,6 +156,8 @@ def create_mcp_server(
         filters: list[BusinessFilter] | None = None,
         entity_scope: EntityScope | None = None,
         detail: Literal["lean", "full"] = "lean",
+        scope: Literal["personal", "group"] = "personal",
+        group_model: str | None = None,
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> SearchContextResponse:
         """Search an available context model with caller-derived authorization.
@@ -183,6 +185,25 @@ def create_mcp_server(
         each result's `interval`, `freshness` and `lineage`. For one chunk's
         lineage without paying for it on every result, call
         `get_context_lineage`.
+
+        `scope` and `group_model` are for a personal server that also reads a
+        group's context server; `list_context_models` labels each model with
+        its `scope`. By default the question stays on this server, and a server
+        with no group refuses both as `capability_unavailable`.
+        Either of these sends the query text, the filters and `entity_scope` to
+        the group's server, which may record them:
+
+        - `group_model` names a group model to ask the same question of. The
+          two lists come back as one, alternating personal and group by rank
+          with personal first, so about half of it is personal however strong
+          either side's hits are. Each hit says its `scope` and its
+          `scope_rank` there; a `score` compares only with scores of the same
+          `scope`. Filters must be valid for `model` too.
+        - `scope: "group"` says that `model` is the group's, and searches the
+          group alone, in the group's own ranking.
+
+        `scopes` says whether each side answered. When the group did not, its
+        entry is `missing` with the reason and the hits are personal only.
         """
         with serving_request(ctx.request_context):
             return service.search_context(
@@ -196,6 +217,8 @@ def create_mcp_server(
                     filters=tuple(filters or ()),
                     entity_scope=entity_scope,
                     detail=detail,
+                    scope=scope,
+                    group_model=group_model,
                 ),
                 caller=_caller_info(ctx, transport),
             )
@@ -208,9 +231,15 @@ def create_mcp_server(
         document_version_id: str,
         limit: int = 20,
         cursor: str | None = None,
+        scope: Literal["personal", "group"] = "personal",
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> GetDocumentResponse:
-        """Fetch one authorized document version as bounded, paginated chunks."""
+        """Fetch one authorized document version as bounded, paginated chunks.
+
+        For a hit or model labelled `scope: "group"`, pass `scope: "group"`:
+        the ids are sent to the group's context server, which answers. Pass a
+        `cursor` back with the same `scope`.
+        """
         with serving_request(ctx.request_context):
             return service.get_document(
                 GetDocumentRequest(
@@ -220,6 +249,7 @@ def create_mcp_server(
                     document_version_id=document_version_id,
                     limit=limit,
                     cursor=cursor,
+                    scope=scope,
                 ),
                 caller=_caller_info(ctx, transport),
             )
@@ -230,9 +260,14 @@ def create_mcp_server(
         model: str,
         reference_type: LineageReferenceType,
         reference_id: str,
+        scope: Literal["personal", "group"] = "personal",
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> GetContextLineageResponse:
-        """Trace one authorized document, context, chunk, or search result."""
+        """Trace one authorized document, context, chunk, or search result.
+
+        For a hit or model labelled `scope: "group"`, pass `scope: "group"`:
+        the id is sent to the group's context server, which answers.
+        """
         with serving_request(ctx.request_context):
             return service.get_context_lineage(
                 GetContextLineageRequest(
@@ -240,6 +275,7 @@ def create_mcp_server(
                     model=model,
                     reference_type=reference_type,
                     reference_id=reference_id,
+                    scope=scope,
                 ),
                 caller=_caller_info(ctx, transport),
             )
@@ -254,6 +290,7 @@ def create_mcp_server(
         relation_types: list[str] | None = None,
         as_of: datetime | None = None,
         limit: int = 25,
+        scope: Literal["personal", "group"] = "personal",
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> GetEntityNeighborsResponse:
         """What an entity is related to, and through which cited passages.
@@ -277,6 +314,11 @@ def create_mcp_server(
         `truncated` is true when authorized edges were withheld to honor it, and
         a hub entity too large to scan is refused with a limit error rather than
         returned incomplete.
+
+        For a hit or model labelled `scope: "group"`, pass `scope: "group"`:
+        the entity id or term is sent to the group's context server, which
+        answers from its own edges. A walk never crosses from one side to the
+        other.
         """
         with serving_request(ctx.request_context):
             return service.get_entity_neighbors(
@@ -289,6 +331,7 @@ def create_mcp_server(
                     relation_types=tuple(relation_types or ()),
                     as_of=as_of,
                     limit=limit,
+                    scope=scope,
                 ),
                 caller=_caller_info(ctx, transport),
             )

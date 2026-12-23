@@ -1717,7 +1717,8 @@ cannot contain the key.
 
 A target may also name one group MCP server to read beside its own context,
 under `mcp-upstream` (`url`, `token_env`, `timeout_seconds`), which only a stdio
-`stel mcp serve` uses. `token_env` follows the same rule as `api_key_env`. See
+`stel mcp serve` uses: its catalog lists both sides, and one search can cover
+both. `stel search` stays local. `token_env` follows the same rule as `api_key_env`. See
 [One server that reads the group too](mcp.md#one-server-that-reads-the-group-too).
 
 ### Bounding DuckDB's memory
@@ -7383,8 +7384,8 @@ all five tools: `logged_at`, `tool`, `request_id`, `client_name`,
 `target_id`, `mode`, `query_fingerprint`, `requested_limit`,
 `candidate_limit`, `filters`, `result_count`, `zero_results`,
 `returned_chunk_ids`, `top_score`, `served_generation`, `served_degraded`,
-`served_safe_error_code`, `phase_ms`, `elapsed_ms`, `error_code`. Written
-**after** authorization and policy
+`served_safe_error_code`, `phase_ms`, `elapsed_ms`, `error_code`, `scope`,
+`group_model`, `group_result_count`, `group_error_code`. Written **after** authorization and policy
 filtering, so a row reflects what the caller was allowed to see — a log of
 pre-filter hits would leak the existence of documents the principal cannot
 read — and a denied request logs nothing. A refused request that is logged
@@ -7455,6 +7456,27 @@ never logged**: `missing_principal` and `not_found_or_denied`. Logging happens
 after authorization, so a request refused there leaves no row at all and the
 log cannot be used to probe which models exist. Every code that *is* logged
 describes what the server did rather than what the caller was allowed to see.
+
+`scope`, `group_model`, `group_result_count` and `group_error_code` are for a
+personal server that [reads its group's
+too](mcp.md#one-server-that-reads-the-group-too) (issue #1020), and are null on
+any other. **Every other column describes this server's own retrieval**, so:
+
+| Call | `scope` | Group columns | The rest of the row |
+|---|---|---|---|
+| A search that named no `group_model`, or any other call on this project | `personal` | null | as above |
+| A merged search | `personal` | The model asked, and the hits the group answered with or the code it failed with | the personal half, exactly as if it had been searched alone |
+| A call with `scope: group` | `group` | The same | What was asked (mode, limits, fingerprint, filters); `model_name`, `target_id`, `result_count`, `zero_results`, `elapsed_ms` and `error_code` are null |
+
+So a group that found nothing is never a zero-result question for your index,
+and `model_name` never counts a group model with one of yours that has the same
+name. `error_code` is a refusal by this server and `group_error_code` one by
+the group or on the way to it. The latter may be `missing_principal` or
+`not_found_or_denied`: it is the group's answer to you, in your own log. A group
+half left out for size or time is a `group_error_code` as well. Nothing else
+from the group is logged: no id, text or message. The four columns are added to
+an existing log relation by the first write after an upgrade, as null on the
+rows already there.
 
 **Rows are batched off the request path.** A served query hands its row to an
 in-process buffer and returns; a background thread writes whole batches,
@@ -7556,10 +7578,11 @@ separate opt-in `capture_query_text` is for the query log.
 **Each returned id carries a scope** (issue #1017): `personal`, `group` or
 `unknown`. `returned_context_scopes` and `returned_chunk_scopes` line up with
 `returned_context_ids` and `returned_chunk_ids`, one scope per id. The value is
-the response's own `scope` label (ADR-0082). stel servers do not send that
-label yet, and one with no group server attached never will; a label that is
-missing, null or anything else is recorded as `unknown`. Treat an `unknown` id
-as one that may be the group's.
+the response's own `scope` label (ADR-0082). A server that [reads its group's
+too](mcp.md#one-server-that-reads-the-group-too) sends it on every answer; one
+with no group server attached never does, and neither did any server before that
+release. A label that is missing, null or anything else is recorded as
+`unknown`. Treat an `unknown` id as one that may be the group's.
 
 **Calls that read context without searching land in `context_reads`**, apart
 from `context_calls`, so they are never judged as retrievals:

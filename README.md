@@ -200,6 +200,10 @@ an incremental rebuild that reprocesses only the document you changed, the
 lineage site, a 3D map of what the corpus is about, and serving the index to
 an agent over MCP.
 
+To build a pipeline of your own, one piece at a time, follow
+[Your first pipeline](docs/tutorials/first-pipeline.md): your files in, a tested
+table out, about ten minutes.
+
 To run the repository's examples instead:
 
 ```bash
@@ -237,6 +241,8 @@ third-party projects or sensitive documents.
 
 The docs are published at **https://c00ldudenoonan.github.io/constellations/**, with search.
 
+- **[Your first pipeline](docs/tutorials/first-pipeline.md)** — the tutorial:
+  from a folder of files to a tested, incrementally rebuilt table.
 - **[Full reference](docs/reference.md)** — every backend, command, config block,
   and the roadmap.
 - **[Contributing](CONTRIBUTING.md)** — how to add a backend, test, or

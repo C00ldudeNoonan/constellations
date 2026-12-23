@@ -380,7 +380,9 @@ class SearchSession:
     a credential resolution on BigQuery -- and every one now shares the
     session's connection. A file-backed DuckDB warehouse still connects per
     call, because its open handle is an exclusive lock that would block
-    `stel run` in another process for as long as the server ran.
+    `stel run` in another process for as long as the server ran. A DuckDB
+    store in the warehouse file defeats that: the store held above is the
+    same file, so a run is refused until the server exits (#996).
 
     Remote operator queries share a durable pin between requests (#541),
     validating it at each admission. File-backed warehouses keep per-query
@@ -484,7 +486,10 @@ class SearchSession:
             if store is None:
                 opening = perf_counter()
                 store = build()
-                store.__enter__()
+                try:
+                    store.__enter__()
+                except RetrievalError as error:
+                    raise SearchError(str(error)) from None
                 timings.add("store_open", perf_counter() - opening)
                 self._stores[alias] = store
                 self._store_locks[alias] = Lock()

@@ -2512,7 +2512,8 @@ project directory when relative, unless the value is an exact
 `{{ env_var('NAME') }}`, which names a variable holding the path; a bare
 word such as `rsa_key` is the file `rsa_key`, never a variable.
 `externalbrowser` opens a browser, so it is refused without an interactive
-terminal and under `stel mcp serve`. Password and MFA authentication are not
+terminal, under `stel mcp serve` and under the FastMCP Gateway entrypoint.
+Password and MFA authentication are not
 supported and are refused by name. The session `QUERY_TAG` is `stel:run=<id>`
 and carries nothing else. Identity-scoped serving is refused on this adapter.
 

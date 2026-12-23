@@ -293,6 +293,8 @@ class DuckDBStore(RetrievalStore):
 
         path = self._config.local_data_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        conn = None
+        locked = False
         try:
             conn = duckdb.connect(str(path))
         except Exception as error:
@@ -303,19 +305,21 @@ class DuckDBStore(RetrievalStore):
             # not sent to check their profile when the answer is "something
             # else has the file open", nor told to stop a process when the
             # file is missing or damaged (#996). DuckDB's message carries the
-            # database path, which must not reach logs.
-            if isinstance(error, duckdb.IOException) and held_by_another_process(
+            # database path, which must not reach logs, so the error is raised
+            # outside this handler: `from None` alone would leave the native
+            # exception reachable as `__context__`.
+            locked = isinstance(error, duckdb.IOException) and held_by_another_process(
                 str(error), path
-            ):
-                raise RetrievalError(
-                    "DuckDB database is already open by another process "
-                    "(code=duckdb_database_locked). DuckDB allows one writer per "
-                    "file; wait for the other publisher to finish, or stop the "
-                    "`stel mcp serve` that is serving this index."
-                ) from None
+            )
+        if locked:
             raise RetrievalError(
-                "DuckDB operation 'connect' failed (code=duckdb_connect_failed)"
-            ) from None
+                "DuckDB database is already open by another process "
+                "(code=duckdb_database_locked). DuckDB allows one writer per "
+                "file; wait for the other publisher to finish, or stop the "
+                "`stel mcp serve` that is serving this index."
+            )
+        if conn is None:
+            raise RetrievalError("DuckDB operation 'connect' failed (code=duckdb_connect_failed)")
         try:
             self._load_extensions(conn)
         except Exception:

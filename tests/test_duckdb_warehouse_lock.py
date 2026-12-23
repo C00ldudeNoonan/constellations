@@ -207,6 +207,24 @@ def test_a_search_on_a_held_store_is_a_search_error(
         session.store("default", lambda: _store(database), PhaseTimings())
 
 
+def test_no_native_text_survives_in_a_held_store_search_chain(
+    project: Path, database: Path, holder: subprocess.Popen[str]
+) -> None:
+    """The store and the search session carry the same guarantee as the adapter:
+    nothing walking `__cause__` or `__context__` reaches DuckDB's message, which
+    names the file and the holder's pid (#996)."""
+    session = SearchSession(project, target=None, profiles_dir=None)
+    with pytest.raises(SearchError, match="duckdb_database_locked") as raised:
+        session.store("default", lambda: _store(database), PhaseTimings())
+
+    linked: list[BaseException | None] = [raised.value]
+    while linked:
+        error = linked.pop()
+        if error is not None:
+            assert isinstance(error, SearchError | RetrievalError)
+            linked += [error.__cause__, error.__context__]
+
+
 @pytest.mark.parametrize(
     ("message", "held"),
     [

@@ -379,7 +379,7 @@ rejected alternative is just the code.
 
 ## The docs site
 
-The site at https://c00ldudenoonan.github.io/constellations/ is built by
+The site at https://stel-docs.vercel.app/ is built by
 Zensical from `docs/` and the README (ADR-0080, ADR-0081). Write links as they
 work on GitHub. `scripts/docs_site.py` stages a copy for the site into
 `site-src/`, with the links rewritten; never edit that folder. Preview it with:
@@ -411,9 +411,14 @@ The Vercel project is `stel-docs`, in the Astrolabe team, and serves
 production at https://stel-docs.vercel.app/ from `master`. Its preview URLs
 sit behind the team's deployment protection, so only team members can open
 them. Change the build in `vercel.json`, not in the dashboard: the file
-overrides the project's settings. GitHub Pages
-keeps publishing until the README and PyPI links move to the Vercel domain.
-Then the Pages deploy job in `.github/workflows/docs.yml` can go.
+overrides the project's settings.
+
+GitHub Pages, which served the site first, now publishes only redirects
+(#1042): `scripts/docs_redirects.py` writes a stub for every page the build
+made, sending it to the same path on Vercel with its `#anchor`, and a 404 page
+that does the same for any other path. Links already out there, and the
+released package's PyPI page, keep working. Pages needs no settings of its
+own, since the redirects read `site_url` from `mkdocs.yml`.
 
 `docs/reference.md` is served as one page per `## ` section, cut when the
 site is staged, so a new top-level section is a new page. Give it an entry in the

@@ -45,8 +45,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://c00ldudenoonan.github.io/constellations/"
-Documentation = "https://c00ldudenoonan.github.io/constellations/reference/"
+Homepage = "https://stel-docs.vercel.app/"
+Documentation = "https://stel-docs.vercel.app/reference/"
 Source = "https://github.com/C00ldudeNoonan/constellations"
 Changelog = "https://github.com/C00ldudeNoonan/constellations/blob/master/CHANGELOG.md"
 Issues = "https://github.com/C00ldudeNoonan/constellations/issues"

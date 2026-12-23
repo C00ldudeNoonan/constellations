@@ -10,7 +10,7 @@ site_name: stel
 site_description: >-
   dbt for unstructured data: declarative pipelines that turn documents, text
   and files into warehouse tables, embeddings and governed agent context.
-site_url: https://c00ldudenoonan.github.io/constellations/
+site_url: https://stel-docs.vercel.app/
 repo_url: https://github.com/C00ldudeNoonan/constellations
 repo_name: C00ldudeNoonan/constellations
 copyright: MIT licensed

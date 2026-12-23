@@ -241,7 +241,7 @@ third-party projects or sensitive documents.
 
 ## Documentation
 
-The docs are published at **https://c00ldudenoonan.github.io/constellations/**, with search.
+The docs are published at **https://stel-docs.vercel.app/**, with search.
 
 - **[Your first pipeline](docs/tutorials/first-pipeline.md)** — the tutorial:
   from a folder of files to a tested, incrementally rebuilt table.

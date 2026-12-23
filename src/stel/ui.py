@@ -11,17 +11,22 @@ Pages refresh by polling `/api/status`, which reports each artifact's
 modification time; the vendored `static/poll.js` reloads when it moves. The
 live run page is different: elapsed and quiet time move when no file does, so
 `static/live.js` refetches the server-rendered page and swaps its body
-(`live_run.py` reads the events).
+(`live_run.py` reads the events). The history page lists every run whose event
+file `run_events.py` kept, and each opens to the same view as the live page.
 
 A star map is served as `stel concept-cloud` wrote it into `target/star_map/`,
 and only beside a bundle that validates (`star_map.py`). The UI never runs the
 export.
 
 Imports of the context service are lazy: only `--sentences` pays for them.
+`--previews` is the one other warehouse read: a model page then shows sample
+rows through the active adapter (`model_preview.py`, ADR-0086), and only that
+flag imports the adapter and the profile.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -34,7 +39,7 @@ from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescap
 
 from .config import load_project
 from .docs import DocsError, read_json, read_manifest, read_run_results
-from .live_run import LiveRunError, live_run
+from .live_run import LiveRunError, LiveRunReader, RunHistoryReader
 from .loopback import (
     LOOPBACK_HOST,
     LoopbackHandler,
@@ -57,6 +62,9 @@ from .star_map import (
 
 if TYPE_CHECKING:
     from .mcp_server.service import ContextService
+    from .model_preview import PreviewReader
+
+log = logging.getLogger(__name__)
 
 _TEMPLATES = Path(__file__).parent / "templates"
 _STATIC_DIR = _TEMPLATES / "ui" / "static"
@@ -76,6 +84,10 @@ _MODEL_PAGE = re.compile(r"/model_([^/]+)\.html")
 _MODEL_API = re.compile(r"/api/models/([^/]+)")
 _STAR_MAP_PAGE = re.compile(r"/star_map/([^/]+)\.html")
 _STAR_MAP_API = re.compile(r"/api/star_maps/([^/]+)")
+# A run is named by the 32 hex digits of its event file's name, and nothing else
+# reaches the lookup.
+_RUN_PAGE = re.compile(r"/runs/([0-9a-f]{32})\.html")
+_RUN_API = re.compile(r"/api/runs/([0-9a-f]{32})")
 # The sentence endpoint of one map, which is how a request names its map: the
 # viewer asks the path of the page it was served at (ADR-0079).
 _STAR_MAP_SOURCE = re.compile(r"/star_map/([^/]+)/_stel/source(/health)?")
@@ -91,6 +103,12 @@ _STAR_MAP_POLICY = {
     )
 }
 
+# The `Sec-Fetch-Site` values a model page reads a preview for: a link inside
+# the UI, or the operator typing the address. A page on another site can still
+# load the URL (pages are not same-origin only), but not make it query the
+# warehouse, which on BigQuery bills bytes (ADR-0086).
+_PREVIEW_FETCH_SITES = frozenset({"same-origin", "none"})
+
 
 class UiError(Exception):
     pass
@@ -98,10 +116,14 @@ class UiError(Exception):
 
 @dataclass(frozen=True)
 class UiState:
-    """The project the UI shows: a name and the directory its artifacts live in."""
+    """The project the UI shows: a name, the directory its artifacts live in, the
+    reader that follows its newest run between polls, and the one that folds the
+    runs kept before it."""
 
     project_name: str
     target_dir: Path
+    live_reader: LiveRunReader
+    history_reader: RunHistoryReader
 
     def artifact_path(self, filename: str) -> Path | None:
         """The artifact file, or None if it does not exist. A link is refused."""
@@ -144,7 +166,21 @@ class UiState:
     def live(self) -> dict[str, Any] | None:
         """The newest run-event file, or None if no run has written one."""
         try:
-            return live_run(self.target_dir, now=datetime.now(UTC))
+            return self.live_reader.read(now=datetime.now(UTC))
+        except LiveRunError as error:
+            raise UiError(str(error)) from error
+
+    def history(self) -> list[dict[str, Any]]:
+        """One row per kept run-event file, newest first."""
+        try:
+            return self.history_reader.runs(now=datetime.now(UTC))
+        except LiveRunError as error:
+            raise UiError(str(error)) from error
+
+    def past_run(self, invocation_id: str) -> dict[str, Any] | None:
+        """One kept run in full, or None if no kept file has this id."""
+        try:
+            return self.history_reader.run(invocation_id, now=datetime.now(UTC))
         except LiveRunError as error:
             raise UiError(str(error)) from error
 
@@ -191,7 +227,10 @@ def _jinja_env() -> Environment:
 
 
 def _ui_handler(
-    state: UiState, static: StaticTree, sentences: ContextService | None
+    state: UiState,
+    static: StaticTree,
+    sentences: ContextService | None,
+    previews: PreviewReader | None,
 ) -> type[LoopbackHandler]:
     env = _jinja_env()
 
@@ -209,6 +248,17 @@ def _ui_handler(
                     self._page(path, parsed.query)
             except UiError as error:
                 self.refuse(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
+            except ConnectionError:
+                raise  # the client went away; there is no one to answer
+            except Exception as error:
+                # The error boundary for whatever an artifact's shape can still
+                # break (issue #1021, ALE-1068). Its text can quote the artifact,
+                # so neither the reply nor the log carries it: the type only.
+                log.warning("stel ui could not answer a request: %s", type(error).__name__)
+                self.refuse(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    "stel ui could not read target/; re-run the command that wrote it",
+                )
 
         def _api(self, path: str) -> None:
             if self.require_same_origin_fetch():
@@ -237,10 +287,24 @@ def _ui_handler(
                 self.refuse(HTTPStatus.NOT_FOUND, "no such path")
                 return
             template, context = page
+            if template == "model.html":
+                context = {**context, **self._preview(context["model"]["name"])}
             body = env.get_template(template).render(
                 ui_project=state.project_name, ui_token=state.status()["token"], **context
             )
             self.send_body(HTTPStatus.OK, "text/html; charset=utf-8", body.encode("utf-8"))
+
+        def _preview(self, name: str) -> dict[str, Any]:
+            # Imported here: only `--previews` pays for the preview module's caps.
+            if previews is None:
+                return {"preview_state": "off"}
+            from .model_preview import PREVIEW_CELL_CHARS, PREVIEW_ROW_LIMIT
+
+            limits = {"preview_rows": PREVIEW_ROW_LIMIT, "preview_cell_chars": PREVIEW_CELL_CHARS}
+            if self.headers.get("Sec-Fetch-Site") not in _PREVIEW_FETCH_SITES:
+                return {"preview_state": "not_same_origin", **limits}
+            found = previews.preview(name, state.status()["token"])
+            return {"preview_state": "on", "preview": found, **limits}
 
         def _source(self, name: str, query: str, *, health: bool) -> None:
             # Imported here: only an operator who asked for sentences pays for
@@ -301,6 +365,14 @@ def _api_payload(state: UiState, path: str) -> dict[str, Any] | tuple[HTTPStatus
         return state.status()
     if path == "/api/live":
         return {"run": state.live()}
+    if path == "/api/runs":
+        return {"runs": state.history()}
+    run_match = _RUN_API.fullmatch(path)
+    if run_match is not None:
+        run = state.past_run(run_match.group(1))
+        if run is None:
+            return HTTPStatus.NOT_FOUND, "no such run"
+        return {"run": run}
     if path == "/api/star_maps":
         return {"star_maps": state.star_maps()}
     map_match = _STAR_MAP_API.fullmatch(path)
@@ -346,7 +418,18 @@ def _api_payload(state: UiState, path: str) -> dict[str, Any] | tuple[HTTPStatus
 def _page_context(state: UiState, path: str) -> tuple[str, dict[str, Any]] | None:
     """The (template, context) for a page path, or None if no page has that path."""
     if path == "/live.html":
-        return "live.html", {"run": state.live()}
+        return "live.html", {"run": state.live(), "follow": True}
+    if path == "/history.html":
+        return "history.html", {"runs": state.history()}
+    run_match = _RUN_PAGE.fullmatch(path)
+    if run_match is not None:
+        run = state.past_run(run_match.group(1))
+        if run is None:
+            return None
+        # A run that has ended does not change; only one that may still be
+        # going is refetched.
+        follow = run["state"] not in ("finished", "stopped")
+        return "live.html", {"run": run, "follow": follow, "past": True}
     if path == "/star_map.html":
         return "star_map.html", {"star_maps": state.star_maps()}
     report = {"/run.html": RUN_RESULTS_FILENAME, "/plan.html": PLAN_FILENAME,
@@ -412,32 +495,50 @@ def ui_server(
     *,
     port: int,
     sentences: bool,
+    previews: bool,
     target: str | None = None,
     profiles_dir: Path | None = None,
 ) -> LoopbackServer:
     """Bind the UI on loopback. Reads the project config, opens no warehouse
-    unless `sentences` is set, which builds the governed `ContextService` (ADR-0079).
+    unless `sentences` is set, which builds the governed `ContextService` (ADR-0079),
+    or `previews`, which reads sample rows on a model page (ADR-0086).
 
-    `target` and `profiles_dir` only matter with `sentences`.
+    `target` and `profiles_dir` only matter with `sentences` or `previews`.
     """
-    project, _, _ = load_project(project_dir)
+    project, _, models = load_project(project_dir)
     target_dir = resolve_within_project(
         project.target_path, project_dir, surface="The target directory"
     )
     if not target_dir.is_dir():
         raise UiError(f"No {target_dir}. Run `stel compile` first.")
-    state = UiState(project_name=project.name, target_dir=target_dir)
-    handler_for = _ui_handler
+    state = UiState(
+        project_name=project.name,
+        target_dir=target_dir,
+        live_reader=LiveRunReader(target_dir),
+        history_reader=RunHistoryReader(target_dir),
+    )
     static = StaticTree(_STATIC_DIR)
+    reader: PreviewReader | None = None
+    if previews:
+        from .model_preview import preview_reader
+
+        # Resolves the profile now, so a bad target fails here; connects to nothing.
+        reader = preview_reader(
+            project_dir, project, models, target=target, profiles_dir=profiles_dir
+        )
+
+    def handler_for(service: ContextService | None) -> type[LoopbackHandler]:
+        return _ui_handler(state, static, service, reader)
+
     if not sentences:
-        return _UiServer((LOOPBACK_HOST, port), handler_for(state, static, None), None)
+        return _UiServer((LOOPBACK_HOST, port), handler_for(None), None)
     from .mcp_server.service import ContextService
 
     service = ContextService.from_project(project_dir, target=target, profiles_dir=profiles_dir)
     try:
         # Credential errors surface now, not on a reader's first click (#365).
         service.warm_up()
-        return _UiServer((LOOPBACK_HOST, port), handler_for(state, static, service), service)
+        return _UiServer((LOOPBACK_HOST, port), handler_for(service), service)
     except BaseException:
         service.close()
         raise
@@ -448,14 +549,22 @@ def serve_ui(
     *,
     port: int,
     sentences: bool,
+    previews: bool,
     target: str | None,
     profiles_dir: Path | None,
 ) -> None:
     """Serve the operator UI on loopback. Blocking; Ctrl-C to stop."""
     httpd = ui_server(
-        project_dir, port=port, sentences=sentences, target=target, profiles_dir=profiles_dir
+        project_dir,
+        port=port,
+        sentences=sentences,
+        previews=previews,
+        target=target,
+        profiles_dir=profiles_dir,
     )
     note = "; sentences on, reads the warehouse and writes the query log" if sentences else ""
+    if previews:
+        note += "; previews on, model pages read sample rows from the warehouse"
     serve_until_interrupted(
         httpd,
         f"stel ui at http://{LOOPBACK_HOST}:{httpd.server_port}/  "

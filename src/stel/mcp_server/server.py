@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from ..interactive_auth import refuse_interactive_auth
 from ..optional_dependencies import import_optional_dependency
 from .authorization import serving_request
 from .contracts import (
@@ -128,7 +129,12 @@ def create_mcp_server(
         cursor: str | None = None,
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> ListContextModelsResponse:
-        """List only the governed context models available to the caller."""
+        """List only the governed context models available to the caller.
+
+        When this server also reads a group's context server, its own models
+        come first and then the group's, each labelled by `scope` (`personal`
+        or `group`), and `scopes` says whether each side answered.
+        """
         with serving_request(ctx.request_context):
             return service.list_context_models(
                 ListContextModelsRequest(
@@ -150,6 +156,8 @@ def create_mcp_server(
         filters: list[BusinessFilter] | None = None,
         entity_scope: EntityScope | None = None,
         detail: Literal["lean", "full"] = "lean",
+        scope: Literal["personal", "group"] = "personal",
+        group_model: str | None = None,
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> SearchContextResponse:
         """Search an available context model with caller-derived authorization.
@@ -177,6 +185,25 @@ def create_mcp_server(
         each result's `interval`, `freshness` and `lineage`. For one chunk's
         lineage without paying for it on every result, call
         `get_context_lineage`.
+
+        `scope` and `group_model` are for a personal server that also reads a
+        group's context server; `list_context_models` labels each model with
+        its `scope`. By default the question stays on this server, and a server
+        with no group refuses both as `capability_unavailable`.
+        Either of these sends the query text, the filters and `entity_scope` to
+        the group's server, which may record them:
+
+        - `group_model` names a group model to ask the same question of. The
+          two lists come back as one, alternating personal and group by rank
+          with personal first, so about half of it is personal however strong
+          either side's hits are. Each hit says its `scope` and its
+          `scope_rank` there; a `score` compares only with scores of the same
+          `scope`. Filters must be valid for `model` too.
+        - `scope: "group"` says that `model` is the group's, and searches the
+          group alone, in the group's own ranking.
+
+        `scopes` says whether each side answered. When the group did not, its
+        entry is `missing` with the reason and the hits are personal only.
         """
         with serving_request(ctx.request_context):
             return service.search_context(
@@ -190,6 +217,8 @@ def create_mcp_server(
                     filters=tuple(filters or ()),
                     entity_scope=entity_scope,
                     detail=detail,
+                    scope=scope,
+                    group_model=group_model,
                 ),
                 caller=_caller_info(ctx, transport),
             )
@@ -202,9 +231,15 @@ def create_mcp_server(
         document_version_id: str,
         limit: int = 20,
         cursor: str | None = None,
+        scope: Literal["personal", "group"] = "personal",
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> GetDocumentResponse:
-        """Fetch one authorized document version as bounded, paginated chunks."""
+        """Fetch one authorized document version as bounded, paginated chunks.
+
+        For a hit or model labelled `scope: "group"`, pass `scope: "group"`:
+        the ids are sent to the group's context server, which answers. Pass a
+        `cursor` back with the same `scope`.
+        """
         with serving_request(ctx.request_context):
             return service.get_document(
                 GetDocumentRequest(
@@ -214,6 +249,7 @@ def create_mcp_server(
                     document_version_id=document_version_id,
                     limit=limit,
                     cursor=cursor,
+                    scope=scope,
                 ),
                 caller=_caller_info(ctx, transport),
             )
@@ -224,9 +260,14 @@ def create_mcp_server(
         model: str,
         reference_type: LineageReferenceType,
         reference_id: str,
+        scope: Literal["personal", "group"] = "personal",
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> GetContextLineageResponse:
-        """Trace one authorized document, context, chunk, or search result."""
+        """Trace one authorized document, context, chunk, or search result.
+
+        For a hit or model labelled `scope: "group"`, pass `scope: "group"`:
+        the id is sent to the group's context server, which answers.
+        """
         with serving_request(ctx.request_context):
             return service.get_context_lineage(
                 GetContextLineageRequest(
@@ -234,6 +275,7 @@ def create_mcp_server(
                     model=model,
                     reference_type=reference_type,
                     reference_id=reference_id,
+                    scope=scope,
                 ),
                 caller=_caller_info(ctx, transport),
             )
@@ -248,6 +290,7 @@ def create_mcp_server(
         relation_types: list[str] | None = None,
         as_of: datetime | None = None,
         limit: int = 25,
+        scope: Literal["personal", "group"] = "personal",
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> GetEntityNeighborsResponse:
         """What an entity is related to, and through which cited passages.
@@ -271,6 +314,11 @@ def create_mcp_server(
         `truncated` is true when authorized edges were withheld to honor it, and
         a hub entity too large to scan is refused with a limit error rather than
         returned incomplete.
+
+        For a hit or model labelled `scope: "group"`, pass `scope: "group"`:
+        the entity id or term is sent to the group's context server, which
+        answers from its own edges. A walk never crosses from one side to the
+        other.
         """
         with serving_request(ctx.request_context):
             return service.get_entity_neighbors(
@@ -283,6 +331,7 @@ def create_mcp_server(
                     relation_types=tuple(relation_types or ()),
                     as_of=as_of,
                     limit=limit,
+                    scope=scope,
                 ),
                 caller=_caller_info(ctx, transport),
             )
@@ -303,15 +352,24 @@ def serve_stdio(
     enforce_warehouse_identity: bool = False,
     settings: ContextServerSettings | None = None,
 ) -> None:
+    # Nobody can complete a browser sign-in for a served process (#365).
+    refuse_interactive_auth()
     service = ContextService.from_project(
         project_dir,
         target=target,
         profiles_dir=profiles_dir,
         grants_relation=grants_relation,
-        grant_ttl_seconds=grant_ttl_seconds or DEFAULT_GRANT_TTL_SECONDS,
+        grant_ttl_seconds=(
+            DEFAULT_GRANT_TTL_SECONDS if grant_ttl_seconds is None else grant_ttl_seconds
+        ),
         enforce_warehouse_identity=enforce_warehouse_identity,
         settings=settings,
     )
+    try:
+        _reject_slow_upstream(service)
+    except ValueError:
+        service.close()
+        raise
     _run(service, transport="stdio")
 
 
@@ -382,8 +440,9 @@ def network_service(
     """The service a network transport serves, after refusing a wrong identity.
 
     Shared by `serve_network` and the gateway entrypoint (`gateway.py`), so
-    neither can build a many-caller server whose identity is process-wide, or
-    whose tokens are verified and then ignored.
+    neither can build a many-caller server whose identity is process-wide,
+    whose tokens are verified and then ignored, or that opens a browser for a
+    sign-in nobody is watching.
     """
     if transport not in NETWORK_TRANSPORTS:
         raise ValueError(
@@ -392,16 +451,61 @@ def network_service(
         )
     _reject_process_wide_identity(principal_resolver, transport)
     _reject_unverified_token_identity(principal_resolver, token_verifier)
-    return ContextService.from_project(
+    # Nobody can complete a browser sign-in for a served process (#365). Here
+    # rather than in each caller, so the gateway, which reaches this without
+    # `stel mcp serve`, refuses it too (ALE-1069).
+    refuse_interactive_auth()
+    service = ContextService.from_project(
         project_dir,
         target=target,
         profiles_dir=profiles_dir,
         grants_relation=grants_relation,
-        grant_ttl_seconds=grant_ttl_seconds or DEFAULT_GRANT_TTL_SECONDS,
+        grant_ttl_seconds=(
+            DEFAULT_GRANT_TTL_SECONDS if grant_ttl_seconds is None else grant_ttl_seconds
+        ),
         enforce_warehouse_identity=enforce_warehouse_identity,
         settings=settings,
         principal_resolver=principal_resolver,
     )
+    try:
+        _reject_upstream_over_network(service, transport)
+    except ValueError:
+        service.close()
+        raise
+    return service
+
+
+def _reject_slow_upstream(service: ContextService) -> None:
+    """Refuse an upstream timeout the server's own deadline would cut short.
+
+    The group half failing is reported beside the personal half (ADR-0082).
+    With a longer upstream timeout the whole request would expire first, and
+    the personal half would be lost with it.
+    """
+    group = service.group_context
+    if group is None:
+        return
+    limit = service.settings.timeout_seconds
+    if group.timeout_seconds >= limit:
+        raise ValueError(
+            f"mcp-upstream timeout_seconds ({group.timeout_seconds:g}) must be less "
+            f"than the server's --timeout-seconds ({limit:g}): otherwise a slow "
+            "group server ends the whole request, and the personal results with it."
+        )
+
+
+def _reject_upstream_over_network(service: ContextService, transport: str) -> None:
+    """Refuse `mcp-upstream` where one token would answer many callers.
+
+    The same mistake as a process-wide principal (issue #392), one hop away:
+    every caller would read the group's context as the token's owner.
+    """
+    if service.group_context is not None:
+        raise ValueError(
+            f"This target sets mcp-upstream, which transport {transport!r} cannot "
+            "serve: its one token would answer every caller as its owner. Serve "
+            "it over stdio, or remove mcp-upstream from the target."
+        )
 
 
 def _reject_process_wide_identity(principal_resolver: Any, transport: str) -> None:

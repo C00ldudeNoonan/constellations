@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -23,17 +24,23 @@ from .codex import parse_codex
 from .context_calls import cited_ids
 from .contract import (
     TranscriptContextCall,
+    TranscriptContextRead,
     TranscriptDocument,
     TranscriptExchange,
+    TranscriptWorkflow,
+    is_plain_session_id,
 )
 from .events import (
     AssistantProse,
     ContextCall,
+    ContextRead,
     ParsedSession,
     SessionEvent,
     ToolCall,
     UserTurn,
+    WorkflowStart,
 )
+from .repository import repository_from_checkouts
 
 # Reduction caps. Prompt bodies carry pasted content — the main way secrets
 # and bulk data would otherwise enter the corpus — so they are truncated with
@@ -44,6 +51,30 @@ _HEADING_CHAR_CAP = 100
 # Default idle threshold for `sync`: a transcript modified more recently than
 # this is treated as a live session and skipped (issue #360 §3).
 DEFAULT_MIN_IDLE_SECONDS = 300
+
+
+class InvalidSessionIdError(ValueError):
+    """A transcript's session id cannot name a landing file (issue #966).
+
+    The message names the transcript file and never the id: the id is text
+    from inside the file, chosen by whoever wrote it.
+    """
+
+    def __init__(self, source: Path | str) -> None:
+        super().__init__(
+            f"Transcript {source} has a session id that is not a plain identifier "
+            "(letters, digits, '-' and '_', at most 128 characters); "
+            "refusing to name a landing file from it."
+        )
+        self.source = source
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    """What `sync_transcripts` wrote, and which transcripts it refused."""
+
+    written: tuple[Path, ...]
+    rejected: tuple[Path, ...]
 
 
 def detect_harness(path: Path) -> str | None:
@@ -84,6 +115,10 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
     Events before the first user turn have no exchange to belong to and are
     dropped — for these harnesses that prefix is injected context, not
     conversation.
+
+    The repository is the one the transcript recorded or, failing that, read
+    from the session's checkouts now (issue #1038), so building a document
+    can read the filesystem.
     """
     groups = _exchange_groups(session.events)
     if not groups:
@@ -105,6 +140,8 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
         source_path=str(session.source_path),
         project_path=session.project_path,
         git_branch=session.git_branch,
+        repository=session.repository or repository_from_checkouts(session.directories),
+        workflows=_workflows(groups) if session.records_workflows else None,
         started_at=min(timestamps) if timestamps else None,
         ended_at=max(timestamps) if timestamps else None,
         exchange_count=len(exchanges),
@@ -122,10 +159,16 @@ def convert_file(
     path: Path, out_dir: Path, *, capture_query: bool = False
 ) -> Path | None:
     """Convert one transcript into the landing directory; None when the file
-    is not a recognized transcript or holds no conversation."""
+    is not a recognized transcript or holds no conversation.
+
+    Raises `InvalidSessionIdError` when the transcript's session id could not
+    safely name a landing file.
+    """
     session = parse_transcript(path, capture_query=capture_query)
     if session is None:
         return None
+    if not is_plain_session_id(session.session_id):
+        raise InvalidSessionIdError(path)
     document = build_document(session)
     if document is None:
         return None
@@ -133,6 +176,10 @@ def convert_file(
 
 
 def write_landing_document(document: TranscriptDocument, out_dir: Path) -> Path:
+    # The contract already holds this rule; a document built with
+    # `model_construct` skips validation, so the write checks again.
+    if not is_plain_session_id(document.session_id):
+        raise InvalidSessionIdError(document.source_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{document.harness}-{document.session_id}.json"
     payload = document.model_dump_json(indent=2)
@@ -151,11 +198,13 @@ def sync_transcripts(
     codex_dir: Path | None,
     min_idle_seconds: float,
     capture_query: bool = False,
-) -> list[Path]:
+) -> SyncResult:
     """Convert every settled transcript under the harness directories.
 
     A file modified more recently than `min_idle_seconds` is a live session
-    still being appended; its sealed exchanges will land on a later sync.
+    still being appended; its sealed exchanges will land on a later sync. A
+    transcript whose session id cannot name a landing file is skipped and
+    reported in `rejected`, so one bad file does not stop the others.
     """
     candidates: list[Path] = []
     if claude_dir is not None and claude_dir.is_dir():
@@ -164,13 +213,20 @@ def sync_transcripts(
         candidates.extend(sorted(codex_dir.rglob("*.jsonl")))
     cutoff = time.time() - min_idle_seconds
     written: list[Path] = []
+    rejected: list[Path] = []
     for path in candidates:
         if path.stat().st_mtime > cutoff:
             continue
-        landed = convert_file(path, out_dir, capture_query=capture_query)
-        if landed is not None:
-            written.append(landed)
-    return written
+        session = parse_transcript(path, capture_query=capture_query)
+        if session is None:
+            continue
+        if not is_plain_session_id(session.session_id):
+            rejected.append(path)
+            continue
+        document = build_document(session)
+        if document is not None:
+            written.append(write_landing_document(document, out_dir))
+    return SyncResult(written=tuple(written), rejected=tuple(rejected))
 
 
 def default_claude_dir() -> Path:
@@ -191,6 +247,18 @@ def _exchange_groups(
         elif groups:
             groups[-1].append(event)
     return groups
+
+
+def _workflows(groups: list[list[SessionEvent]]) -> tuple[TranscriptWorkflow, ...]:
+    """Each kind and name once, at the first exchange it appeared in."""
+    seen: dict[tuple[str, str | None], TranscriptWorkflow] = {}
+    for ordinal, group in enumerate(groups):
+        for event in group:
+            if isinstance(event, WorkflowStart) and (event.kind, event.name) not in seen:
+                seen[(event.kind, event.name)] = TranscriptWorkflow(
+                    kind=event.kind, name=event.name, exchange_ordinal=ordinal
+                )
+    return tuple(seen.values())
 
 
 def _build_exchange(
@@ -218,6 +286,7 @@ def _build_exchange(
     # citation is evidence only when the prose naming an id came *after* the
     # call that returned it (issue #380).
     context_calls: list[tuple[int, ContextCall]] = []
+    context_reads: list[ContextRead] = []
     prose_positions: list[tuple[int, str]] = []
     if prompt.timestamp is not None:
         timestamps.append(prompt.timestamp)
@@ -238,8 +307,10 @@ def _build_exchange(
             if event.ok is False:
                 tool_errors += 1
             tool_lines.append(_tool_line(event))
-            if event.context is not None:
+            if isinstance(event.context, ContextCall):
                 context_calls.append((position, event.context))
+            elif isinstance(event.context, ContextRead):
+                context_reads.append(event.context)
     if tool_lines:
         lines.extend(["", *tool_lines])
     if files_touched:
@@ -258,6 +329,7 @@ def _build_exchange(
         tools_used=tuple(sorted(tools_used)),
         files_touched=tuple(sorted(files_touched)),
         context_calls=_context_calls(context_calls, prose_positions),
+        context_reads=tuple(_context_read(read) for read in context_reads),
     )
     return exchange, "\n".join(lines)
 
@@ -285,9 +357,28 @@ def _context_calls(
                 cited_context_ids=cited_ids(following, call.returned_context_ids),
                 zero_results=call.zero_results,
                 error_code=call.error_code,
+                returned_context_scopes=call.returned_context_scopes,
+                returned_chunk_scopes=call.returned_chunk_scopes,
+                ids_status=call.ids_status,
             )
         )
     return tuple(records)
+
+
+def _context_read(read: ContextRead) -> TranscriptContextRead:
+    return TranscriptContextRead(
+        tool=read.tool,
+        model=read.model,
+        requested_document_id=read.requested_document_id,
+        requested_document_version_id=read.requested_document_version_id,
+        returned_document_ids=read.returned_document_ids,
+        returned_document_version_ids=read.returned_document_version_ids,
+        returned_context_ids=read.returned_context_ids,
+        returned_chunk_ids=read.returned_chunk_ids,
+        scope=read.scope,
+        ids_status=read.ids_status,
+        error_code=read.error_code,
+    )
 
 
 def _heading_text(prompt: str) -> str:

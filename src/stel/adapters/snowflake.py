@@ -180,15 +180,20 @@ class SnowflakeWarehouseConfig(WarehouseConfig):
     # ─── auth ─────────────────────────────────────────────────────────────
     method: AuthMethod | None = None
     private_key: CredentialReference | None = Field(default=None, repr=False, exclude=True)
+    # A path field takes a path or an exact `{{ env_var('NAME') }}`, which
+    # `prepare_profile_input` has already turned into a reference. Path is
+    # tried first, left to right: in Pydantic's default smart mode a bare
+    # word such as `rsa_key` matched the reference branch's environment-name
+    # check and was read as a variable (issue #1003, ALE-1070).
     private_key_path: Path | CredentialReference | None = Field(
-        default=None, repr=False, exclude=True
+        default=None, repr=False, exclude=True, union_mode="left_to_right"
     )
     private_key_passphrase: CredentialReference | None = Field(
         default=None, repr=False, exclude=True
     )
     token: CredentialReference | None = Field(default=None, repr=False, exclude=True)
     token_file_path: Path | CredentialReference | None = Field(
-        default=None, repr=False, exclude=True
+        default=None, repr=False, exclude=True, union_mode="left_to_right"
     )
 
     @classmethod
@@ -443,7 +448,8 @@ class SnowflakeAdapter(WarehouseAdapter):
         if interactive_auth_refused():
             raise AdapterError(
                 "`method: externalbrowser` opens a browser and cannot run under "
-                "`stel mcp serve`; use `key-pair`, `pat` or `oauth`"
+                "`stel mcp serve` or the FastMCP Gateway; use `key-pair`, `pat` or "
+                "`oauth`"
             )
         stdin = sys.stdin
         if stdin is None or not stdin.isatty():
@@ -454,6 +460,13 @@ class SnowflakeAdapter(WarehouseAdapter):
 
     def _connect_arguments(self, *, run_id: str | None) -> dict[str, Any]:
         cfg = self._cfg
+        # The host comes from `account` alone. The connector reads
+        # connections.toml, and its default-connection variables, only for a
+        # `connection_name`, a `connections_file_path` or a bare `connect()`,
+        # so none of those, nor `host` or `server_url`, is ever passed (SF-10,
+        # issue #1028). `client_store_temporary_credential` is set rather
+        # than left to the connector's default: only a browser sign-in yields
+        # an ID token worth caching in the OS credential store.
         arguments: dict[str, Any] = {
             "account": cfg.account,
             "user": cfg.user,
@@ -462,6 +475,7 @@ class SnowflakeAdapter(WarehouseAdapter):
             "application": "stel",
             "paramstyle": "qmark",
             "session_parameters": {"QUERY_TAG": build_query_tag(run_id)},
+            "client_store_temporary_credential": cfg.method == "externalbrowser",
         }
         if cfg.warehouse is not None:
             arguments["warehouse"] = cfg.warehouse

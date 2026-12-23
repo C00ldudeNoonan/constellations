@@ -40,7 +40,7 @@ Manifest healthchecks should call
 `ArtifactCatalog.load(project_dir, expected_target="prod")` with the target
 the server uses. The shared `target/manifest.json` reflects the most recent
 compile, run, or build across all targets. The serving ledger tracks
-[how current an index is](#how-current-an-index-is).
+[how current an index is](mcp-reference.md#how-current-an-index-is).
 
 Run the project before starting the server so the manifest and the relations
 agree:
@@ -49,12 +49,18 @@ agree:
 uv run stel run
 ```
 
+If the search index is a `duckdb` store in the warehouse file, stop the server
+before you run the project again: from its first search until it exits, the
+server holds that file open and `stel run` is refused. A LanceDB store is a
+separate directory and has no such limit. See
+[DuckDB-native search](reference.md#duckdb-native-search).
+
 An exposed search index must descend from `agent_context/v1`
 `document_registry` and `document_chunks` relations. Its `id_field` must be
 `context_id` or `chunk_id`. Optional `context_entity_links` descendants add dbt
 entity types and links to responses, and optional `context_entity_edges`
 descendants of `document_chunks` publish the relations
-[`get_entity_neighbors`](#entity-neighborhoods) walks.
+[`get_entity_neighbors`](mcp-reference.md#entity-neighborhoods) walks.
 
 Those `document_registry`/`document_chunks` relations must come from
 `transform: {type: python}` models that declare `agent_context:` — the
@@ -490,7 +496,9 @@ shape in the agent-context contract — are filtered by set overlap: the row's
 groups must share at least one element with the caller's grants. One grant row
 per group, exactly as for scalar attributes.
 
-Grants are cached per subject for `--grant-ttl-seconds` (default 60). That TTL
+Grants are cached per subject for `--grant-ttl-seconds` (default 60; from 1 to
+3600, and anything else, including `inf` or `nan`, is refused at startup, as
+`STEL_MCP_GRANT_TTL_SECONDS` is on the gateway). That TTL
 is the ceiling on how long a revoked grant keeps working — restart the server
 if a revocation must take effect immediately.
 
@@ -721,283 +729,240 @@ The server also opens the warehouse once at startup, so a broken credential
 setup fails at boot with a real error instead of surfacing as per-call
 `timeout` errors mid-session.
 
-## Protocol and SDK compatibility
+## A personal project beside a group server
 
-The server is a [FastMCP](https://gofastmcp.com) server (`fastmcp` 4.x, as
-`fastmcp-slim[server]`) on the official MCP Python SDK, version 2: `stel[mcp]`
-requires `mcp>=2.3,<3`, and SDK 1.x is no longer supported by this extra. It
-answers every protocol revision the SDK serves, from `2024-11-05` through
-`2026-07-28`, on stdio, `streamable-http` and `sse`. The newest revision has no
-`initialize` handshake: the client states who it is in each request, and a
-client that states nothing is logged with no client name or version rather than
-a placeholder. The five tools and their `mcp_context/v2` responses are the same
-on every revision, and the move to FastMCP left them as they were on the wire:
-input schemas keep their `$defs`, and the handshake still advertises no
-`listChanged` notification, because stel's tools never change while it runs.
+Working notes, drafts and half-formed analysis do not belong in a group's
+governed index, and you may still want an agent to search them next to it.
+That works today with no new feature: run a second stel project of your own on
+a local DuckDB file, serve it over stdio, and attach it to the same MCP client
+as the group's server. The client then holds two stel servers. Nothing merges
+them; [the limits](#what-this-does-not-do) below say what that costs, and [one
+server that reads the group too](#one-server-that-reads-the-group-too) is the
+setup that does merge.
 
-Operator-visible differences from the SDK 1.x server:
+**1. Build a personal project.** Any project with a search index over
+`agent_context/v1` relations will do (see [Prepare a
+project](#prepare-a-project)). The demo template is the shortest way to one
+that needs no credentials:
 
-- **Every bind checks the `Host` header, as before.** A request whose `Host` is
-  not `127.0.0.1`, `localhost` or `[::1]` (or the literal address bound, when it
-  is not a wildcard) is refused with `421 Misdirected Request`, and one whose
-  `Origin`, when sent, does not match is refused with `403`, on `--host 0.0.0.0`
-  and LAN binds too. SDK 1.x did this by accident of its default host; SDK 2 and
-  FastMCP would apply it only to a loopback bind, which would let a browser
-  reach a wider bind through a name that resolves to loopback (DNS rebinding),
-  so stel turns it on explicitly. A reverse proxy in front must forward one of
-  those as `Host`, or terminate DNS rebinding itself and be the only route in.
-  The [FastMCP Gateway entrypoint](#deploying-to-the-fastmcp-gateway) is served
-  by the gateway's own runner instead.
-- **Request bodies over 4 MiB are refused** on `streamable-http` with HTTP 413.
-  Tool arguments are far smaller than that.
-- **The discovery metadata names the issuer exactly as configured.** A
-  path-less `--jwt-issuer https://issuer.example` is published as
-  `https://issuer.example`, where 1.x published `https://issuer.example/`. RFC
-  8414 compares issuers as exact strings, so this is the form that matches a
-  token's `iss`.
-- **Token audience is checked by stel's verifiers.** Both verifiers refuse a
-  token whose audience is not the configured `--*-audience`; the token's
-  `resource` is not compared with `--public-url`, so that the audience, which is
-  configured separately, is the single rule.
+```bash
+stel init notes --template demo
+```
 
-## Limits and errors
+Put your notes in `notes/data/docs/`, replacing the demo's documents or beside
+them. That source reads markdown, and each file needs the frontmatter the
+template's `raw_docs` model declares, with `kind` one of `postmortem`,
+`runbook` or `release_note` until you edit its `accepted_values` test:
 
-`stel mcp serve --help` lists controls for operation timeout, requests per
-minute, concurrency, response bytes, and warehouse scan rows. Tool requests
-also have bounded result and page sizes. Document cursors are tied to the
-model, document ID, and exact document-version ID, so they cannot be replayed
-against another document.
+```markdown
+---
+title: "Draft: pool sizing idea"
+kind: runbook
+team: me
+published_at: "2026-12-01"
+---
 
-**Widening the candidate set.** `search_context` accepts `candidate_limit`,
-matching the `--candidate-limit` flag on `stel search`: how many candidates
-each retrieval mode fetches *before* fusion, which is not how many results
-come back — that stays `limit`. Unset, it scales with `limit`, which is the
-right default for most queries; raising it gives hybrid fusion more to work
-with when a query's two arms disagree, at the cost of more store work per
-request. It must be at least `limit`, and the operator bounds it with
-`max_candidates` (default 1000, the portable maximum) the same way
-`max_results` bounds the response.
+Half-formed: the connection pool exhausted alerts might be a retry storm
+from the zebra batch job. Not ready to share.
+```
 
-Note that a `filters` argument does **not** need a wider candidate set to
-avoid starving the result page. stel applies declared attribute filters as
-*prefilters* inside the store, so the candidates a mode returns already
-satisfy them and none are discarded after retrieval; a selective filter
-returns a full page rather than a short one.
+`published_at` can be quoted or not: an unquoted date is stored as the same
+text. Then build:
 
-Use the operators advertised for each field under `retrieval.filter_fields`
-by `list_context_models`. An `array[string]` user attribute accepts only
-`array_contains_any`, with a nonempty JSON array as its value. A row matches
-when its list contains at least one of those values:
+```bash
+stel --project-dir notes build
+```
+
+Everything lands in `notes/target/warehouse.duckdb`, on your disk.
+
+**2. Attach both servers to your client.** Yours runs as a child process of
+the client, over stdio, as you. The group's is a URL its operator gives you,
+served as [Serving over a network](#serving-over-a-network) describes:
 
 ```json
 {
-  "model": "context_search",
-  "query": "growth",
-  "filters": [
-    {"field": "topics", "operator": "array_contains_any", "value": ["labor", "housing"]}
-  ]
+  "mcpServers": {
+    "notes": {
+      "command": "stel",
+      "args": ["--project-dir", "/path/to/notes", "mcp", "serve"],
+      "env": {"STEL_MCP_PRINCIPAL_ID": "me"}
+    },
+    "group": {
+      "type": "http",
+      "url": "https://stel.example/mcp"
+    }
+  }
 }
 ```
 
-Scalar fields do not accept `array_contains_any`. Policy attributes remain
-server-controlled and cannot be supplied as business filters.
+How your client signs in to the group server is between it and that server:
+with [token verification](#verifying-tokens-instead-of-trusting-a-proxy) and
+[discovery](#discovery-letting-clients-find-the-authorization-server) a
+spec-compliant client finds the authorization server from the URL alone. You
+hold no warehouse credential for the group, and need none.
 
-A scalar field other than a boolean also accepts the range operators `lt`, `le`,
-`gt` and `ge`, with one value parsed against the field's declared type, so a date
-window is two filters on a `date` field:
+**3. Ask.** Both servers offer the same five tools, which the client keeps
+apart by the names you gave them. `list_context_models` on each says what it
+holds; `search_context` on each returns that server's hits.
+
+### Trying it on one machine
+
+A second demo project can stand in for the group:
+
+```bash
+stel init group --template demo
+stel --project-dir group build
+stel --project-dir group mcp serve --transport streamable-http --host 127.0.0.1 --port 8000 --trust-proxy-principal-headers
+```
+
+Nothing authenticating sits in front of this stand-in, so the client states
+its own identity in the header a proxy would set. That is acceptable on
+loopback for a trial and is not authentication anywhere else:
 
 ```json
 {
-  "model": "context_search",
-  "query": "guidance",
-  "filters": [
-    {"field": "filing_date_dt", "operator": "ge", "value": "2025-01-01"},
-    {"field": "filing_date_dt", "operator": "lt", "value": "2026-01-01"}
-  ]
+  "mcpServers": {
+    "group": {
+      "type": "http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": {"X-Stel-Principal-Id": "me@example.com"}
+    }
+  }
 }
 ```
 
-`gte` and `lte` are accepted as spellings of `ge` and `le`. They are normalized
-before anything else sees the request, so `list_context_models` advertises, and
-the query log records, only `ge` and `le`.
+Ask both for `connection pool exhausted`. The `notes` server ranks the draft
+above first; the `group` server has never seen it. A test runs every `stel`
+command in this section and both configurations.
 
-A search hit carries the attributes the model declares `returned: true`, in
-an `attributes` object beside `citation`:
+### What this does not do
 
-```json
-{
-  "rank": 1,
-  "chunk_id": "0dc0526f…",
-  "snippet": "…",
-  "attributes": {
-    "symbol": "AAPL",
-    "form_type": "10-Q",
-    "filing_date_dt": "2018-02-01",
-    "section": "Risk Factors"
-  },
-  "citation": {"…": "…"}
-}
-```
+- **Two result lists, never one.** Each server ranks its own documents. Nothing
+  interleaves the lists, removes a document both hold, or makes a score from
+  one comparable with a score from the other. Reading them together is the
+  agent's work.
+- **The client chooses the server.** stel routes nothing. An agent that asks
+  only the group server has not searched your notes, and its answer will not
+  say so. Name the servers plainly and tell the agent what each one holds.
+- **A question sent to the group server is recorded there** when its operator
+  has turned on the [query log](reference.md#append-only-logs): one row per
+  call with your principal, your client's name, the tool, a fingerprint of the
+  query, and the ids of the chunks returned. The fingerprint is the same for
+  the same question, so repeats are visible. The query text is stored only if
+  the operator also set `capture_query_text`. Your own project writes no query
+  log unless you turn one on.
+- **Your documents stay local; what the agent writes does not.** The stdio
+  server opens no network listener and, without `mcp-upstream`, sends nothing to
+  the group server. The client, though, holds both, and an agent that pastes a
+  passage from your notes into a query for the group server has sent that
+  passage to the group.
+- **Close the client before you rebuild, with this template.** The demo keeps
+  its search index inside the warehouse file. Once the stdio server has
+  answered a search it holds that file, and a `stel run` or `stel build` in
+  another terminal is refused (`code=duckdb_warehouse_locked`) until the client
+  disconnects. A project whose index is a LanceDB store, such as
+  `examples/agent_context_from_builtin_pipeline/`, can be rebuilt while it is
+  being served.
 
-These are exactly the attributes `list_context_models` advertises under
-`retrieval.filter_fields`, so an agent can label and group the hits it
-filtered on without a second `get_document` round trip per result. Values
-arrive JSON-shaped: a `date` or `timestamp` attribute is an ISO string.
+For one search over both, with each hit labelled personal or group, let your
+own server read the group's, as the next section describes. `stel init
+--template personal` scaffolds a project made for a notes folder; see [Start a
+personal context store](reference.md#start-a-personal-context-store).
 
-`returned: false` withholds an attribute from both this response and
-`stel search`. It is the only control over what leaves the governed boundary,
-so an attribute declared for filtering alone should say so.
+## One server that reads the group too
 
-## Entity neighborhoods
-
-`search_context` finds the passages that mention an entity. `get_entity_neighbors`
-answers the next question, *what is this entity related to, and where does it
-say so?*, without a graph store: it walks the facts a project publishes as
-`context_entity_edges` outward from one entity and returns each as a typed,
-cited edge.
-
-```json
-{"model": "knowledge_search", "term": "Payments API", "hops": 2}
-```
-
-Name the start with exactly one of `entity_id` (the id `search_context` returns
-in a result's `entities`) or `term` (a label the project declares under
-`vocabularies:`; one declared in two vocabularies is refused, never guessed).
-`hops` is 1 to 3. `relation_types` keeps only those relation types, and a
-relation type filtered out cannot be walked through. `limit` (default 25, at
-most `max_neighbor_edges`, default 100) caps the edges across all hops.
-
-Each edge carries its `relation_type`; `source`, the entity the walk reached it
-from, and `target`, where it leads; `direction`, which says whether the fact
-points `outgoing` from `source`, `incoming` to it, or is `undirected`; its
-validity `interval`; and the document, version, context and `citation` of the
-passage that asserts it. Edges are ordered by hop, relation type and entity
-ids, so two calls over the same data agree.
-
-`as_of` (a timezone-aware instant) keeps only the edges whose interval holds
-then, `valid_from <= as_of < valid_to` with a null end open: the same half-open
-rule `relations_as_of` applies, so at the instant a newer fact begins only the
-newer fact holds. An edge with unknown validity (no `valid_from`) holds at no
-instant, so `as_of` leaves it out; without `as_of` it is returned and its
-`interval.validity_known` is `false`. `observed_at` is not belief time: the
-tool answers "what held", not "what did we believe".
-
-**Authorization is per edge.** An edge is returned, and walked through, only if
-the caller may read the registry row and the chunk of the context that asserts
-it, the same test `search_context` applies to a hit. An edge whose context is
-missing, ambiguous, mismatched or denied is never returned and never extends
-the walk, so a hidden first-hop edge cannot reveal a visible second-hop one. A
-caller with no access to the model gets the denial `search_context` gives, and
-a denied request logs nothing. `entity_scope` is not offered on this tool:
-declared scope would have to decide which intermediate entities the walk may
-cross, and filtering only the answer would let an excluded entity shape it
-invisibly. Pass `relation_types` and `term` to narrow a walk instead.
-
-**Bounded output.** `limit` caps the edges returned and `truncated` is `true`
-whenever authorized edges were withheld to honor it, so a short list is never
-mistaken for the whole neighborhood; the walk stops at the hop where the cap
-bites. Every read carries `max_scan_rows`, so a hub whose *readable* edges
-outnumber the scan budget fails with a `response_limit` error rather than a
-quietly partial graph. The budget counts only edges the caller may read, never
-the ones it may not: a hidden hub, however large, answers exactly as an unknown
-entity does, so `response_limit` cannot be used to confirm that an entity or a
-document exists. A start entity with no authorized edges returns an empty
-answer, which a caller cannot tell from an entity with none. The same rule
-holds for `get_context_lineage`: a document or reference whose rows the caller
-cannot read answers `not_found_or_denied` however many rows there are.
-
-### Publishing edges
-
-Declare a Python transform model with
-`agent_context: {contract: agent_context/v1, grain: context_entity_edges}` that
-descends from `document_chunks`. `stel.agent_context.project_context_entity_edge`
-builds each row. Its `context_id` is a required argument: an extractor's
-`document_id` is the same identifier only when the project configures it that
-way (the demo does, with `document_id_field: context_id`), and attaching a fact
-to the wrong context would let the wrong grants decide who reads it. Each
-endpoint is encoded exactly as `project_entity_link` encodes a link, so it
-carries the `entity_id` that context's links carry. See
-[Agent context contract v1](architecture/agent-context-v1.md#context_entity_edges)
-for the columns, and `validate_context_entity_edges` for the check that every
-edge names a context that exists. A project that declares no edges model is
-unchanged: the tool answers `capability_unavailable` for it.
-
-## Lean and full results
-
-`search_context` takes `detail`, `lean` (the default) or `full`. A lean result
-carries the passage and what an agent needs to cite and label it: `rank`,
-`score`, the document, version, context and chunk ids, `snippet`,
-`source_version`, `entities`, `citation`, `attributes` and `matched_terms`.
-`interval`, `freshness` and `lineage` are `null`, and the response's own
-`detail` field says so, so a `null` there means "not requested", never
-"unknown".
-
-`detail: "full"` adds those three blocks to every result. `lineage.resources`
-is the same list of upstream resources on every chunk of a response, which is
-why it is opt-in; to trace one chunk, pass its `chunk_id` to
-`get_context_lineage` instead of paying for the block on all of them.
-
-```json
-{"model": "sec_chunk_search", "query": "capital expenditure guidance", "detail": "full"}
-```
-
-Making `lean` the default removed fields a caller used to receive, which
-[ADR-0008](adr/0008-mcp-hits-carry-declared-attributes.md) reserves a version
-bump for, so the schema is now `mcp_context/v2` (issue #812). A caller that
-read `interval`, `freshness` or `lineage` off search results passes
-`"detail": "full"` and sees the v1 content under the v2 marker.
-
-## How current an index is
-
-`list_context_models` reports two fields an agent can use to decide whether to
-trust what it is about to read:
-
-| Field | Meaning |
-| --- | --- |
-| `last_successful_materialization` | When the generation now being served was activated. |
-| `freshness` | `fresh`, `pipeline_stale`, or `unknown`. |
-
-Both come from the serving ledger, which is warehouse state, so they survive
-anything that happens to the local artifacts. That is the point: the timestamp
-used to come from `run_results.json`, where it went back to null after any run
-whose selection left the index out, and after a container start that rehydrated
-the store from object storage without running anything at all.
-
-The ledger records the activation, not the attempt. A publish that fails and
-keeps serving its predecessor has refreshed nothing, so it leaves the stamp
-alone and the index's reported age keeps growing. An index whose publishes have
-been failing for days therefore stops looking fresh, which is the one thing a
-caller otherwise has no way to notice: queries are still answered, from rows
-that are getting older.
-
-`freshness` is `unknown` only when there is genuinely no activation to
-report — a scope that has never published, one last published by a release
-older than the stamp, or one with no active generation at all, because a date
-describes the generation being served and a scope serving nothing has no age.
-An index that has published but declares no policy reports `fresh`, with the
-activation time alongside it so a caller can judge the age itself.
-
-To have stel judge it instead, declare how long the contents stay current:
+A personal server can call the group's server itself, as an MCP client, with
+your own token. Name it on the target in your personal project's
+`profiles.yml`:
 
 ```yaml
-models:
-  - name: sec_chunk_search
-    search:
-      freshness:
-        stale_after: {count: 2, period: day}
+notes:
+  target: dev
+  outputs:
+    dev:
+      warehouse: {type: duckdb, path: ./target/warehouse.duckdb}
+      mcp-upstream:
+        url: https://stel.example/mcp
+        token_env: STEL_GROUP_TOKEN   # the variable's name, not the token
+        timeout_seconds: 10           # default; greater than 0, at most 60
 ```
 
-Past `stale_after` the model reports `pipeline_stale` — stel's own publication
-is late, as distinct from the row-level `source_stale`, which says the upstream
-document is. The threshold is reporting policy only: changing it never re-keys
-or republishes a row, so it can be tightened on a large corpus for free.
+Then serve it over stdio as before, with `STEL_GROUP_TOKEN` set in the server's
+environment, and attach only this server to your client. `list_context_models`
+lists your models first and then the group's, each labelled with a `scope` of
+`personal` or `group`. The other tools reach the group in two ways:
 
-`stel serving status` remains the operator's view, and says more: who holds the
-publish claim, which generation is active, and why a degraded scope is
-degraded.
+- **One search over both.** `search_context` takes `group_model`, a group model
+  to ask the same question of. The two lists come back as one, and every hit
+  says which `scope` it came from:
 
-Every response uses the `mcp_context/v2` schema and returns a structured error
-with a stable code. Unauthorized and nonexistent models or records both return
-`not_found_or_denied`; the server does not reveal which condition occurred.
-Timeout, request-rate, and concurrency errors are retryable. Response and scan
-limit errors require a smaller request or an operator limit change.
+  ```json
+  {"model": "notes_search", "query": "connection pool exhausted", "group_model": "runbook_search"}
+  ```
+
+- **The group alone.** `search_context`, `get_document`, `get_context_lineage`
+  and `get_entity_neighbors` take `scope`: `personal`, the default, or `group`,
+  which says that `model` is the group's. To open a hit labelled `group`, pass
+  `scope: "group"` with the group's model.
+
+A search that gives neither stays on your machine; nothing is sent to the group.
+
+**A merged list is half personal by construction.** It alternates your hits and
+the group's by rank, yours first, because the two indexes' scores do not share a
+scale. `limit: 10` with enough on both sides is five of each, and your best hit
+is first even when it is weak. Compare a `score` only with scores of the same
+`scope`, and ask with `scope: "group"` when you want the group's own ranking.
+When the group does not answer you still get your own hits, and `scopes` says
+that the group is `missing` and why. The exact shape of both, and of the
+catalog, is in [the reference](mcp-reference.md#reading-a-group-upstream).
+
+- **`url`** is the server's final address, `https` only. `http` is accepted for
+  `localhost`, `127.0.0.1` and `::1`. User information, a query or a fragment is
+  refused when the profile loads. stel follows no redirect, not even one that
+  adds or drops a trailing slash, because the token goes only to the address
+  you named.
+- **stdio only.** A target with `mcp-upstream` is refused on `streamable-http`
+  and `sse` and by the FastMCP Gateway entrypoint: one token would answer every
+  caller as its owner.
+- **`timeout_seconds` must be less than `stel mcp serve --timeout-seconds`**
+  (default 30). The server refuses to start otherwise, because a slow group
+  server would end the whole request and lose your own results with it.
+- **The token is not refreshed.** stel sends what the variable held when the
+  server started. When it expires, the group's side is reported missing with
+  `missing_principal` on every call until you restart the server with a new one.
+- **It starts with no network.** The group is first contacted by the first call
+  that asks it, so a wrong `url` or token shows in that response, not at startup.
+- **Proxy variables are ignored** for this connection (`HTTPS_PROXY` and the
+  like, and `.netrc`): the group server must be reachable directly.
+  `SSL_CERT_FILE` is honoured, for a group server behind a private CA.
+
+**What leaves your machine.** Every call to the group carries your token, and
+that the client is `stel` and its version. Beyond that:
+
+| Call | Sent to the group |
+| --- | --- |
+| `list_context_models` | The page size and cursor |
+| `search_context` with `group_model` or `scope: "group"` | The query text, filter fields and values, the entity scope, the group model's name, the mode, the limits and `detail` |
+| The other three with `scope: "group"` | Everything you passed: the group model's name, the ids or term asked for, and the call's other arguments |
+| Any other call | Nothing |
+
+The group's [query log](reference.md#append-only-logs) records such a call under
+your principal when its operator has turned the log on: a fingerprint of the
+query, and its text and filter values if they also set `capture_query_text`.
+Your documents, your hits, your models' names and your own query log are never
+sent; an agent that puts a passage from your notes in the query text has sent
+that passage. A request your own server refuses is not sent. The token and the
+variable's name are in no log, artifact or error message.
+
+Your own query log, when it is on, records which side a call addressed, the
+group model, and how many results or which error code came back, and nothing
+else the group said.
+
+Why it is built this way, and what was ruled out, is in
+[ADR-0082](adr/0082-a-personal-server-reads-the-groups-context-as-an-mcp-client-and-interleaves-by-rank.md).
+
+## Reference
+
+Protocol and SDK compatibility, limits and errors, entity neighborhoods,
+lean and full results, and how current an index is are on
+[MCP server reference](mcp-reference.md).

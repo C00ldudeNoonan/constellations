@@ -89,6 +89,10 @@ class BusinessFilter(BaseModel):
         return self
 
 
+# Which side of a personal server an entry came from (ADR-0082).
+type ContextScope = Literal["personal", "group"]
+
+
 class EntityExpansion(StrEnum):
     """How far a declared term scope reaches past the term itself (issue #628).
 
@@ -180,6 +184,29 @@ class AppliedEntityScope(BaseModel):
     results_excluded: int = 0
 
 
+class ScopeReport(BaseModel):
+    """What one scope contributed to a response that asked it (ADR-0082).
+
+    `missing` is how an unreachable or refusing group server shows: the call
+    still answers from the other scope, and `error` says why this one did not.
+
+    For a search, `result_count` is how many hits this scope answered with, up
+    to the request's `limit`. A merged list may keep fewer of them, which the
+    labels on its hits already say.
+    """
+
+    model_config = _STRICT_CONFIG
+
+    scope: ContextScope
+    # The model asked, for a search; null for the catalog, which names none.
+    model: str | None = None
+    status: Literal["answered", "missing"]
+    result_count: int = 0
+    degraded: bool = False
+    entity_scope_applied: AppliedEntityScope | None = None
+    error: ToolError | None = None
+
+
 class ContextField(BaseModel):
     model_config = _STRICT_CONFIG
 
@@ -218,6 +245,9 @@ class ContextModelSummary(BaseModel):
     freshness: str
     last_successful_materialization: datetime | None
     entity_types: tuple[str, ...] = ()
+    # Null from a server with no `mcp-upstream`. Additive within
+    # `mcp_context/v2`, like `scopes` below (ADR-0008, ADR-0082).
+    scope: ContextScope | None = None
 
 
 class ListContextModelsRequest(BaseModel):
@@ -235,6 +265,8 @@ class ListContextModelsResponse(BaseModel):
     models: tuple[ContextModelSummary, ...] = ()
     next_cursor: str | None = None
     error: ToolError | None = None
+    # One entry per scope this page asked; empty with no `mcp-upstream`.
+    scopes: tuple[ScopeReport, ...] = ()
 
 
 type SearchDetail = Literal["lean", "full"]
@@ -267,6 +299,11 @@ class SearchContextRequest(BaseModel):
     # every result. `get_context_lineage` answers the deep question for one
     # chunk; `full` inlines the block on every result.
     detail: SearchDetail = "lean"
+    # Which side `model` names, and a group model to ask the same question of
+    # and merge with (ADR-0082). Read by the server that receives the call and
+    # never sent to a group server: see `upstream.NEVER_SENT`.
+    scope: ContextScope = "personal"
+    group_model: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class ContextEntity(BaseModel):
@@ -370,6 +407,12 @@ class SearchContextResult(BaseModel):
     matched_terms: tuple[MatchedTerm, ...] = ()
     served_model: str | None = None
     served_generation: str | None = None
+    # Null from a server with no `mcp-upstream`. `score` means something only
+    # against hits of the same scope.
+    scope: ContextScope | None = None
+    # Position in its own scope's list, on a merged search only; `rank` is then
+    # the position in the merged one.
+    scope_rank: int | None = None
 
 
 class SearchContextResponse(BaseModel):
@@ -392,6 +435,10 @@ class SearchContextResponse(BaseModel):
     entity_scope_applied: AppliedEntityScope | None = None
     safe_error_code: str | None = None
     error: ToolError | None = None
+    # One entry per scope the call asked; empty with no `mcp-upstream`. On a
+    # merged search the three fields above describe the personal half, and this
+    # is where the group's half says the same of itself.
+    scopes: tuple[ScopeReport, ...] = ()
 
 
 class GetDocumentRequest(BaseModel):
@@ -403,6 +450,7 @@ class GetDocumentRequest(BaseModel):
     document_version_id: str
     limit: int = Field(default=20, ge=1, le=100)
     cursor: str | None = Field(default=None, max_length=4096)
+    scope: ContextScope = "personal"
 
     @field_validator("document_id", "document_version_id")
     @classmethod
@@ -447,6 +495,7 @@ class GetDocumentResponse(BaseModel):
     chunks: tuple[DocumentChunk, ...] = ()
     next_cursor: str | None = None
     error: ToolError | None = None
+    scope: ContextScope | None = None
 
 
 class LineageReferenceType(StrEnum):
@@ -464,6 +513,7 @@ class GetContextLineageRequest(BaseModel):
     model: str = Field(min_length=1, max_length=128)
     reference_type: LineageReferenceType
     reference_id: str
+    scope: ContextScope = "personal"
 
     @field_validator("reference_id")
     @classmethod
@@ -484,6 +534,7 @@ class ContextLineageRecord(BaseModel):
     citation: CitationDescriptor
     entities: tuple[ContextEntity, ...]
     lineage: CompactLineage
+    scope: ContextScope | None = None
 
 
 class GetContextLineageResponse(BaseModel):
@@ -552,6 +603,7 @@ class GetEntityNeighborsRequest(BaseModel):
     relation_types: tuple[str, ...] = Field(default=(), max_length=32)
     as_of: datetime | None = None
     limit: int = Field(default=25, ge=1, le=200)
+    scope: ContextScope = "personal"
 
     @field_validator("entity_id")
     @classmethod
@@ -592,3 +644,4 @@ class GetEntityNeighborsResponse(BaseModel):
     as_of: datetime | None = None
     truncated: bool = False
     error: ToolError | None = None
+    scope: ContextScope | None = None

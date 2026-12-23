@@ -74,9 +74,10 @@ anything, and `stel test` runs the checks each model declares.
 
 Stop the MCP server before you run. Once the server below has answered a
 search it keeps `target/personal.duckdb` open, and DuckDB lets only one
-process hold a file it writes to, so `stel run` from another terminal fails
-with a "being used by another process" error until the server exits. Close
-the agent session that started it (or remove the server from the client),
+process hold a file it writes to, so `stel run` from another terminal is
+refused (`code=duckdb_warehouse_locked`) until the server exits. `stel search`,
+`stel plan` and `stel test` read the same file and are refused too. Close the
+agent session that started the server (or remove the server from the client),
 run, and start it again.
 
 ## Serve it to your agent
@@ -106,8 +107,14 @@ so do not put it on a network transport as it is.
 - **The notes and everything built from them.** `target/personal.duckdb`
   holds the text of your notes, the passages, the vectors, and the index.
   `profiles.yml` has one target, that file, and names no shared warehouse.
+  `personal: true` in `stel_project.yml` keeps it that way: a target
+  pointed at MotherDuck, BigQuery, Snowflake or an object-store search
+  index is refused before stel reads a note or opens a connection.
 - **Searches.** `stel search` and the MCP server read that file. A query is
-  not sent anywhere while the embedding provider is `deterministic`.
+  not sent anywhere while the embedding provider is `deterministic`. If you
+  later add `mcp-upstream` to `profiles.yml`, a search that names a
+  `group_model` or `scope: group` is also sent to that group server; every
+  other search still stays here.
 
 Treat `target/` like the notes themselves: keep it out of version control
 and out of synced or shared folders unless the notes are there too. stel

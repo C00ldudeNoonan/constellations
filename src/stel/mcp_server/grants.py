@@ -20,6 +20,7 @@ does that, and this composes with them rather than replacing them.
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -97,6 +98,43 @@ WAREHOUSE_IDENTITY_ATTRIBUTE = "warehouse_identity"
 # trade — but it is a *ceiling on how long a revocation takes to take effect*,
 # which is the number an operator actually needs to reason about.
 DEFAULT_GRANT_TTL_SECONDS = 60.0
+
+# The range an operator may set. A TTL is a ceiling on revocation latency, so
+# an hour bounds how long a removed grant can keep applying; a second is the
+# floor below which every request is a warehouse round trip.
+MIN_GRANT_TTL_SECONDS = 1.0
+MAX_GRANT_TTL_SECONDS = 3600.0
+
+
+def parse_grant_ttl_seconds(value: str, *, name: str) -> float:
+    """The grant TTL `value` names, or a `ValueError` saying why not.
+
+    The one rule for `--grant-ttl-seconds` and `STEL_MCP_GRANT_TTL_SECONDS`,
+    so the two doors cannot disagree again (issue #1002, ALE-1063): the env
+    var was read with a bare `float()`, so `inf` meant a revoked grant never
+    expired, `nan` meant no cache entry ever did, and the gateway turned `0`
+    into the 60-second default where the CLI refused it. `name` is the flag or
+    variable, so the message tells the operator which one to fix.
+    """
+    text = value.strip()
+    # `float()` is the parser; it has no non-raising form to look before.
+    try:
+        seconds: float | None = float(text)
+    except ValueError:
+        seconds = None
+    in_range = (
+        seconds is not None
+        and math.isfinite(seconds)
+        and MIN_GRANT_TTL_SECONDS <= seconds <= MAX_GRANT_TTL_SECONDS
+    )
+    if seconds is None or not in_range:
+        raise ValueError(
+            f"{name} must be a number of seconds from {MIN_GRANT_TTL_SECONDS:g} "
+            f"to {MAX_GRANT_TTL_SECONDS:g}; got {text!r}. It is the ceiling on "
+            "how long a revoked grant keeps applying."
+        )
+    return seconds
+
 
 # Bound on rows read for one subject: a runaway grants relation should fail
 # rather than pull an unbounded result into the request path.
@@ -338,8 +376,10 @@ class WarehouseGrantStore:
         clock: Any = time.monotonic,
     ) -> None:
         validate_grants_relation(relation)
-        if ttl_seconds <= 0:
-            raise ValueError("grant ttl_seconds must be positive")
+        # `nan <= 0` is false, so a positivity test alone lets nan (no entry
+        # ever expires) and inf (none ever does) through (issue #1002).
+        if not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+            raise ValueError("grant ttl_seconds must be finite and positive")
         self._repository = repository
         self._relation = relation
         self._ttl = ttl_seconds

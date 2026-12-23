@@ -114,6 +114,29 @@ def test_the_profile_has_one_local_target_and_no_shared_warehouse(tmp_path: Path
         assert shared not in text.lower(), shared
 
 
+def test_the_project_is_declared_personal_so_a_shared_target_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The template sets `personal: true` (issue #1037): repointing its one
+    target at MotherDuck is refused at compile, not discovered after a run."""
+    project = _scaffold(tmp_path)
+    assert yaml.safe_load((project / "stel_project.yml").read_text(encoding="utf-8"))[
+        "personal"
+    ] is True
+    profiles = project / "profiles.yml"
+    profiles.write_text(
+        profiles.read_text(encoding="utf-8").replace(
+            "path: ./target/personal.duckdb\n        schema:", "path: md:group\n        schema:", 1
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(cli, ["--project-dir", str(project), "compile"])
+
+    assert result.exit_code != 0
+    assert "declares `personal: true`" in result.output
+
+
 def test_it_builds_passes_its_tests_and_answers_a_search_with_no_credentials(
     built: Path,
 ) -> None:
@@ -175,7 +198,7 @@ def test_a_caller_without_the_personal_tenant_reads_no_note(built: Path) -> None
 def test_a_note_needs_no_heading_and_same_named_notes_stay_apart(tmp_path: Path) -> None:
     """What a real notes folder looks like: subfolders, a file with no `# `
     title, two files that share a name, and frontmatter with an unquoted
-    date, which crashes a model that projects it as a field."""
+    date."""
     project = _scaffold(tmp_path)
     notes = project / "notes"
     (notes / "work").mkdir()

@@ -48,48 +48,7 @@ selectors + tests + artifacts pattern, applied to unstructured data.
 
 ---
 
-## You have a folder of files. Get them into your warehouse.
-
-```bash
-# Install from PyPI with the PDF parser used below
-uv add 'stel[pdf]'
-
-# 1. Scaffold a project for whatever shape your data is
-uv run stel init my_project --template pdf      # or json, markdown, html
-
-# 2. Drop your files into ./my_project/data/pdfs/  (or wherever the source points)
-
-# 3. Run it
-cd my_project
-uv run stel run
-
-# 4. Query the result
-duckdb target/stel.duckdb -c "SELECT * FROM my_project.raw_pdf_text LIMIT 5"
-```
-
-That's the whole loop. Everything else (selectors, profiles, tests, LLM
-extraction, dbt handoff) is opt-in on top.
-
-### Or start from a working project
-
-`stel init <name> --template demo` scaffolds a project that brings its own
-documents instead of waiting for yours: postmortems, runbooks, release notes,
-and support tickets from a made-up company. `stel build` runs it with no
-credentials and no network calls beyond DuckDB fetching its `vss` and `fts`
-extensions once, and writes everything to `target/warehouse.duckdb`: the
-tables, the incremental state, and the search index (see
-[DuckDB-native search](#duckdb-native-search)).
-
-The project is ordinary stel, so reading it is reading a worked example of
-most of this reference: markdown and JSON extraction, heading-attributed
-chunks, `agent_context/v1` wrappers, a `vocabularies:` block driving
-`link_entities` and `extract_relations`, a SQL model, a public search index,
-and the inputs `stel concept-cloud` and `stel mcp serve` need. Its embeddings
-come from the offline `deterministic` provider, so text search carries its
-relevance; its `README.md` says where to swap in a real provider. That README
-walks through each command, and a test runs every `stel` command in it.
-
-### Or start a personal context store
+## Start a personal context store
 
 `stel init <name> --template personal` scaffolds a search index over your own
 notes: every markdown file under the project's `notes/` folder, built into one
@@ -109,16 +68,24 @@ search carries relevance until you switch to a hosted provider; the project's
 A note needs no frontmatter and no headings.
 
 The profile has one target, `target/personal.duckdb`, and names no shared
-warehouse. Every row is marked not public under the tenant `personal`, so the
+warehouse. `stel_project.yml` sets `personal: true`, so it stays that way: a
+target pointed at a shared warehouse or store is
+[refused](#a-personal-project-keeps-its-data-local) before stel reads a note.
+Every row is marked not public under the tenant `personal`, so the
 MCP server returns notes only to a caller started with
 `STEL_MCP_TENANT_ID=personal`. The search index itself has no per-row policy
 filter (`access: public`, which is why `stel search` needs no identity), so
 serve it over stdio only. The warehouse file is created with your account's
 default permissions; stel forces owner-only mode on its cache files, not on
 the warehouse. The index lives in the warehouse file, and a server that has
-answered a search keeps that file open, so stop the server before `stel run`.
+answered a search keeps that file open, so stop the server before `stel run`;
+until then the run is [refused](#duckdb-native-search).
 
-### Optional dependencies
+This template is also the quickest way to a project of your own notes served
+next to a group's governed context: see [A personal project beside a group
+server](mcp.md#a-personal-project-beside-a-group-server).
+
+## Optional dependencies
 
 The core install stays lean. Add only the feature groups a project uses:
 
@@ -170,17 +137,81 @@ not published before its judge fails.
 | Backend    | Reads             | Notes                                                                                     |
 |------------|-------------------|-------------------------------------------------------------------------------------------|
 | `json`     | `*.json`          | Projects keys per `options.fields`. Deterministic, no API.                                |
-| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Deterministic, no API.                 |
+| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Invalid or cyclic frontmatter is dropped with a warning. [Dates are ISO 8601 text](#frontmatter-value-types). Deterministic, no API. |
 | `pdf`      | `*.pdf`           | Per-page text via pypdf. Warns on empty extracts (likely scanned). Deterministic, no API. |
 | `html`     | `*.html`/`*.htm`  | Body text + CSS selectors + OpenGraph/meta via BeautifulSoup. Deterministic, no API.      |
-| `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`. Deterministic, no API.                      |
+| `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`; a raw 8-bit header byte reads as U+FFFD. Deterministic, no API. |
 | `llm`      | `*.txt`/`*.md`    | Registered inference provider → structured fields. Provider, model, and protected credential reference come from the active profile. |
+
+A document its parser cannot read is reported by type and position, never by
+its content: a PDF pypdf rejects fails with `UnreadablePdfError: pypdf could not
+parse the PDF (PdfReadError)` (pypdf's exception type in the parentheses), and
+invalid frontmatter warns `Invalid frontmatter YAML (ScannerError) at line 2,
+column 20`, counting lines in the file with the opening `---` as line 1. pypdf's
+own log records quote the file too and are discarded. pypdf's native message
+is available only through `--diagnostics-file`; a frontmatter failure keeps
+only its type and position, so it writes nothing there.
 
 Add a new backend by inheriting from `BaseBackend`, defining a strict Pydantic
 option model, and decorating it with `@register(options_model=...)`. Bare
 `@register` remains a pass-through compatibility path for existing third-party
 backends, but new backends should publish a typed option contract so compile
 and runtime enforce the same configuration.
+
+### Frontmatter value types
+
+The `markdown` backend writes an unquoted YAML date or timestamp as ISO 8601
+text, so the column is a string column (`VARCHAR`/`STRING`) whether the other
+documents hold a date, a timestamp, a quoted date or any other text:
+
+| Frontmatter | Value |
+|---|---|
+| `2026-12-01` | `2026-12-01` |
+| `2026-12-01 10:00:00` | `2026-12-01T10:00:00` (no offset is added) |
+| `2026-12-01T10:00:00+02:00` | `2026-12-01T10:00:00+02:00` (the offset is kept, not converted to UTC) |
+| `2026-12-01T10:00:00Z` | `2026-12-01T10:00:00+00:00` |
+
+Fractional seconds are cut to microseconds. The same holds for a date inside a
+list or mapping, and for a mapping key. A quoted value is text already and is
+kept exactly as written.
+
+For a typed column, [declare the field](#declared-extraction-schema) as `date`
+or `timestamp`; both accept quoted and unquoted values:
+
+- `date` takes dates only. A value with a time fails the model rather than
+  losing its time; declare `timestamp` for it.
+- `timestamp` reads a date as midnight UTC and a time without an offset as UTC.
+  A field where some documents give an offset and others do not fails the model.
+
+Other values keep their YAML type, and an undeclared column takes a type that
+fits the documents built together: numbers mixed with text become text, integers
+mixed with floats become floats, and booleans mixed with integers become `1` and
+`0`. Declare `data_type` where documents may disagree. A list or mapping is
+stored as JSON text.
+
+A column name is text, so the `markdown` backend keeps only frontmatter keys
+that are strings. YAML reads an unquoted number, boolean or null key (`2026:`,
+`1.5:`, `true:`, `~:`) as that type (an unquoted date key is already text, as
+above); with no `frontmatter_fields` projection
+such a key is dropped with the warning `Frontmatter key is not a string (an
+unquoted number, boolean or null) and is dropped; quote it to keep it`, and
+the document's other fields and body are kept. Quote the key (`"2026": x`) to
+keep it as a column. The key is dropped rather than turned into text because
+`1` and `"1"` would then be one column; with both present, the quoted key
+keeps its value. A projected model never reads such a key and is not warned.
+Keys inside a nested list or mapping are written to its JSON text as JSON
+writes them.
+
+YAML aliases (`*name`) and merge keys (`<<: *name`) repeat a value without
+writing it out again, so a few hundred bytes of frontmatter can stand for
+gigabytes. The `markdown` backend counts the frontmatter with every alias
+written out before it builds it, and refuses one that comes to more than ten
+times its own length or 100,000 characters, whichever is larger: the
+frontmatter is dropped, as invalid YAML is, with the warning `Frontmatter YAML
+aliases expand past the size limit (10 times the frontmatter, or 100,000
+characters) and are dropped`, and the body is kept. Frontmatter without
+aliases never reaches the limit. The check covers the whole frontmatter, so a
+`frontmatter_fields` projection does not exempt a key it leaves out.
 
 ## Security Notes
 
@@ -212,6 +243,22 @@ calling service to supply complete mandatory `policy_filters`; the interactive
 CLI cannot manufacture that authorization context and serves public indexes
 only. Profiles select resources but are not an identity or authorization
 service.
+
+### Local servers assume a single-user machine
+
+`stel ui`, `stel docs serve` and `stel concept-cloud --serve` bind
+`127.0.0.1` and check `Host`, `Origin` and, on data endpoints,
+`Sec-Fetch-Site`. Those checks stop a web page in your browser from reading
+them. They do not identify the caller: there is no token, cookie or
+password, so **any process on the machine can call them**, as the operator
+who started the command. On a single-user workstation that is the same trust
+the operator's own files already have. On a shared host (a multi-user server,
+a jump box, a container with other tenants) another account can read
+whatever the server shows: `target/` artifacts, the warehouse path and last
+run's errors, and, under `stel ui --sentences` or `concept-cloud --serve`,
+governed sentences fetched with the operator's credentials and logged under
+their name, and under `stel ui --previews`, sample rows of every model. Run these servers only on a machine whose other users you would
+let read those, or not at all there.
 
 ### Trust model & filesystem boundaries
 
@@ -271,7 +318,7 @@ tests, and post-extract hooks, and remote sources (`gs://…`, `gdrive://…`) r
 your ambient credentials allow — review projects you didn't write before
 running them.
 
-### Derive fields before warehouse publication
+## Derive fields before warehouse publication
 
 When a source object is an envelope around a large payload, use a project-local
 `post_extract` hook to derive the useful representation before stel builds a
@@ -416,7 +463,7 @@ OpenAI-compatible endpoints. See the [vLLM provider guide](vllm.md) for
 server startup, profile configuration, authentication, timeout, model-name,
 and concurrency recommendations.
 
-### LLM credentials
+## LLM credentials
 
 `api_key_env` selects an environment-variable reference, never a secret.
 Runtime resolves the exact profile-owned reference and passes an opaque value
@@ -454,6 +501,7 @@ extraction models preflight credentials even if their response cache is warm.
 stel init <name> [--template {json,pdf,markdown,html,demo,personal}]  # scaffold a fresh project
 stel seed [--count N] [--type {invoices,posts,...,tickets,emails}]
 stel compile                                             # parse YAML, validate DAG, write manifest.json
+stel compile --check-models                              # also check each NLP route's model is installed and reports its language
 stel graph                                               # Mermaid DAG to stdout
 stel run [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--accept-reprocess] [--accept-cost] [--threads N] [--watch] [--state DIR] [--source-filter GLOB] [-v] [--diagnostics-file PATH]
 stel test [--select EXPR] [--exclude EXPR] [--store-failures] [--state DIR]
@@ -484,7 +532,7 @@ stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
-stel ui [--port N] [--sentences]                         # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences)
+stel ui [--port N] [--sentences] [--previews]            # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
@@ -1671,6 +1719,48 @@ not wrap it in `env_var()`. stel deliberately rejects secret-value
 interpolation in this field so validation errors and resolved configuration
 cannot contain the key.
 
+A target may also name one group MCP server to read beside its own context,
+under `mcp-upstream` (`url`, `token_env`, `timeout_seconds`), which only a stdio
+`stel mcp serve` uses: its catalog lists both sides, and one search can cover
+both. `stel search` stays local. `token_env` follows the same rule as `api_key_env`. See
+[One server that reads the group too](mcp.md#one-server-that-reads-the-group-too).
+
+### A personal project keeps its data local
+
+`personal: true` in `stel_project.yml` declares that the project's data stays
+on this machine. The `personal` template sets it.
+
+```yaml
+# stel_project.yml
+name: mine
+profile: mine
+personal: true
+```
+
+With it set, every command that resolves the profile refuses the target, with
+a configuration error (exit 2), when:
+
+- its warehouse is not a local DuckDB file: a MotherDuck `md:` path, BigQuery,
+  Snowflake or any other adapter; or
+- any retrieval store on the target, not only `default`, is not local: a
+  LanceDB `path` on an object store (`s3://`, `gs://`, ...), or a LanceDB
+  `mirror` on one, since a mirror copies every served generation. A store type
+  that does not declare itself local is refused too.
+
+The check runs when the profile is resolved, before sources are read,
+credentials are looked up, or a warehouse or store is opened, so nothing is
+written to the shared target. The message names `personal: true`, the profile
+and target, and the adapter or store type; it never prints a path or a
+credential. The inline `duckdb:` block of a project with no `profile:` is
+checked the same way.
+
+The setting lives in project YAML rather than in the profile because it
+describes the project's data, while the profile is the per-target file that
+gets repointed; a guard kept there is lost in the same edit that adds a shared
+target (ADR-0085). It governs storage only: an LLM or embedding provider the
+profile names still receives text, and a local file on a synced or network
+folder is outside what stel can see. To share the project, remove the line.
+
 ### Bounding DuckDB's memory
 
 DuckDB sizes its buffer pool from **host** RAM — about 80% of it. Inside a
@@ -1749,6 +1839,11 @@ local file. Point `path:` at a `md:` database and supply the service token:
   logs, or generated dbt sources, and is revealed only at connection. If you
   omit it, DuckDB reads its own `motherduck_token` environment variable.
 - `token` is only valid on a `md:` path; a local DuckDB file needs none.
+- A connection MotherDuck refuses stops the command with
+  `code=motherduck_connect_failed` and what to check: that the token is set and
+  valid, that the database in `path` exists in that account, and that the
+  machine can reach MotherDuck. DuckDB's own message is not shown, because it
+  can carry the database name, account detail or authentication text.
 
 Because MotherDuck runs the DuckDB engine, the full capability set
 (transactions, atomic replace, incremental merge, paged state, SQL models,
@@ -1888,6 +1983,9 @@ secrets into environment variables, then replace the YAML value with one exact
 reference. Replace mixed interpolation such as
 `Bearer {{ env_var('TOKEN') }}` and credential defaults with an environment
 variable containing the complete value. Literal `keyfile` paths remain valid.
+`keyfile` is a path unless it is an exact `{{ env_var('NAME') }}`, which
+names a variable holding the path; a bare word such as `keyfile: sa` is the
+file `sa` in the project directory, never a variable named `sa`.
 
 Materialized tables, `--store-failures` tables, and incremental state all
 live in the configured dataset — no DuckDB involved. `stel clean` does not
@@ -2466,26 +2564,45 @@ in `token`, or `token_file_path`), `oauth` (a bearer `token`) or
 `externalbrowser`. `method:` is inferred for a key and for `token_file_path`;
 a bare `token` needs `method: pat` or `oauth`, and `externalbrowser` must be
 named. Secret fields accept only an exact `{{ env_var('NAME') }}` reference.
+`private_key_path` and `token_file_path` are paths, resolved against the
+project directory when relative, unless the value is an exact
+`{{ env_var('NAME') }}`, which names a variable holding the path; a bare
+word such as `rsa_key` is the file `rsa_key`, never a variable.
 `externalbrowser` opens a browser, so it is refused without an interactive
-terminal and under `stel mcp serve`. Password and MFA authentication are not
+terminal, under `stel mcp serve` and under the FastMCP Gateway entrypoint.
+Password and MFA authentication are not
 supported and are refused by name. The session `QUERY_TAG` is `stel:run=<id>`
 and carries nothing else. Identity-scoped serving is refused on this adapter.
 
+**Browser sign-in caches its token.** With `externalbrowser`, stel sets the
+connector's `client_store_temporary_credential` on, so the ID token Snowflake
+returns is cached for your OS account (the connector uses the OS credential
+store, or its own `credential_cache_v2.json` file under the user cache
+directory, which `SF_TEMPORARY_CREDENTIAL_CACHE_DIR` moves), and later runs
+reuse it instead of opening a browser each time. Anyone who can act as your OS
+account can use that token until it expires; remove the cache entry to drop it
+sooner. Every other method sets it off: a key, a PAT or an OAuth token is
+already a credential you hold, so the connector writes nothing for it.
+
+**The host comes from `account`, nothing else.** The connector derives the host
+it sends credentials to from `account`. It also reads `connections.toml` (under
+`SNOWFLAKE_HOME`) and the `SNOWFLAKE_DEFAULT_CONNECTION_NAME` variable, but only
+when it is given a connection name, a connections-file path, or no options at
+all. stel passes none of those, nor a `host` or `server_url`, and the profile
+cannot set them. Checked against `snowflake-connector-python` 5.3.0, with a
+local proxy recording where it connected: a `connections.toml` default naming
+another host, `SNOWFLAKE_DEFAULT_CONNECTION_NAME`, and `SNOWFLAKE_HOST` or
+`SNOWFLAKE_ACCOUNT` in the environment all left the target at
+`<account>.snowflakecomputing.com`. Proxy variables (`HTTPS_PROXY`) still
+apply, as they do to every HTTP client; they are the operator's environment.
+
 ### SaaS context: land, then render
 
-Notion, Confluence, Linear, Slack, and Drive are not sources stel fetches.
-They arrive through your EL tool as landed tables, and stel reads those with
-`warehouse://`. What a connector lands is block rows — one row per block with
-a parent pointer and a position — which is the raw material for a document,
-not a document. `stel.text.transforms.render_blocks` is the missing half: it
-consumes a vendor-neutral block contract (`page_id`, `parent_block_id`,
-`position`, `type`, `text`) and emits one ordered markdown document per page,
-with real heading levels and nesting, so `chunk:` with `headings:` attributes
-every chunk to its section. Pages are the incremental parents and blocks a
-reference keyed to their page, so an edited block re-renders only its page.
-The position, the recipe, and why there is no `notion://` scheme are in
-[SaaS context: land, then render](saas-context.md); the worked proof is
-[`examples/notion_landed_pages`](../examples/notion_landed_pages/).
+Notion, Confluence, Linear, Slack, and Drive are not sources stel fetches: your
+EL tool lands them as tables, and stel reads those with `warehouse://`.
+`stel.text.transforms.render_blocks` turns landed block rows back into one
+markdown document per page. The recipe and the reasoning are in
+[SaaS context: land, then render](saas-context.md).
 
 ## GCS sources
 
@@ -3074,6 +3191,13 @@ entries carry `source: "style"`. `heading_selectors` names headings
 explicitly (`source: "selector"`), with selector order setting the level;
 its matches win over the heuristic, and semantic heading tags always work.
 A selector that matches nothing logs a warning on the run.
+
+A nested table is flattened into the cells of every table around it, so its
+text is repeated once per enclosing level. With `include_structure` a document
+whose tables nest more than 16 deep, or whose table cells come to more than ten
+times the document's HTML or 1,000,000 characters (whichever is larger), fails
+on its own with `HtmlStructureLimitError`; the other documents are extracted.
+Without `include_structure` neither limit applies.
 
 ## Streaming large corpora
 
@@ -3968,7 +4092,7 @@ my_project:
             path: ./target/lancedb
 ```
 
-#### What a cloud store costs to read from outside the cloud
+### What a cloud store costs to read from outside the cloud
 
 A `gs://`, `s3://` or `az://` store is read over the network on every build and
 every query. When the processes reading it run outside that provider's network
@@ -3986,7 +4110,7 @@ the store wants to be local, with a copy to the bucket for durability and for
 restoring onto another host. That is what `identity:` and `mirror:` below make
 possible.
 
-#### A store's identity, and moving a store
+### A store's identity, and moving a store
 
 A store is identified by a fingerprint, and the search model's publication
 state, its serving-ledger row and its publisher lock are all keyed on it. By
@@ -4036,7 +4160,7 @@ can tell — it will read one's publication state against the other. The derived
 default is what protects a profile that declares nothing, which is why it stays
 the default.
 
-#### A mirror: a copy of every served generation
+### A mirror: a copy of every served generation
 
 A LanceDB store with a local primary can keep a second copy in object storage:
 
@@ -4097,7 +4221,7 @@ already has; and it checks that what it produced is the served generation
 before reporting success. A store restored to a different path without a
 declared `identity:` is a different store, and the restore says so.
 
-#### Bounding LanceDB's caches
+### Bounding LanceDB's caches
 
 LanceDB keeps an index cache and a metadata cache whose own defaults are large
 — documented as equivalent to 6 GB and 1 GB. Nothing in a container makes those
@@ -4135,7 +4259,7 @@ These are execution settings, not identity: changing one does not alter the
 store's descriptor, so it cannot reclassify a published collection or strand
 its incremental state.
 
-#### Retrying the index build
+### Retrying the index build
 
 The index build is the last step of a publish that may have been writing rows
 for hours, and a single transient object-store error there would otherwise
@@ -4250,7 +4374,7 @@ the index was last activated and leaves the age unjudged, as `fresh`; it
 reports `unknown` only when there is no activation on record at all. Nothing
 refuses a query on this basis — it is a signal for the caller, and
 `stel serving status` is the operator's fuller view. See
-[How current an index is](mcp.md#how-current-an-index-is).
+[How current an index is](mcp-reference.md#how-current-an-index-is).
 
 ### Segmented search groups
 
@@ -4383,6 +4507,12 @@ extensions are installed on first connect, which requires network access once
 (an air-gapped host must have them pre-installed). The store opens its own
 connection and closes only that connection, so pointing it at the warehouse
 file does not close the database out from under the warehouse adapter.
+
+Sharing the warehouse file has one cost: `stel mcp serve` keeps the store open
+after its first search, so `stel run` and `stel build` are refused until the
+server stops. Give the store its own `path` to keep the warehouse file free; a
+run that publishes the index still needs the store's file, and is refused while
+the server has it open.
 
 Three behaviors are worth knowing before choosing it:
 
@@ -4795,9 +4925,28 @@ A served query used to open the warehouse three or more times, each a
 credential resolution of about two seconds on BigQuery; on a session that
 holds its connection, `warehouse_connect` appears on the first request only.
 A file-backed DuckDB warehouse still connects per request, because an open
-DuckDB file is an exclusive lock and a server that kept it would block
-`stel run` in another process for as long as it ran. A held connection that
-fails is discarded, and the next request reconnects.
+DuckDB file is an exclusive lock. A held connection that fails is discarded,
+and the next request reconnects.
+
+**Whether serving blocks `stel run` on a DuckDB warehouse depends on where the
+index is.** The server keeps the retrieval store open, not the warehouse:
+
+- **LanceDB store:** the index is a separate directory, so the warehouse file is
+  free between requests and `stel run` works beside a running server. A run that
+  starts while a request is using the warehouse is refused; run it again.
+- **`duckdb` store in the warehouse file:** the index and the warehouse are one
+  file. Once the server has answered a search it holds that file until it exits,
+  and a rebuild needs the server stopped first.
+- **`duckdb` store in a file of its own:** the server holds the index file in the
+  same way. The run builds the models before the index, then stops at the search
+  model with `code=duckdb_database_locked`. Stop the server and run again to
+  publish the index.
+
+A stel command that needs a DuckDB warehouse file another process has open exits
+1 with `code=duckdb_warehouse_locked`. Stop the process that has it open (the MCP
+server, another stel command or a DuckDB client) and run the command again. A
+file that cannot be opened for another reason is reported as
+`code=duckdb_connect_failed`.
 
 Filters are repeatable `FIELD OP VALUE` triples. Operators are `eq`, `ne`,
 `lt`, `le`, `gt`, `ge`, `in`, and `array_contains_any`; the last two take a
@@ -4836,7 +4985,7 @@ The MCP `search_context` tool accepts the same overlap operator for user
 attributes, with a nonempty JSON array in the filter's `value`.
 `list_context_models` advertises only `array_contains_any` for an
 `array[string]` field; scalar fields retain their scalar operators. See
-[MCP filtering](mcp.md#limits-and-errors) for a request example.
+[MCP filtering](mcp-reference.md#limits-and-errors) for a request example.
 
 Every declared `data_type` is filterable, temporal types included:
 
@@ -5295,7 +5444,7 @@ configuration`), because the retained index was never built for it. A
 rebuild forced by `--full-refresh`, where the configuration is unchanged,
 keeps serving normally.
 
-#### Migrating the serving scope
+### Migrating the serving scope
 
 The serving scope is keyed on the *logical* collection. Earlier versions keyed
 it on the physical collection, which cannot survive a logical collection having
@@ -5319,7 +5468,7 @@ refused while query leases are outstanding (let readers finish, or run
 `stel serving recover`), and refused if the destination scope already holds a
 published ledger row rather than picking a winner between two publications.
 
-#### Activating a complete generation without re-reading the corpus
+### Activating a complete generation without re-reading the corpus
 
 A publish that writes every row and then cannot finish — an index build that
 fails, a process killed before activation, a read session that ends before
@@ -5487,8 +5636,23 @@ provider declares which capabilities it can emit (`tokens`, `lemmas`, `pos`,
 supports. `nlp_tokens` needs tokens, lemmas and POS; `nlp_entities` needs
 entities. An unknown provider, a missing capability or an unsupported language
 is a `stel compile` error, before any source is read or model loaded. Whether a
-model is installed, and which language it reports, is still checked when it
-loads, with the install command in the error. stel never downloads a model.
+model is installed, and which language it reports, is checked when it loads,
+with the install command in the error. stel never downloads a model.
+
+To find that out before a run, `stel compile --check-models` asks each route's
+provider, without loading the model, whether it is installed and reports the
+route's language. spaCy reads the package's (or model directory's) `meta.json`.
+Each route is listed as `ready`, `problem` or `unchecked` (a provider with no
+model check, whose model is still checked when it loads); any `problem` exits 2:
+
+```
+Model preflight:
+  problem   model 'document_tokens' route 'de': spacy model 'de_core_news_sm' (de): spaCy model 'de_core_news_sm' is not installed. Run: python -m spacy download de_core_news_sm
+Error: 1 model(s) not ready; each line marked 'problem' under Model preflight says how to fix it
+```
+
+Plain `stel compile` does not run it, so it never imports spaCy or another
+extra; the check needs the extra installed.
 
 A separately packaged provider registers through the `stel.nlp_providers.v1`
 entry-point group (the entry-point name is the provider name; the target is an
@@ -6133,7 +6297,8 @@ python -m spacy download en_core_web_sm
 ```
 
 Without the model, calls into `redact_pii` raise a clear `PIIError` pointing
-at this command.
+at this command. stel never downloads or installs the model itself, so a run
+that is offline or locked down fails the same way.
 
 For a customer-facing relation, use an allow-list projection:
 
@@ -6158,49 +6323,6 @@ set. `keep_fields` and `drop_fields` are mutually exclusive, and unknown
 projection fields fail loudly. Other upstream columns are otherwise retained,
 so use `keep_fields` for a relation that must exclude names, email addresses,
 or other sensitive source columns.
-
-## Classic text and document ML
-
-Classic ML is a first-class stel lane alongside LLM/RAG work. The `ml:`
-model block executes deterministic text/document workflows and persists their
-artifacts; shipped providers cover Count/TF-IDF/hashing features and Naive
-Bayes classification. Additional regression, clustering, topic-model, and NLP
-providers remain roadmap work.
-
-`ml:` scores locally only; it has no remote-endpoint provider. To use a model
-deployed elsewhere, serve it behind an OpenAI-compatible API and use `vllm`, or call
-it from a Python transform (see [ADR-0054](adr/0054-ml-scores-locally-a-remote-scorer-is-not-yet-an-ml-provider.md)).
-
-```yaml
-- name: ticket_tfidf
-  depends_on: [ref('raw_tickets')]
-  ml:
-    task: features
-    mode: fit_transform
-    provider: builtin.tfidf
-    text_field: body
-    artifact:
-      path: target/artifacts/ticket_tfidf
-    metrics: [vocabulary_size]
-    options:
-      ngram_range: [1, 2]
-      max_features: 50000
-```
-
-Executable feature providers are `builtin.count`, `builtin.tfidf`, and
-`builtin.hashing`. They write long-form sparse feature tables with stable
-`row_id`, `term`, `term_index`, `count`, `tf`, `idf`, `tfidf`, and `value`
-columns where applicable. Fitted vocabulary providers persist
-`target/artifacts/<model>/metadata.json` plus `vocabulary.json`; hashing is
-stateless and persists metadata only.
-
-Common options include `analyzer: word | char | char_wb`, `ngram_range`,
-`min_df`, `max_df`, `max_features`, `stop_words`, `binary`, `n_features`, and
-`alternate_sign`. See `docs/classic-ml.md` for the full design contract.
-
-The first supervised provider is `builtin.naive_bayes`, which trains a
-deterministic text classifier from `text_field` and `label_field`, persists a
-model artifact, and materializes prediction rows with scores/probabilities.
 
 ## Classification eval models
 
@@ -7317,8 +7439,8 @@ all five tools: `logged_at`, `tool`, `request_id`, `client_name`,
 `target_id`, `mode`, `query_fingerprint`, `requested_limit`,
 `candidate_limit`, `filters`, `result_count`, `zero_results`,
 `returned_chunk_ids`, `top_score`, `served_generation`, `served_degraded`,
-`served_safe_error_code`, `phase_ms`, `elapsed_ms`, `error_code`. Written
-**after** authorization and policy
+`served_safe_error_code`, `phase_ms`, `elapsed_ms`, `error_code`, `scope`,
+`group_model`, `group_result_count`, `group_error_code`. Written **after** authorization and policy
 filtering, so a row reflects what the caller was allowed to see — a log of
 pre-filter hits would leak the existence of documents the principal cannot
 read — and a denied request logs nothing. A refused request that is logged
@@ -7390,6 +7512,27 @@ after authorization, so a request refused there leaves no row at all and the
 log cannot be used to probe which models exist. Every code that *is* logged
 describes what the server did rather than what the caller was allowed to see.
 
+`scope`, `group_model`, `group_result_count` and `group_error_code` are for a
+personal server that [reads its group's
+too](mcp.md#one-server-that-reads-the-group-too) (issue #1020), and are null on
+any other. **Every other column describes this server's own retrieval**, so:
+
+| Call | `scope` | Group columns | The rest of the row |
+|---|---|---|---|
+| A search that named no `group_model`, or any other call on this project | `personal` | null | as above |
+| A merged search | `personal` | The model asked, and the hits the group answered with or the code it failed with | the personal half, exactly as if it had been searched alone |
+| A call with `scope: group` | `group` | The same | What was asked (mode, limits, fingerprint, filters); `model_name`, `target_id`, `result_count`, `zero_results`, `elapsed_ms` and `error_code` are null |
+
+So a group that found nothing is never a zero-result question for your index,
+and `model_name` never counts a group model with one of yours that has the same
+name. `error_code` is a refusal by this server and `group_error_code` one by
+the group or on the way to it. The latter may be `missing_principal` or
+`not_found_or_denied`: it is the group's answer to you, in your own log. A group
+half left out for size or time is a `group_error_code` as well. Nothing else
+from the group is logged: no id, text or message. The four columns are added to
+an existing log relation by the first write after an upgrade, as null on the
+rows already there.
+
 **Rows are batched off the request path.** A served query hands its row to an
 in-process buffer and returns; a background thread writes whole batches,
 flushing after `flush_max_rows` rows or `flush_interval_seconds`, whichever
@@ -7455,6 +7598,16 @@ and the file paths named by file-bearing arguments become per-exchange
 `files_touched`, the corpus's best search filter. Sidechain (subagent) and
 meta records, and Codex instruction/environment messages, never land.
 
+Claude Code also writes some output as an ordinary user turn, and that is
+dropped too (issue #972): a `!` shell command and its output
+(`<bash-input>`, `<bash-stdout>`, `<bash-stderr>`), a slash command's output
+(`<local-command-stdout>`, `<local-command-stderr>`), a background task's or
+subagent's completion notice (`<task-notification>`), and the summary
+compaction writes (a record flagged `isCompactSummary`). Everything from
+the first wrapper's opening tag to the last wrapper's closing tag goes, to
+the end of the text if none is closed, so output that prints a closing tag
+cannot end its wrapper early; words a prompt types before and after are kept.
+
 **stel's own MCP calls are the one exception** (issue #380). A
 `search_context` call against stel's server carries the retrieval judgment
 the feedback loop is built on, so each one lands in the exchange's
@@ -7464,7 +7617,10 @@ call returned nothing, and which of the returned ids the assistant went on to
 name in the prose that followed. A call that *failed* records its MCP
 `error_code` and is never marked `zero_results`: a denied or timed-out search
 returned nothing because it failed, and counting it as an empty retrieval
-would corrupt the zero-result rate this corpus exists to measure. The result body itself is still dropped, and
+would corrupt the zero-result rate this corpus exists to measure. Only values
+shaped like stel's own are copied out: an id that is not 32 lowercase hex
+characters is dropped, and an error code that is not one of stel's MCP error
+codes lands as `unknown`. The result body itself is still dropped, and
 the fingerprint uses the same function and domain as the MCP query log, so a
 transcript row joins directly to a served-side log row.
 
@@ -7472,15 +7628,123 @@ Recognition keys on the response's own `mcp_context/v2` marker rather than on
 the MCP server's name, which is operator-chosen in client configuration: a
 tool named like stel's that answers something else is not treated as one.
 Query *text* stays out unless `--capture-context-queries` is passed, the same
-separate opt-in `capture_query_text` is for the query log. Documents carrying
-`context_calls` declare `transcript/v1.1`; the field is additive and `v1`
-documents remain valid.
+separate opt-in `capture_query_text` is for the query log.
+
+**Each returned id carries a scope** (issue #1017): `personal`, `group` or
+`unknown`. `returned_context_scopes` and `returned_chunk_scopes` line up with
+`returned_context_ids` and `returned_chunk_ids`, one scope per id. The value is
+the response's own `scope` label (ADR-0082). A server that [reads its group's
+too](mcp.md#one-server-that-reads-the-group-too) sends it on every answer; one
+with no group server attached never does, and neither did any server before that
+release. A label that is missing, null or anything else is recorded as
+`unknown`. Treat an `unknown` id as one that may be the group's.
+
+**Calls that read context without searching land in `context_reads`**, apart
+from `context_calls`, so they are never judged as retrievals:
+
+| Tool | Why it is recorded |
+|---|---|
+| `get_document` | Returns a document's text. The ids asked for land as `requested_document_id` and `requested_document_version_id`, null if they were not stel ids |
+| `get_context_lineage` | Returns a record's source, citation and entities |
+| `get_entity_neighbors` | Returns entities, relations and the citations behind them |
+| `search_context` | Only when its result could not be read, so it cannot be a `context_calls` entry |
+
+Each entry has the tool, the model, the returned document, version, context and
+chunk ids, one `scope` for all of them (these responses carry one label), and
+the `error_code` of a failed call. No text, title, attribute or search term
+lands. `list_context_models` returns no context id and is not recorded.
+
+`ids_status`, on both kinds of entry, says whether the record can be relied on
+to name everything the call returned:
+
+| `ids_status` | Meaning |
+|---|---|
+| `complete` | Every returned id is listed. A failed call that returned nothing is complete |
+| `partial` | Something came back whose id was missing or not a stel id |
+| `unreadable` | There was a result, but not a whole stel response: cut short, saved to a file by the harness, or a plain-text error |
+| `no_result` | The transcript holds no result for the call |
+
+An unreadable or missing result has no contract marker, so such a call is
+recorded on its tool name, unless its arguments or its result's own
+`schema_version` show it was another server's tool. A same-named tool from
+another server can therefore appear as `unreadable`.
+
+Two kinds of read leave no entry. A subagent's calls are not in the record,
+because sidechain records never land; the tool that started it is still in
+`tools_used`. Neither is anything read before the first prompt.
+
+These fields make the document `transcript/v1.2`. The change is additive: `v1`
+and `v1.1` documents remain valid, and there `context_reads`, `ids_status` and
+the scopes are null, meaning not recorded. An empty `context_reads` means the
+exchange made no such call.
+
+**Each document records its repository and workflows** (issue #1038), so a sharing
+rule (ADR-0083) can match a session by `repo` and `workflow`.
+
+`repository.identity` is a lowercase host and path, such as
+`github.com/acme/platform`. The HTTPS and SSH remotes of one repository give
+the same value (`https://github.com/acme/platform.git`,
+`git@github.com:acme/platform.git` and `ssh://git@github.com:22/acme/platform`
+all do). Any user, password, token and port in the remote URL is dropped before
+the value exists, and the URL itself never lands. A remote that is not a plain
+host and path, such as a local path or a URL with a query string, is
+`unrecognized_remote` rather than stored as written.
+
+`repository.source` says how the value was obtained:
+
+| `source` | Where it came from |
+|---|---|
+| `transcript` | The remote Codex recorded in `session_meta` when the session started |
+| `checkout` | The git config of the session's working directory, read when the transcript was converted. A Claude Code transcript records no remote, so this is the only source for it. It describes the directory as it is now: one moved, deleted or re-pointed since gives a different answer |
+
+The checkout read parses the repository's own `config` file, following a
+worktree's `.git` file to it, and runs no git command, since the directory is
+named by the transcript. It does not apply global config, `include` files or
+`insteadOf` rewrites. With several remotes it takes `origin`, so a fork's
+checkout records the fork.
+
+`identity` is set only when `repository.status` is `known`. Every other status
+is unknown, and a rule that matches on the repository treats it as possibly
+any repository:
+
+| `status` | Meaning |
+|---|---|
+| `known` | `identity` is set |
+| `no_directory` | The transcript records no working directory; `source` is null |
+| `missing_directory` | The directory no longer exists, or is not an absolute path on this machine |
+| `not_a_repository` | The directory is in no git checkout |
+| `no_remote` | The checkout, or Codex's record, has no remote |
+| `several_remotes` | Several remotes and none is `origin` |
+| `unrecognized_remote` | The remote is not a plain host and path |
+| `unreadable` | The git config could not be read, is a symlink, or includes another file that may hold the remote |
+| `several_repositories` | The session's working directories do not all give the same answer, including when one of them can no longer be read |
+
+`workflows` lists what the session ran, each kind and name once, with the
+`exchange_ordinal` it first appeared in:
+
+| `kind` | Claude Code | Codex |
+|---|---|---|
+| `scheduled` | A scheduled task's prompt, `<scheduled-task name="...">`; its local `file` path is not kept | An automation's session (`thread_source: automation`), named by the prompt's `Automation ID` |
+| `slash_command` | A prompt that opens with `<command-name>`. A skill the person runs by its slash name lands here: the transcript does not tell the two apart. The command's arguments are not kept | Not shown in rollouts |
+| `skill` | The agent loading a skill with the `Skill` tool | Not shown in rollouts |
+
+A `name` that is not a plain identifier (letters, digits, `:`, `.`, `_` and `-`)
+is null: the workflow ran, under an unknown name. An empty `workflows` means
+the transcript showed none. A Codex rollout without `thread_source` cannot show
+an automation, so its `workflows` is null rather than empty.
+
+These fields make the document `transcript/v1.3`. `v1` to `v1.2` documents
+remain valid, with `repository` and `workflows` null, meaning not recorded.
 
 `sync` skips any transcript modified within `--min-idle-seconds`
 (default 300): that file is a live session, and its sealed exchanges land on
 a later pass. Landing writes are atomic and named `{harness}-{session_id}.json`,
 so a grown session rewrites exactly one document and content-hash-based
-extraction reprocesses only it. Both parsers are tolerant by contract —
+extraction reprocesses only it. The session id is read from inside the
+transcript, so it must be a plain identifier (letters, digits, `-` and `_`, at
+most 128 characters; both harnesses write UUIDs): `convert` refuses any other
+with an error naming the file, and `sync` skips that file, lists it on stderr
+and carries on with the rest. Both parsers are tolerant by contract —
 unknown record types and torn tail lines skip rather than fail, since neither
 harness versions its transcript format.
 
@@ -7494,7 +7758,7 @@ deterministic embeddings → a governed search index with `harness`,
 
 `stel.transcripts.transforms.retrieval_judgments` turns the captured context
 calls into one candidate row per returned id (#329 phase 3, issue #380). Point
-it at the model holding `transcript/v1.1` rows:
+it at the model holding `transcript/v1.1` (or later) rows:
 
 ```yaml
 transform:
@@ -7680,7 +7944,7 @@ run results under `target-path`:
   with no `run_finished`; `pid` and `host` let a reader on the same machine
   show whether the writer is still alive, for display only (ADR-0019). The
   newest 20 files are kept (the oldest is removed when a new one is created),
-  `stel clean` removes them, and a file is created only once a run actually
+  and are what `stel ui`'s run history shows, `stel clean` removes them, and a file is created only once a run actually
   starts, so a command refused by validation leaves none. A write failure
   stops the file with one warning and never fails the run. The default stderr
   ledger is unchanged (there is no "started" line). A new key on an event is
@@ -7748,13 +8012,15 @@ run results under `target-path`:
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
 - **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
-  8765; `--port` and `--sentences` are the only options), served through the same `stel.loopback` core
+  8765; `--port`, `--sentences` and `--previews` are the only options), served through the same `stel.loopback` core
   as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
+  `/history.html` and `/runs/<invocation_id>.html` (past runs, below),
   `/plan.html` (`plan.json`) and `/pending.html` (`pending.json`); the docs
   templates are reused. JSON endpoints, each requiring `Sec-Fetch-Site: same-origin`:
   `/api/status`, `/api/project`, `/api/models`, `/api/models/<name>`,
-  `/api/lineage`, `/api/run`, `/api/plan`, `/api/pending`, `/api/star_maps`,
+  `/api/lineage`, `/api/run`, `/api/runs`, `/api/runs/<invocation_id>`,
+  `/api/plan`, `/api/pending`, `/api/star_maps`,
   `/api/star_maps/<name>` (the bundle). A page whose artifact
   has not been written shows which command writes it, and an endpoint answers 404.
   Pages poll `/api/status` every two seconds and reload when an artifact's
@@ -7793,6 +8059,44 @@ run results under `target-path`:
   exported before this flag existed ask the old root paths: re-run
   `stel concept-cloud` to get the button in the UI (ADR-0079).
 
+  **`stel ui --previews`** adds a "Sample rows" section to each model page: the
+  model's column names and types and up to 20 of its rows, in no particular
+  order. It is off by default, and without it the section says how to turn it
+  on and nothing connects to the warehouse. With it, the profile (`--target`,
+  `--profiles-dir`) is resolved at startup, and each model page view reads
+  through the profile's adapter: a zero-row schema probe, then one `SELECT`
+  of the shown columns with a `LIMIT`, on a connection opened for the read
+  and closed after it, creating no schema or state (ADR-0086). The rules:
+
+  - **Withheld columns are never selected.** For a `redact_pii` model, only its
+    `keep_fields` may be read, and never its raw `text_field` beside a redacted
+    `output_field` (even with `retain_input_text: true`), an `entities_field`
+    holding raw matches (`include_raw_text: true`) or a `drop_fields` column.
+    The page names what it withheld. Nothing else declares a withheld column:
+    a model that carries a raw sensitive column through shows it, so project
+    or drop it in the model itself.
+  - **Capped and escaped.** At most 20 rows, 50 columns (the rest are counted,
+    not read) and 200 characters a cell (cut with `…`); `null` and binary
+    values are labelled, never rendered. Every value is HTML-escaped, and no
+    script touches it. Row values are never logged or written to `target/`.
+  - **Read only for the operator's own page loads.** A request whose
+    `Sec-Fetch-Site` is `same-origin` (a link in the UI) or `none` (the address
+    typed in) reads; any other, a page on another site included, gets the
+    model page without a read.
+  - **Read once per change.** A model's preview is kept until an artifact
+    under `target/` changes, so the page's reloads during a run do not query
+    again.
+  - **Where it does not work.** A search index has no warehouse table to
+    preview. An adapter without table reads (Snowflake today) shows that
+    previews are not supported on it, and connects nothing. A table that does
+    not exist yet says to run `stel run`. On DuckDB a preview needs the file:
+    while a run holds it the section shows the adapter's "held by another
+    process" message, and a `stel run` started at the same instant as a preview
+    can be refused the same way. On BigQuery the query bills the shown
+    columns' bytes despite the `LIMIT`; the profile's `maximum_bytes_billed`
+    applies. A failure shows the adapter's own message, or only the
+    exception's type for a native error.
+
   `/live.html` (and `/api/live`) follows the newest file under `target/runs/`,
   so a `stel run` or `stel build` started in another terminal shows up without a
   reload: each model's status, elapsed time and progress, and how many are
@@ -7805,8 +8109,33 @@ run results under `target-path`:
   nothing acts on it, a reused pid or a hostname shared by two containers can
   mislead it, and under
   `run --watch` a failed re-run stays "running" while the watcher lives. Lines
-  that do not parse are skipped and counted, and a half-written last line is
-  left for the next poll.
+  that do not parse are skipped and counted, a half-written last line is
+  left for the next poll, and a line over 1 MiB is dropped and counted. Each
+  poll reads only what was appended since the last one, so following a long run
+  costs the same every two seconds however large its file has grown; a file
+  truncated or rewritten under the same name is read again from the start. A
+  number in an event that is negative or too large for a float is shown as
+  missing. A malformed artifact, the live file included, answers an error
+  page, never a dropped connection or a traceback.
+
+  `/history.html` (and `/api/runs`) lists past runs, newest first, one row per
+  run-event file kept under `target/runs/`: start time, command, target,
+  outcome (`succeeded`, `failed`, or for a run with no `run_finished` the live
+  page's running / stopped without finishing / not finished), duration, and
+  models built, failed and skipped (the run's own `run_finished` counts, or
+  for an unfinished run the models' last statuses). Each row opens
+  `/runs/<invocation_id>.html` (and `/api/runs/<invocation_id>`), the same view
+  as the live page for that run; it refetches itself only while the run may
+  still be going. The history is the event files and nothing else, so it is
+  bounded the same way: the newest 20 runs (`run` and `build`, each re-run of
+  `run --watch` included), the oldest removed when a new run starts, all of
+  them removed by `stel clean`; the UI writes nothing of its own, and reads at
+  most the newest 20 files even if more were placed there. A run is named by the
+  32 hex digits in its file's name, never by the text inside the file, and
+  every field is escaped. The page reads no warehouse, so it does not show runs
+  older than the kept files or runs recorded only in the warehouse run log;
+  those are the opt-in warehouse pages, not yet built (ALE-1012). It does not
+  reload when a new run starts: reload it, or watch `/live.html`.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on
@@ -7815,42 +8144,6 @@ stel tables are dbt sources, they wire natively into the `dagster-dbt`
 integration — see
 [`docs/orchestration-dagster.md`](orchestration-dagster.md) (use
 `emit-dbt-sources --dagster-meta` to pin the Dagster asset keys).
-
-## Memory and corpus size
-
-stel targets a bounded-memory contract: for every model kind, peak memory
-follows the flush window, the per-parent unit, and the number of distinct keys
-— never the corpus in bytes. The intent is that corpus size is bounded by
-warehouse capacity rather than process memory.
-
-Size the key term when you size a container. Chunk and embed no longer hold a
-key set to reconcile deletions: the warehouse evaluates the anti-join and
-yields only the keys to delete, one bounded page at a time, so an unchanged
-corpus surfaces nothing and emptying the upstream entirely still costs a page
-rather than the corpus. The exception is an `id_field` whose type the engine
-does not cast to text identically to Python — booleans, floats, temporals —
-which reconcile in Python instead and do hold the id domain, because a
-mismatched comparison there would report every row as removed and delete it.
-Use a string or integer id to stay on the bounded path. What remains of the key term is the
-incremental state a stage compares fingerprints against, and — on a resuming
-embed — the map from state key to the target's typed id, which exists because a
-state key is a string and the id column need not be. Both scale with row count
-rather than row width, which is what makes a large corpus finish at all, but
-neither is constant.
-
-It holds today for extraction, transform (incremental), chunk, embed, and
-search publication. It does **not** yet hold for `llm:`
-([#424](https://github.com/C00ldudeNoonan/constellations/issues/424)), which
-still reads its whole upstream and its whole existing target — so size that one
-against your corpus until it lands. Some stages read whole tables by contract and always will:
-classic ML training fits a single matrix, a transform full refresh needs every
-parent, and `concept-cloud` builds one artifact from several models at once.
-
-The invariant, what it costs a stage to hold it, and what enforces it are in
-[`docs/architecture/bounded-memory.md`](architecture/bounded-memory.md).
-
-On DuckDB, remember that the engine sizes its own buffer pool separately — see
-[Bounding DuckDB's memory](#bounding-duckdbs-memory).
 
 ## Benchmarks
 
@@ -7895,31 +8188,21 @@ src/stel/
 
 ## Roadmap
 
-The live plan is maintained in GitHub issues tagged
-[`roadmap`](https://github.com/C00ldudeNoonan/constellations/issues?q=is%3Aissue+label%3Aroadmap).
-Already shipped: the warehouse adapter seam, DuckDB and
-BigQuery, GCS sources, recursive/token chunk models, layout-preserving HTML/PDF
-metadata, PII redaction, the first classic-ML providers, and search indexes
-stored in DuckDB or LanceDB.
+The backlog is kept in Linear. Each piece of work gets a GitHub issue when it
+starts, so [open issues](https://github.com/C00ldudeNoonan/constellations/issues)
+show what is in flight, and the
+[changelog](https://github.com/C00ldudeNoonan/constellations/blob/master/CHANGELOG.md)
+shows what has shipped.
 
-Active platform work is limited to DuckDB/MotherDuck, BigQuery/GCP, and
-Snowflake. LanceDB remains the reference retrieval store; additional hosted
-retrieval adapters and unrelated warehouse/provider integrations are not on
-the current roadmap. Retrieval evaluation remains active work. Incremental
-state stays adapter-owned. Rust, PyO3, and Metaxy remain explicitly deferred.
+The scope new work stays inside:
 
-The accepted [semantic retrieval architecture](architecture/semantic-retrieval.md)
-defines the `search:` DAG resource, `RetrievalStore` boundary, typed filters,
-incremental publication state, and serving-resource artifacts. The local
-LanceDB publication and portable Python/`stel search` query surfaces ship
-with generation-fenced readiness, publish/query leases, explicit recovery,
-governed policy-prefilter queries (issue #152), and bounded paged
-publication-state reconciliation (issue #153) inside their documented
-single-host boundary. Atomic full replacement and distributed-store fencing
-remain unsupported and fail closed; no hosted retrieval adapter is currently
-planned.
+- **Warehouses:** DuckDB and MotherDuck, BigQuery, and
+  [Snowflake](https://github.com/C00ldudeNoonan/constellations/issues/187).
+  Other warehouses are not planned.
+- **Retrieval:** LanceDB is the reference store, beside the DuckDB store. No
+  hosted retrieval adapter is planned.
+- **Language:** Python only. Rust and PyO3 are out of scope.
 
-The versioned [agent context contract](architecture/agent-context-v1.md)
-defines the document registry, chunk, and dbt-entity link grains used to carry
-bitemporal validity, policy, freshness, provenance, and exact citations from
-warehouse models into governed retrieval projections.
+Two accepted designs set the direction for serving: the
+[semantic retrieval architecture](architecture/semantic-retrieval.md) and the
+[agent context contract](architecture/agent-context-v1.md).

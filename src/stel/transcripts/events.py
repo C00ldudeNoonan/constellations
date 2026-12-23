@@ -6,11 +6,22 @@ exchange assembly, reduction accounting, and markdown rendering happen once in
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .contract import Harness
+from .contract import (
+    WORKFLOW_NAME_PATTERN,
+    ContextScope,
+    ContextTool,
+    Harness,
+    IdsStatus,
+    TranscriptRepository,
+    WorkflowKind,
+)
+
+_WORKFLOW_NAME = re.compile(WORKFLOW_NAME_PATTERN)
 
 
 @dataclass(frozen=True)
@@ -52,6 +63,28 @@ class ContextCall:
     # not an empty one: conflating them would poison the zero-result rate,
     # which is the cheapest retrieval-quality signal there is (Codex review).
     error_code: str | None
+    # Aligned with the id tuple each is named for.
+    returned_context_scopes: tuple[ContextScope, ...]
+    returned_chunk_scopes: tuple[ContextScope, ...]
+    ids_status: IdsStatus
+
+
+@dataclass(frozen=True)
+class ContextRead:
+    """The reduced record of a stel call that is not a retrieval to judge
+    (issue #1017); see `contract.TranscriptContextRead`, its landing shape."""
+
+    tool: ContextTool
+    model: str | None
+    requested_document_id: str | None
+    requested_document_version_id: str | None
+    returned_document_ids: tuple[str, ...]
+    returned_document_version_ids: tuple[str, ...]
+    returned_context_ids: tuple[str, ...]
+    returned_chunk_ids: tuple[str, ...]
+    scope: ContextScope
+    ids_status: IdsStatus
+    error_code: str | None
 
 
 @dataclass(frozen=True)
@@ -60,8 +93,8 @@ class ToolCall:
     bodies — only the fingerprint, the file paths named by known file-bearing
     argument keys, and the outcome accounting.
 
-    `context` is the one exception: a stel `search_context` call also carries
-    the reduced retrieval record (issue #380).
+    `context` is the one exception: a call to one of stel's context tools also
+    carries its reduced record (issues #380 and #1017).
     """
 
     name: str
@@ -71,10 +104,21 @@ class ToolCall:
     ok: bool | None
     result_bytes: int | None
     timestamp: datetime | None
-    context: ContextCall | None = None
+    context: ContextCall | ContextRead | None = None
 
 
-SessionEvent = UserTurn | AssistantProse | ToolCall
+@dataclass(frozen=True)
+class WorkflowStart:
+    """A workflow the session ran (issue #1038); see
+    `contract.TranscriptWorkflow`. `name` is None when the transcript named it
+    with something other than a plain identifier."""
+
+    kind: WorkflowKind
+    name: str | None
+    timestamp: datetime | None
+
+
+SessionEvent = UserTurn | AssistantProse | ToolCall | WorkflowStart
 
 
 @dataclass(frozen=True)
@@ -85,6 +129,22 @@ class ParsedSession:
     project_path: str | None
     git_branch: str | None
     events: tuple[SessionEvent, ...]
+    # Every distinct working directory the transcript records, in order of
+    # first appearance; the repository is read from these when the transcript
+    # did not record one itself (issue #1038).
+    directories: tuple[str, ...]
+    # The repository as the harness recorded it, or None when it recorded
+    # none (Claude Code never does).
+    repository: TranscriptRepository | None
+    # False when this transcript's format cannot show a workflow, so finding
+    # none would not mean there was none.
+    records_workflows: bool
+
+
+def workflow_name(raw: str) -> str | None:
+    """`raw` as a workflow name, or None when it is not a plain identifier."""
+    name = raw.strip().removeprefix("/")
+    return name if _WORKFLOW_NAME.fullmatch(name) else None
 
 
 # Tool-argument keys that name a file being read or written. Deterministic

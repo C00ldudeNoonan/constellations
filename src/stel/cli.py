@@ -300,8 +300,18 @@ def cli(
 
 @cli.command()
 @_project_context_options
+@click.option(
+    "--check-models",
+    is_flag=True,
+    default=False,
+    help=(
+        "Also check that every model a transform will load (each NLP route's "
+        "spaCy model) is installed and reports the expected language, without "
+        "loading it. Imports the optional extras plain compile does not."
+    ),
+)
 @click.pass_context
-def compile(ctx: click.Context) -> None:
+def compile(ctx: click.Context, check_models: bool) -> None:
     """Parse YAML, validate DAG, write target/manifest.json."""
     from .adapters import create_adapter
     from .cli_services.context import (
@@ -354,6 +364,42 @@ def compile(ctx: click.Context) -> None:
     # Surface backend-related warnings (e.g. a missing LLM credential).
     for warning in _compile_warnings(project, models, project_dir, target, profiles_dir):
         click.echo(f"warning: {warning}", err=True)
+
+    if check_models:
+        _check_models_preflight(models, project_dir)
+
+
+def _check_models_preflight(models: list[ModelConfig], project_dir: Path) -> None:
+    """Ask each transform's `check_models` hook whether the models it will load
+    are installed (issue #1030, ALE-801). Explicit only: a hook may import an
+    optional extra, which plain compile must never do. Nothing is installed;
+    a missing model is reported with the command that installs it."""
+    from .cli_services.context import ConfigClickError
+    from .transforms.runner import transform_model_checks
+
+    click.echo("")
+    click.echo("Model preflight:")
+    problems = 0
+    checked = 0
+    for model in models:
+        transform = model.transform
+        if transform is None or transform.type != "python" or transform.module is None:
+            continue
+        for check in transform_model_checks(
+            transform.module, project_dir, transform.options
+        ):
+            checked += 1
+            line = f"model '{model.name}' {check.subject}"
+            click.echo(f"  {check.status:<9} {line}: {check.detail}")
+            if check.status == "problem":
+                problems += 1
+    if checked == 0:
+        click.echo("  no transform declares a model to check")
+    if problems:
+        raise ConfigClickError(
+            f"{problems} model(s) not ready; each line marked 'problem' "
+            "under Model preflight says how to fix it"
+        )
 
 
 def _compile_warnings(
@@ -1028,6 +1074,7 @@ def ls(
 
 
 def _ls_orphans(ctx: click.Context, project_dir: Path, *, output: str) -> None:
+    from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
     from .orphans import find_orphans, format_orphans
@@ -1039,6 +1086,8 @@ def _ls_orphans(ctx: click.Context, project_dir: Path, *, output: str) -> None:
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
+    except AdapterError as e:
+        raise click.ClickException(str(e)) from e
     if output == "json":
         click.echo(json.dumps(report.to_dict(), indent=2))
         return
@@ -1138,6 +1187,7 @@ def plan(
     target keeps a run log, what they cost. Reads only stel's own state table
     and run log: no source discovery, no provider call, no model table.
     """
+    from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
     from .cost_guard import project_cost
@@ -1169,7 +1219,7 @@ def plan(
             )
         except _CONFIG_ERRORS as e:
             raise ConfigClickError(str(e)) from e
-        except (SelectionError, PlanError) as e:
+        except (SelectionError, PlanError, AdapterError) as e:
             raise click.ClickException(str(e)) from e
         pending_artifact = write_pending_artifact(project_dir, report)
         if json_output:
@@ -1191,7 +1241,7 @@ def plan(
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
-    except (SelectionError, PlanError) as e:
+    except (SelectionError, PlanError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
     artifact = write_plan_artifact(project_dir, result)
     if json_output:
@@ -2002,6 +2052,7 @@ def test(
     state: Path | None,
 ) -> None:
     """Run schema tests against materialized tables."""
+    from .adapters import AdapterError
     from .checks import run_project_tests
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
@@ -2020,6 +2071,8 @@ def test(
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
+    except AdapterError as e:
+        raise click.ClickException(str(e)) from e
 
     if not results:
         click.echo("No tests defined.")
@@ -2122,6 +2175,7 @@ def eval_(
     search models (issue #137): recall/precision/hit-rate/MRR/NDCG@k against
     labeled queries, plus hard policy-filter assertions. Writes
     target-path/retrieval_eval.json."""
+    from .adapters import AdapterError
     from .cli_services.context import (
         CONFIG_ERRORS as _CONFIG_ERRORS,
     )
@@ -2179,7 +2233,7 @@ def eval_(
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
-    except RetrievalEvalError as e:
+    except (RetrievalEvalError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
 
     project, _sources, _models = _load(project_dir)
@@ -2261,6 +2315,7 @@ def _eval_compare(
     """`stel eval --compare` (issue #532): the per-model evaluation for every
     selected variant, then one comparison against the baseline. Exits 1 when
     any side fails, exactly as the plain form does for that side alone."""
+    from .adapters import AdapterError
     from .cli_services.context import (
         CONFIG_ERRORS as _CONFIG_ERRORS,
     )
@@ -2287,7 +2342,7 @@ def _eval_compare(
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
-    except RetrievalEvalError as e:
+    except (RetrievalEvalError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
 
     project, _sources, _models = _load(project_dir)
@@ -2408,6 +2463,23 @@ def codegen(
         raise ConfigClickError(str(e)) from e
     for path in written:
         click.echo(f"Wrote {path}")
+
+
+def _grant_ttl_seconds(
+    _ctx: click.Context, param: click.Parameter, value: str | None
+) -> float | None:
+    """`--grant-ttl-seconds` through the rule the gateway's
+    `STEL_MCP_GRANT_TTL_SECONDS` uses, so the two cannot disagree (issue
+    #1002): `click.FloatRange(min=1)` let `inf` and `nan` through."""
+    if value is None:
+        return None
+    # Lazy, like the rest of `mcp serve`: the MCP server is an optional extra.
+    from .mcp_server.grants import parse_grant_ttl_seconds
+
+    try:
+        return parse_grant_ttl_seconds(value, name="--grant-ttl-seconds")
+    except ValueError as error:
+        raise click.BadParameter(str(error), param=param) from error
 
 
 @cli.group()
@@ -2570,12 +2642,13 @@ def mcp() -> None:
 )
 @click.option(
     "--grant-ttl-seconds",
-    type=click.FloatRange(min=1.0),
+    type=str,
     default=None,
     show_default="60",
+    callback=_grant_ttl_seconds,
     help=(
-        "How long a subject's grants are cached. This is the ceiling on how "
-        "long a revoked grant keeps applying."
+        "How long a subject's grants are cached, from 1 to 3600 seconds. This "
+        "is the ceiling on how long a revoked grant keeps applying."
     ),
 )
 @click.option(
@@ -2635,7 +2708,6 @@ def mcp_serve(
 
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
-    from .interactive_auth import refuse_interactive_auth
     from .mcp_server.authorization import AuthorizationError
     from .mcp_server.catalog import ArtifactCatalogError
     from .mcp_server.deployment import (
@@ -2682,8 +2754,6 @@ def mcp_serve(
                 "warehouse identity a caller reads as is a reserved grant, so "
                 "there is nowhere to look it up without a grants relation."
             )
-        # Nobody can complete a browser sign-in for a served process (#365).
-        refuse_interactive_auth()
         if transport == "stdio":
             if trust_proxy_principal_headers:
                 raise ConfigClickError(
@@ -3330,19 +3400,31 @@ def docs_serve(ctx: click.Context, port: int) -> None:
         "writes a query-log row per click. Off by default."
     ),
 )
+@click.option(
+    "--previews",
+    is_flag=True,
+    help=(
+        "Show up to 20 sample rows and the column types on each model page. "
+        "Reads the warehouse through the profile's adapter, one bounded "
+        "SELECT per model page view, leaving out columns the model withholds. "
+        "Off by default."
+    ),
+)
 @_project_context_options
 @click.pass_context
-def ui(ctx: click.Context, port: int, sentences: bool) -> None:
+def ui(ctx: click.Context, port: int, sentences: bool, previews: bool) -> None:
     """Serve a read-only operator view of target/ on loopback. Ctrl-C to stop.
 
     Shows the project, models and lineage, the last run, the plan and the
     pending report from the artifacts under target/. It runs nothing and
-    opens no warehouse connection, unless `--sentences` is passed.
+    opens no warehouse connection, unless `--sentences` or `--previews` is
+    passed.
     """
     from .adapters import AdapterError
     from .cli_services.context import ConfigClickError
     from .config import ConfigError
     from .mcp_server.catalog import ArtifactCatalogError
+    from .profile import ProfileError
     from .ui import UiError, serve_ui
     project_dir: Path = ctx.obj["project_dir"]
     try:
@@ -3350,10 +3432,11 @@ def ui(ctx: click.Context, port: int, sentences: bool) -> None:
             project_dir,
             port=port,
             sentences=sentences,
+            previews=previews,
             target=ctx.obj["target"],
             profiles_dir=ctx.obj["profiles_dir"],
         )
-    except (ConfigError, AdapterError, ArtifactCatalogError) as e:
+    except (ConfigError, AdapterError, ArtifactCatalogError, ProfileError) as e:
         raise ConfigClickError(str(e)) from e
     except UiError as e:
         raise click.ClickException(str(e)) from e
@@ -4548,12 +4631,15 @@ def transcripts_convert(
 ) -> None:
     """Convert specific transcript files (assumed final, e.g. from a
     SessionEnd hook). The harness is detected per file."""
-    from .transcripts import convert_file
+    from .transcripts import InvalidSessionIdError, convert_file
 
     for path in paths:
-        landed = convert_file(
-            path, out_dir, capture_query=capture_context_queries
-        )
+        try:
+            landed = convert_file(
+                path, out_dir, capture_query=capture_context_queries
+            )
+        except InvalidSessionIdError as error:
+            raise click.ClickException(str(error)) from error
         if landed is None:
             raise click.ClickException(
                 f"Not a recognized agent transcript with conversation: {path}"
@@ -4611,7 +4697,7 @@ def transcripts_sync(
         sync_transcripts,
     )
 
-    written = sync_transcripts(
+    result = sync_transcripts(
         out_dir=out_dir,
         claude_dir=claude_dir if claude_dir is not None else default_claude_dir(),
         codex_dir=codex_dir if codex_dir is not None else default_codex_dir(),
@@ -4622,7 +4708,15 @@ def transcripts_sync(
         ),
         capture_query=capture_context_queries,
     )
-    click.echo(f"wrote {len(written)} transcript document(s) to {out_dir}")
+    click.echo(f"wrote {len(result.written)} transcript document(s) to {out_dir}")
+    if result.rejected:
+        click.echo(
+            f"skipped {len(result.rejected)} transcript(s) whose session id is not "
+            "a plain identifier:",
+            err=True,
+        )
+        for path in result.rejected:
+            click.echo(f"  {path}", err=True)
 
 
 @cli.command()

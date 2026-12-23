@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from stel.backends import get_backend
 
 
@@ -80,3 +82,29 @@ def test_markdown_warns_on_missing_projected_key(tmp_path: Path) -> None:
     )
     assert any("author" in w for w in result.warnings)
     assert result.fields["author"] is None
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "expected"),
+    [
+        ("when: 2026-12-01", {"when": "2026-12-01"}),
+        ("when: 2026-12-01 10:00:00.25", {"when": "2026-12-01T10:00:00.250000"}),
+        ("when: 2026-12-01T10:00:00Z", {"when": "2026-12-01T10:00:00+00:00"}),
+        ("when: 2026-12-01T10:00:00+02:00", {"when": "2026-12-01T10:00:00+02:00"}),
+        ("when: '2026-12-01 10:00:00'", {"when": "2026-12-01 10:00:00"}),
+        ("log: [{at: 2026-12-01}]", {"log": [{"at": "2026-12-01"}]}),
+        ("2026-12-01: {2026-12-02: x}", {"2026-12-01": {"2026-12-02": "x"}}),
+        ("a: 7\nb: 1.5\nc: true\nd: null", {"a": 7, "b": 1.5, "c": True, "d": None}),
+    ],
+    ids=["date", "naive", "utc", "offset", "quoted", "nested", "keys", "other-types-kept"],
+)
+def test_frontmatter_dates_are_iso_text(
+    tmp_path: Path, frontmatter: str, expected: dict[str, object]
+) -> None:
+    """Only dates and timestamps change type, at any depth (issue #997)."""
+    doc = _write(tmp_path / "p.md", f"---\n{frontmatter}\n---\nbody\n")
+
+    result = get_backend("markdown").extract(doc, {"include_body": False})
+
+    assert result.fields == expected
+    assert result.warnings == []

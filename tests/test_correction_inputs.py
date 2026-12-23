@@ -55,6 +55,9 @@ def _search(*, returned: tuple[str, ...], error_code: str | None = None) -> Tool
             cited_context_ids=(),
             zero_results=not returned,
             error_code=error_code,
+            returned_context_scopes=("unknown",) * len(returned),
+            returned_chunk_scopes=(),
+            ids_status="complete",
         ),
     )
 
@@ -67,6 +70,9 @@ def _session(*events: Any) -> ParsedSession:
         project_path=None,
         git_branch=None,
         events=tuple(events),
+        directories=(),
+        repository=None,
+        records_workflows=True,
     )
 
 

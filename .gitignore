@@ -45,3 +45,4 @@ examples/**/target/
 # The docs site build and its staged sources, ADR-0081.
 /site/
 /site-src/
+/mkdocs.site.yml

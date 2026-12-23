@@ -11,10 +11,39 @@ Reduction happens here because this is the last code that sees the raw file:
 tool results contribute only an error flag and a byte count, tool arguments
 only a fingerprint plus known file-bearing argument values, and thinking
 blocks are dropped entirely.
+
+Some output reaches the file as an ordinary user turn rather than as a tool
+result, so the same drop rule is applied to it by shape (issue #972). Each of
+these is dropped whole, wherever it appears in a user turn's text:
+
+* `<bash-input>`, `<bash-stdout>`, `<bash-stderr>`: a `!` shell command and
+  its output;
+* `<local-command-stdout>`, `<local-command-stderr>`: a slash command's
+  output;
+* `<task-notification>`: a background task's or subagent's completion, whose
+  summary and result are tool output.
+
+A record flagged `isCompactSummary` is dropped entirely: it is a
+model-written summary of the turns before it, tool output included.
+
+Workflows (issue #1038), as Claude Code writes them:
+
+* a scheduled task's prompt opens with `<scheduled-task name="..."
+  file="...">` and its record has `origin.subkind: scheduled-trigger`. Only
+  the name is kept; `file` is a local path;
+* a slash command's prompt opens with `<command-message>` and
+  `<command-name>/<name></command-name>`. Its `<command-args>` are not a
+  workflow name and are not read here;
+* the agent loading a skill is a `Skill` tool call whose `input.skill` names
+  it.
+
+The transcript records the working directory (`cwd`) but no git remote, so
+the repository is read from the checkout at conversion (see `repository`).
 """
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +56,41 @@ from .events import (
     SessionEvent,
     ToolCall,
     UserTurn,
+    WorkflowStart,
     file_arguments,
     parse_timestamp,
+    workflow_name,
 )
 
 HARNESS: Harness = "claude-code"
+
+# Wrappers whose content is shell, command or task output (see the module
+# docstring). The drop runs from the first opening tag to the *last* closing
+# tag: the output inside is arbitrary text, and output that prints a closing
+# tag itself (a grep over transcripts, a subagent quoting one) must not end its
+# wrapper early and leak the rest. With no closing tag the drop runs to the end
+# of the text: a torn record must not leak the output it was cut from.
+_OUTPUT_WRAPPERS = (
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "local-command-stdout",
+    "local-command-stderr",
+    "task-notification",
+)
+_OUTPUT_OPEN = re.compile(r"<(?:" + "|".join(_OUTPUT_WRAPPERS) + r")>")
+_OUTPUT_CLOSE = re.compile(r"</(?:" + "|".join(_OUTPUT_WRAPPERS) + r")>")
+
+# Harness-injected reminders can precede a scheduled task's own tag.
+_LEADING_REMINDERS = re.compile(r"^(?:\s*<system-reminder>.*?</system-reminder>)*\s*", re.S)
+_SCHEDULED_TAG = re.compile(r"<scheduled-task\b([^>]*)>")
+_SCHEDULED_NAME = re.compile(r'\bname="([^"]*)"')
+_COMMAND = re.compile(
+    r"^\s*(?:<command-message>[^<]*</command-message>\s*)?"
+    r"<command-name>([^<]*)</command-name>"
+)
+_SCHEDULED_SUBKIND = "scheduled-trigger"
+_SKILL_TOOL = "Skill"
 
 
 def parse_claude_code(
@@ -42,18 +101,26 @@ def parse_claude_code(
     session_id: str | None = None
     project_path: str | None = None
     git_branch: str | None = None
+    directories: list[str] = []
     results = _tool_results(entries)
     events: list[SessionEvent] = []
     for entry in entries:
         kind = entry.get("type")
         if kind not in ("user", "assistant"):
             continue
-        if entry.get("isSidechain") or entry.get("isMeta"):
+        if (
+            entry.get("isSidechain")
+            or entry.get("isMeta")
+            or entry.get("isCompactSummary")
+        ):
             continue
         if session_id is None and isinstance(entry.get("sessionId"), str):
             session_id = entry["sessionId"]
-        if project_path is None and isinstance(entry.get("cwd"), str):
-            project_path = entry["cwd"]
+        cwd = entry.get("cwd")
+        if isinstance(cwd, str) and cwd and cwd not in directories:
+            directories.append(cwd)
+        if project_path is None and isinstance(cwd, str):
+            project_path = cwd
         if git_branch is None and isinstance(entry.get("gitBranch"), str):
             git_branch = entry["gitBranch"]
         timestamp = parse_timestamp(entry.get("timestamp"))
@@ -65,6 +132,9 @@ def parse_claude_code(
             text = _user_text(content)
             if text:
                 events.append(UserTurn(text=text, timestamp=timestamp))
+                workflow = _prompt_workflow(entry, content, timestamp)
+                if workflow is not None:
+                    events.append(workflow)
             continue
         events.extend(
             _assistant_events(
@@ -80,6 +150,51 @@ def parse_claude_code(
         project_path=project_path,
         git_branch=git_branch,
         events=tuple(events),
+        directories=tuple(directories),
+        repository=None,
+        records_workflows=True,
+    )
+
+
+def _prompt_workflow(
+    entry: dict[str, Any], content: Any, timestamp: Any
+) -> WorkflowStart | None:
+    """The scheduled task or slash command a user prompt opens with."""
+    text = _raw_text(content)
+    origin = entry.get("origin")
+    scheduled_trigger = (
+        isinstance(origin, dict) and origin.get("subkind") == _SCHEDULED_SUBKIND
+    )
+    body = _LEADING_REMINDERS.sub("", text, count=1)
+    tag = _SCHEDULED_TAG.match(body)
+    if scheduled_trigger or tag is not None:
+        if tag is None:
+            tag = _SCHEDULED_TAG.search(text)
+        name = _SCHEDULED_NAME.search(tag.group(1)) if tag is not None else None
+        return WorkflowStart(
+            kind="scheduled",
+            name=workflow_name(name.group(1)) if name is not None else None,
+            timestamp=timestamp,
+        )
+    command = _COMMAND.match(text)
+    if command is not None:
+        return WorkflowStart(
+            kind="slash_command", name=workflow_name(command.group(1)), timestamp=timestamp
+        )
+    return None
+
+
+def _raw_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n\n".join(
+        block["text"]
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
     )
 
 
@@ -145,17 +260,16 @@ def _content_bytes(content: Any) -> int:
 def _user_text(content: Any) -> str | None:
     """The prompt text of a real user turn; None for tool-result carriers."""
     if isinstance(content, str):
-        stripped = content.strip()
-        return stripped or None
+        return _without_output(content) or None
     if not isinstance(content, list):
         return None
     texts = [
-        block["text"].strip()
+        text
         for block in content
         if isinstance(block, dict)
         and block.get("type") == "text"
         and isinstance(block.get("text"), str)
-        and block["text"].strip()
+        and (text := _without_output(block["text"]))
     ]
     if any(
         isinstance(block, dict) and block.get("type") == "tool_result"
@@ -163,6 +277,17 @@ def _user_text(content: Any) -> str | None:
     ):
         return None
     return "\n\n".join(texts) or None
+
+
+def _without_output(text: str) -> str:
+    """`text` with every shell, command and task output wrapper removed."""
+    opening = _OUTPUT_OPEN.search(text)
+    if opening is None:
+        return text.strip()
+    end = len(text)
+    for closing in _OUTPUT_CLOSE.finditer(text, opening.end()):
+        end = closing.end()
+    return (text[: opening.start()] + text[end:]).strip()
 
 
 def _assistant_events(
@@ -195,6 +320,15 @@ def _assistant_events(
             payload: Any = None
             if isinstance(use_id, str) and use_id in results:
                 ok, result_bytes, payload = results[use_id]
+            if name == _SKILL_TOOL:
+                skill = args_dict.get("skill")
+                events.append(
+                    WorkflowStart(
+                        kind="skill",
+                        name=workflow_name(skill) if isinstance(skill, str) else None,
+                        timestamp=timestamp,
+                    )
+                )
             events.append(
                 ToolCall(
                     name=name,

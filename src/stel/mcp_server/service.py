@@ -66,6 +66,7 @@ from .contracts import (
     ContextEntity,
     ContextInterval,
     ContextLineageRecord,
+    ContextScope,
     DocumentChunk,
     DocumentSource,
     EntityEdge,
@@ -84,12 +85,14 @@ from .contracts import (
     ListContextModelsResponse,
     MatchedTerm,
     MCPErrorCode,
+    ScopeReport,
     SearchContextRequest,
     SearchContextResponse,
     SearchContextResult,
     SearchDetail,
     ToolError,
 )
+from .federation import interleave
 from .grants import (
     DEFAULT_GRANT_TTL_SECONDS,
     GrantAuthorizationProvider,
@@ -108,6 +111,7 @@ from .repository import (
 )
 from .serving_state import freshness as serving_freshness
 from .serving_state import read_activations
+from .upstream import GroupContext, HttpGroupContext, UpstreamFailure
 
 
 class ContextServerSettings(BaseModel):
@@ -172,6 +176,11 @@ log = logging.getLogger(__name__)
 _UNLOGGED_ERROR_CODES = frozenset(
     {MCPErrorCode.MISSING_PRINCIPAL, MCPErrorCode.NOT_FOUND_OR_DENIED}
 )
+
+# Kept back from a merged search's group half, so that merging and serializing
+# after a group that used all of its time still beats the request's deadline.
+_MERGE_SECONDS = 1.0
+_MERGE_SHARE_OF_TIMEOUT = 0.1
 
 
 def _filters_json(
@@ -549,7 +558,9 @@ class ContextService:
         authorization: AuthorizationProvider,
         warehouse_identity: WarehouseIdentityResolver | None = None,
         settings: ContextServerSettings | None = None,
+        group_context: GroupContext | None = None,
     ) -> None:
+        self._group_context = group_context
         self._catalog = catalog
         self._repository = repository
         self._search = context_search
@@ -615,10 +626,19 @@ class ContextService:
             if enforce_warehouse_identity:
                 _refuse_unenforceable_identity(session)
                 warehouse_identity = GrantWarehouseIdentityResolver(store)
-        catalog = ArtifactCatalog.load(
-            project_dir, expected_target=session.resolve(None).profile.target_name
-        )
+        profile = session.resolve(None).profile
+        catalog = ArtifactCatalog.load(project_dir, expected_target=profile.target_name)
         effective_settings = settings or ContextServerSettings()
+        # Built, not contacted: a personal server has to start with no network
+        # (ADR-0082). The first call that asks the group reports a failure.
+        group_context = (
+            HttpGroupContext(
+                profile.mcp_upstream,
+                max_response_bytes=effective_settings.max_response_bytes,
+            )
+            if profile.mcp_upstream is not None
+            else None
+        )
         return cls(
             catalog=catalog,
             repository=repository,
@@ -629,7 +649,17 @@ class ContextService:
             authorization=authorization or ClaimAuthorizationProvider(),
             warehouse_identity=warehouse_identity,
             settings=effective_settings,
+            group_context=group_context,
         )
+
+    @property
+    def settings(self) -> ContextServerSettings:
+        return self._settings
+
+    @property
+    def group_context(self) -> GroupContext | None:
+        """The group server this one may read, or None without `mcp-upstream`."""
+        return self._group_context
 
     @property
     def catalog(self) -> ArtifactCatalog:
@@ -720,7 +750,21 @@ class ContextService:
             "phase_ms": None,
             "elapsed_ms": None,
             "error_code": None,
+            "scope": self._own_scope,
+            "group_model": None,
+            "group_result_count": None,
+            "group_error_code": None,
         }
+
+    @property
+    def _own_scope(self) -> ContextScope | None:
+        """The label on what this server reads itself: null with no upstream,
+        so such a server's responses say nothing new (ADR-0082)."""
+        return None if self._group_context is None else "personal"
+
+    def _asked_scope(self, scope: ContextScope) -> ContextScope | None:
+        """The label on a refused document or neighbors call."""
+        return None if self._group_context is None else scope
 
     def _respond_and_log(
         self,
@@ -737,9 +781,22 @@ class ContextService:
         turn a served answer into a TIMEOUT (Codex review, #333). A per-call
         list keeps that thread-safe under the limiter's concurrency.
         """
-        response = self._respond(operation, error_response)
+        answers: list[ResponseT] = []
+
+        def answered() -> ResponseT:
+            answers.append(operation())
+            return answers[-1]
+
+        response = self._respond(answered, error_response)
+        # An operation raises its own refusals. One that *returns* an error is
+        # passing on the group's, and has logged it as the group's.
+        forwarded = any(answer is response for answer in answers)
         error = response.error
-        if error is not None and error.code not in _UNLOGGED_ERROR_CODES:
+        if (
+            error is not None
+            and not forwarded
+            and error.code not in _UNLOGGED_ERROR_CODES
+        ):
             # A refused request logged nothing at all, so the log was silent
             # about timeouts, oversized responses and internal failures --
             # exactly the traffic an operator wants to see (issue #528).
@@ -797,14 +854,9 @@ class ContextService:
             # Caller-supplied, and deliberately not checked against what
             # exists: what someone asked for when they were refused is the
             # point of the row.
-            "model_name": request.model,
-            "mode": request.mode,
-            "query_fingerprint": query_fingerprint(request.query),
-            "query_text": (
-                request.query if self._repository.query_log_captures_text() else None
-            ),
-            "requested_limit": request.limit,
-            "result_count": 0,
+            **self._search_request_columns(request),
+            **_addressed_model(request.scope, request.model),
+            "result_count": 0 if request.scope == "personal" else None,
             # Null, not True: `zero_results` is the retrieval-quality signal
             # -- a question the index could not answer -- and a timeout or an
             # internal failure is not that. Counting refusals as zero-result
@@ -815,15 +867,31 @@ class ContextService:
             "returned_chunk_ids": [],
             "top_score": None,
             "elapsed_ms": None,
-            "candidate_limit": request.candidate_limit,
-            "filters": _filters_json(
-                request.filters,
-                capture_values=self._repository.query_log_captures_text(),
-            ),
             "phase_ms": None,
             "served_generation": None,
             "error_code": error.code.value,
         }
+
+    def _search_request_columns(
+        self, request: SearchContextRequest
+    ) -> Mapping[str, Any]:
+        """The query-log columns that say what a search asked, on any outcome."""
+        captures_text = self._repository.query_log_captures_text()
+        columns: dict[str, Any] = {
+            "mode": request.mode,
+            "query_fingerprint": query_fingerprint(request.query),
+            "query_text": request.query if captures_text else None,
+            "requested_limit": request.limit,
+            # The lever a filtered agent query has and the filters it used
+            # (issues #525, #528): how often callers actually filter is what
+            # says whether widening the candidate set matters, and that
+            # cannot be reconstructed from the results.
+            "candidate_limit": request.candidate_limit,
+            "filters": _filters_json(request.filters, capture_values=captures_text),
+        }
+        if request.group_model is not None:
+            columns["group_model"] = request.group_model
+        return columns
 
     def get_document(
         self,
@@ -833,13 +901,21 @@ class ContextService:
     ) -> GetDocumentResponse:
         pending: list[Mapping[str, Any]] = []
         return self._respond_and_log(
-            lambda: self._get_document(request, pending, caller),
-            lambda error: GetDocumentResponse(error=error),
+            lambda: (
+                self._get_document(request, pending, caller)
+                if request.scope == "personal"
+                else self._get_group_document(request, pending, caller)
+            ),
+            lambda error: GetDocumentResponse(
+                error=error, scope=self._asked_scope(request.scope)
+            ),
             pending=pending,
             error_row=lambda error: self._base_log_row("get_document", caller)
             | {
-                "model_name": request.model,
-                "target_id": request.document_id,
+                **_addressed_model(request.scope, request.model),
+                "target_id": (
+                    request.document_id if request.scope == "personal" else None
+                ),
                 "requested_limit": request.limit,
                 "error_code": error.code.value,
             },
@@ -853,13 +929,19 @@ class ContextService:
     ) -> GetContextLineageResponse:
         pending: list[Mapping[str, Any]] = []
         return self._respond_and_log(
-            lambda: self._get_context_lineage(request, pending, caller),
+            lambda: (
+                self._get_context_lineage(request, pending, caller)
+                if request.scope == "personal"
+                else self._get_group_lineage(request, pending, caller)
+            ),
             lambda error: GetContextLineageResponse(error=error),
             pending=pending,
             error_row=lambda error: self._base_log_row("get_context_lineage", caller)
             | {
-                "model_name": request.model,
-                "target_id": request.reference_id,
+                **_addressed_model(request.scope, request.model),
+                "target_id": (
+                    request.reference_id if request.scope == "personal" else None
+                ),
                 "error_code": error.code.value,
             },
         )
@@ -872,12 +954,18 @@ class ContextService:
     ) -> GetEntityNeighborsResponse:
         pending: list[Mapping[str, Any]] = []
         return self._respond_and_log(
-            lambda: self._get_entity_neighbors(request, pending, caller),
-            lambda error: GetEntityNeighborsResponse(error=error),
+            lambda: (
+                self._get_entity_neighbors(request, pending, caller)
+                if request.scope == "personal"
+                else self._get_group_neighbors(request, pending, caller)
+            ),
+            lambda error: GetEntityNeighborsResponse(
+                error=error, scope=self._asked_scope(request.scope)
+            ),
             pending=pending,
             error_row=lambda error: self._base_log_row("get_entity_neighbors", caller)
             | {
-                "model_name": request.model,
+                **_addressed_model(request.scope, request.model),
                 **self._neighbor_target_columns(request),
                 "error_code": error.code.value,
             },
@@ -891,10 +979,15 @@ class ContextService:
         An `entity_id` is a 32-hex hash, so it is safe in `target_id`. A `term`
         is free text a caller typed, which the log holds only under
         `capture_query_text` and otherwise as the same fingerprint a search
-        query gets (issue #874). It never goes in `target_id`.
+        query gets (issue #874). It never goes in `target_id`, and neither does
+        an id of the group's, which nothing on this server can resolve.
         """
         if request.term is None:
-            return {"target_id": request.entity_id}
+            return {
+                "target_id": (
+                    request.entity_id if request.scope == "personal" else None
+                )
+            }
         return {
             "target_id": None,
             "query_fingerprint": query_fingerprint(request.term),
@@ -912,11 +1005,8 @@ class ContextService:
             response = self._limiter.run(
                 operation, principal_key=self._rate_limit_key()
             )
-            if len(response.model_dump_json().encode()) > self._settings.max_response_bytes:
-                raise ContextServiceError(
-                    MCPErrorCode.RESPONSE_LIMIT,
-                    "The context response exceeded its configured size limit",
-                )
+            if self._exceeds_response_limit(response):
+                raise _response_too_large()
             return response
         except ContextServiceError as error:
             return error_response(
@@ -957,6 +1047,10 @@ class ContextService:
                     retryable=True,
                 )
             )
+
+    def _exceeds_response_limit(self, response: _ToolResponse) -> bool:
+        size = len(response.model_dump_json().encode())
+        return size > self._settings.max_response_bytes
 
     def _rate_limit_key(self) -> str | None:
         """The subject to rate-limit on, or None for the anonymous bucket.
@@ -1093,12 +1187,15 @@ class ContextService:
     ) -> ListContextModelsResponse:
         started = monotonic()
         principal = self._principal()
+        cursor = _decode_list_cursor(
+            request.cursor, federated=self._group_context is not None
+        )
         available: list[ContextResource] = []
         # Per resource, not once for the catalog: a caller with no warehouse
         # identity may still list every public model, and resolving once up
         # front would deny the whole catalog instead.
         identities: dict[str, WarehouseIdentity] = {}
-        for resource in self._catalog.all():
+        for resource in () if cursor.on_group else self._catalog.all():
             try:
                 self._authorization.search_policy_filters(
                     principal,
@@ -1114,7 +1211,7 @@ class ContextService:
                 continue
             identities[resource.name] = identity
             available.append(resource)
-        after = _decode_list_cursor(request.cursor)
+        after = cursor.after
         if after is not None:
             available = [resource for resource in available if resource.name > after]
         page_limit = min(request.limit, self._settings.max_results)
@@ -1159,14 +1256,81 @@ class ContextService:
                     "result_count": len(models),
                     # A caller who can see no models at all is usually a
                     # grants misconfiguration, and this is where that shows.
-                    "zero_results": not models,
+                    # A page of the group's models asked this catalog nothing.
+                    "zero_results": None if cursor.on_group else not models,
                     "elapsed_ms": round((monotonic() - started) * 1000, 3),
                 }
             )
-        return ListContextModelsResponse(
-            models=models,
-            next_cursor=next_cursor,
+        personal = ListContextModelsResponse(models=models, next_cursor=next_cursor)
+        if self._group_context is None:
+            return personal
+        return self._with_group_catalog(
+            self._group_context, personal, cursor, room=page_limit - len(page)
         )
+
+    def _with_group_catalog(
+        self,
+        group: GroupContext,
+        personal: ListContextModelsResponse,
+        cursor: _ListCursor,
+        *,
+        room: int,
+    ) -> ListContextModelsResponse:
+        """The page with the group's models after this server's own (ADR-0082).
+
+        The group is asked only once the personal models are exhausted and the
+        page has room. When it cannot answer, the page says so in `scopes` and
+        ends the listing: a cursor to retry from would loop a client that pages
+        until there is none.
+        """
+        labelled = tuple(
+            model.model_copy(update={"scope": "personal"}) for model in personal.models
+        )
+        asked = (
+            ()
+            if cursor.on_group
+            else (
+                ScopeReport(
+                    scope="personal", status="answered", result_count=len(labelled)
+                ),
+            )
+        )
+        own = personal.model_copy(update={"models": labelled, "scopes": asked})
+        if personal.next_cursor is not None:
+            return own
+        # What reads the group from where this page would have.
+        group_later = own.model_copy(
+            update={"next_cursor": _encode_group_cursor(cursor.upstream)}
+        )
+        if room == 0:
+            return group_later
+        reply = group.list_context_models(
+            ListContextModelsRequest(limit=room, cursor=cursor.upstream)
+        )
+        if reply.error is not None:
+            missing = ScopeReport(scope="group", status="missing", error=reply.error)
+            return own.model_copy(update={"scopes": (*asked, missing)})
+        # Labelled here, whatever the upstream called itself.
+        theirs = tuple(
+            model.model_copy(update={"scope": "group"}) for model in reply.models
+        )
+        answered = ScopeReport(
+            scope="group", status="answered", result_count=len(theirs)
+        )
+        merged = ListContextModelsResponse(
+            models=(*labelled, *theirs),
+            next_cursor=(
+                None
+                if reply.next_cursor is None
+                else _encode_group_cursor(reply.next_cursor)
+            ),
+            scopes=(*asked, answered),
+        )
+        if labelled and self._exceeds_response_limit(merged):
+            # Each half fits and the two together do not: the group's models
+            # get a page of their own rather than costing the personal ones.
+            return group_later
+        return merged
 
     def _activation(
         self, resource: ContextResource, activations: Mapping[str, datetime]
@@ -1202,6 +1366,240 @@ class ContextService:
         request: SearchContextRequest,
         pending_log: list[Mapping[str, Any]] | None = None,
         caller: CallerInfo | None = None,
+    ) -> SearchContextResponse:
+        """One search over this server's context, the group's, or both.
+
+        The personal half runs to its end first, so nothing is sent to the
+        group for a request this server refuses or cannot answer.
+        """
+        started = monotonic()
+        if request.scope == "group":
+            return self._search_group_alone(request, pending_log, caller)
+        group = None if request.group_model is None else self._group_asked()
+        own = self._search_personal(request, pending_log, caller)
+        if group is None:
+            return own
+        merged = self._with_group_hits(group, request, own, started=started)
+        if pending_log:
+            report = merged.scopes[-1]
+            answered = report.error is None
+            pending_log[-1] = {
+                **pending_log[-1],
+                "group_result_count": report.result_count if answered else None,
+                "group_error_code": (
+                    None if report.error is None else report.error.code.value
+                ),
+            }
+        return merged
+
+    def _group_asked(self) -> GroupContext:
+        """The group server a call addresses, once there is a caller to ask for."""
+        self._principal()
+        if self._group_context is None:
+            raise ContextServiceError(
+                MCPErrorCode.CAPABILITY_UNAVAILABLE,
+                "This server reads no group context server, so scope group and "
+                "group_model are not available",
+            )
+        return self._group_context
+
+    def _with_group_hits(
+        self,
+        group: GroupContext,
+        request: SearchContextRequest,
+        own: SearchContextResponse,
+        *,
+        started: float,
+    ) -> SearchContextResponse:
+        """The personal results merged with the group's answer to the same
+        question, or the personal results and why there is no such answer."""
+
+        def without_group(error: ToolError) -> SearchContextResponse:
+            missing = ScopeReport(
+                scope="group", model=request.group_model, status="missing", error=error
+            )
+            return own.model_copy(update={"scopes": (*own.scopes, missing)})
+
+        too_large = without_group(UpstreamFailure.MERGED_TOO_LARGE.value)
+        if self._exceeds_response_limit(too_large):
+            # The personal half leaves no room even to report on the group's, so
+            # it is refused as one that is too large is, before anything is sent.
+            raise _response_too_large()
+        left = self._seconds_to_ask_the_group(started)
+        if left <= 0:
+            return without_group(UpstreamFailure.NO_TIME_LEFT.value)
+        reply = group.search_context(
+            request.model_copy(
+                update={"model": request.group_model, "group_model": None}
+            ),
+            within_seconds=left,
+        )
+        if reply.error is not None:
+            explained = without_group(reply.error)
+            if not self._exceeds_response_limit(explained):
+                return explained
+            # The group's own message is what does not fit; its code does.
+            return without_group(
+                reply.error.model_copy(
+                    update={"message": "The group's reason did not fit in this response"}
+                )
+            )
+        answered = _group_report(
+            request.group_model, reply, result_count=min(len(reply.results), request.limit)
+        )
+        merged = own.model_copy(
+            update={
+                "results": interleave(own.results, reply.results, limit=request.limit),
+                "scopes": (*own.scopes, answered),
+            }
+        )
+        return too_large if self._exceeds_response_limit(merged) else merged
+
+    def _seconds_to_ask_the_group(self, started: float) -> float:
+        """What is left of the request's deadline, less the time to merge.
+
+        The whole request expiring would take the personal results with it, and
+        the upstream's own `timeout_seconds` knows nothing of the time the
+        personal half took.
+        """
+        timeout = self._settings.timeout_seconds
+        kept_back = min(_MERGE_SECONDS, timeout * _MERGE_SHARE_OF_TIMEOUT)
+        return timeout - kept_back - (monotonic() - started)
+
+    def _search_group_alone(
+        self,
+        request: SearchContextRequest,
+        pending_log: list[Mapping[str, Any]] | None,
+        caller: CallerInfo | None,
+    ) -> SearchContextResponse:
+        group = self._group_asked()
+        if request.group_model is not None:
+            raise ContextServiceError(
+                MCPErrorCode.INVALID_REQUEST,
+                "group_model is for a personal search to merge with; with scope "
+                "group, name the group's model in model",
+            )
+        reply = group.search_context(request, within_seconds=group.timeout_seconds)
+        self._log_group_call(
+            "search_context",
+            caller,
+            pending_log,
+            model=request.model,
+            error=reply.error,
+            result_count=len(reply.results),
+            asked=self._search_request_columns(request),
+        )
+        # Labelled here, whatever the upstream called them: it may be a server
+        # with an upstream of its own.
+        return reply.model_copy(
+            update={
+                "results": tuple(
+                    hit.model_copy(update={"scope": "group", "scope_rank": None})
+                    for hit in reply.results
+                ),
+                "scopes": (
+                    _group_report(
+                        request.model, reply, result_count=len(reply.results)
+                    ),
+                ),
+            }
+        )
+
+    def _get_group_document(
+        self,
+        request: GetDocumentRequest,
+        pending_log: list[Mapping[str, Any]],
+        caller: CallerInfo | None,
+    ) -> GetDocumentResponse:
+        reply = self._group_asked().get_document(request)
+        self._log_group_call(
+            "get_document",
+            caller,
+            pending_log,
+            model=request.model,
+            error=reply.error,
+            result_count=len(reply.chunks),
+            asked={"requested_limit": request.limit},
+        )
+        return reply.model_copy(update={"scope": "group"})
+
+    def _get_group_lineage(
+        self,
+        request: GetContextLineageRequest,
+        pending_log: list[Mapping[str, Any]],
+        caller: CallerInfo | None,
+    ) -> GetContextLineageResponse:
+        reply = self._group_asked().get_context_lineage(request)
+        self._log_group_call(
+            "get_context_lineage",
+            caller,
+            pending_log,
+            model=request.model,
+            error=reply.error,
+            result_count=0 if reply.record is None else 1,
+            asked={},
+        )
+        if reply.record is None:
+            return reply
+        return reply.model_copy(
+            update={"record": reply.record.model_copy(update={"scope": "group"})}
+        )
+
+    def _get_group_neighbors(
+        self,
+        request: GetEntityNeighborsRequest,
+        pending_log: list[Mapping[str, Any]],
+        caller: CallerInfo | None,
+    ) -> GetEntityNeighborsResponse:
+        reply = self._group_asked().get_entity_neighbors(request)
+        self._log_group_call(
+            "get_entity_neighbors",
+            caller,
+            pending_log,
+            model=request.model,
+            error=reply.error,
+            result_count=len(reply.edges),
+            asked={
+                "requested_limit": request.limit,
+                **self._neighbor_target_columns(request),
+            },
+        )
+        return reply.model_copy(update={"scope": "group"})
+
+    def _log_group_call(
+        self,
+        tool: str,
+        caller: CallerInfo | None,
+        pending_log: list[Mapping[str, Any]] | None,
+        *,
+        model: str,
+        error: ToolError | None,
+        result_count: int,
+        asked: Mapping[str, Any],
+    ) -> None:
+        """The row for a call the group answered alone.
+
+        This server retrieved nothing, so every column about its own model or
+        outcome stays null: a group answer with no hits must not read as a
+        question this index could not answer.
+        """
+        if pending_log is None:
+            return
+        pending_log.append(
+            self._base_log_row(tool, caller)
+            | {
+                **asked,
+                **_addressed_model("group", model),
+                "group_result_count": result_count if error is None else None,
+                "group_error_code": None if error is None else error.code.value,
+            }
+        )
+
+    def _search_personal(
+        self,
+        request: SearchContextRequest,
+        pending_log: list[Mapping[str, Any]] | None,
+        caller: CallerInfo | None,
     ) -> SearchContextResponse:
         started = monotonic()
         authorized = self._authorize_resource(request.model)
@@ -1349,14 +1747,27 @@ class ContextService:
                     outcome=outcome,
                 )
             )
+        applied = scope.applied(excluded) if scope is not None else None
         return SearchContextResponse(
             results=results,
             detail=request.detail,
             degraded=outcome.degraded,
-            entity_scope_applied=(
-                scope.applied(excluded) if scope is not None else None
-            ),
+            entity_scope_applied=applied,
             safe_error_code=outcome.safe_error_code,
+            scopes=(
+                ()
+                if self._own_scope is None
+                else (
+                    ScopeReport(
+                        scope=self._own_scope,
+                        model=request.model,
+                        status="answered",
+                        result_count=len(results),
+                        degraded=outcome.degraded,
+                        entity_scope_applied=applied,
+                    ),
+                )
+            ),
         )
 
     def _query_log_row(
@@ -1392,14 +1803,7 @@ class ContextService:
             "principal_id": principal.subject_id,
             "tenant_id": _authorizing_tenant(policy_filters),
             "model_name": resource_name,
-            "mode": request.mode,
-            "query_fingerprint": query_fingerprint(request.query),
-            "query_text": (
-                request.query
-                if self._repository.query_log_captures_text()
-                else None
-            ),
-            "requested_limit": request.limit,
+            **self._search_request_columns(request),
             "result_count": len(results),
             # The cheapest quality signal there is, materialized as a column
             # so it is a WHERE clause rather than a computation.
@@ -1407,15 +1811,6 @@ class ContextService:
             "returned_chunk_ids": [result.chunk_id for result in results],
             "top_score": results[0].score if results else None,
             "elapsed_ms": elapsed_ms,
-            # The lever a filtered agent query has and the filters it used
-            # (issues #525, #528): how often callers actually filter is what
-            # says whether widening the candidate set matters, and that
-            # cannot be reconstructed from the results.
-            "candidate_limit": request.candidate_limit,
-            "filters": _filters_json(
-                request.filters,
-                capture_values=self._repository.query_log_captures_text(),
-            ),
             # Where this query's wall clock went, per phase, in milliseconds
             # (the breakdown #519 asked for, per request rather than per
             # `-v` run). Phase names and durations only -- the same thing
@@ -1536,6 +1931,7 @@ class ContextService:
             lineage=_lineage(resource, all_ordered[0]),
             chunks=chunks,
             next_cursor=next_cursor,
+            scope=self._own_scope,
         )
 
     def _get_context_lineage(
@@ -1616,6 +2012,7 @@ class ContextService:
                     citation=_citation(row),
                     entities=links.get(context_id, ()),
                     lineage=_lineage(resource, row),
+                    scope=self._own_scope,
                 )
             )
         raise _not_found_or_denied()
@@ -1729,6 +2126,7 @@ class ContextService:
             hops=request.hops,
             as_of=request.as_of,
             truncated=truncated,
+            scope=self._own_scope,
         )
 
     def _neighbor_start_ids(
@@ -2316,6 +2714,7 @@ class ContextService:
         return SearchContextResult(
             rank=hit.rank,
             score=hit.score,
+            scope=self._own_scope,
             document_id=_required_string(row, "document_id"),
             document_version_id=_required_string(row, "document_version_id"),
             context_id=context_id,
@@ -2675,17 +3074,66 @@ def _decode_cursor(value: str) -> Mapping[str, Any]:
     return decoded
 
 
-def _decode_list_cursor(value: str | None) -> str | None:
+def _response_too_large() -> ContextServiceError:
+    return ContextServiceError(
+        MCPErrorCode.RESPONSE_LIMIT,
+        "The context response exceeded its configured size limit",
+    )
+
+
+def _addressed_model(scope: ContextScope, model: str) -> Mapping[str, Any]:
+    """The query-log columns naming a call's model. A group's never goes in
+    `model_name`, where it would be counted with a personal model of that name."""
+    if scope == "group":
+        return {"scope": "group", "model_name": None, "group_model": model}
+    return {"model_name": model}
+
+
+def _group_report(
+    model: str | None, reply: SearchContextResponse, *, result_count: int
+) -> ScopeReport:
+    """What the group said of its own half of a search."""
+    return ScopeReport(
+        scope="group",
+        model=model,
+        status="answered" if reply.error is None else "missing",
+        result_count=result_count,
+        degraded=reply.degraded,
+        entity_scope_applied=reply.entity_scope_applied,
+        error=reply.error,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _ListCursor:
+    """Where a catalog page starts: which side, and where on it."""
+
+    on_group: bool = False
+    # The last personal model already listed.
+    after: str | None = None
+    # The group server's own cursor, opaque here.
+    upstream: str | None = None
+
+
+def _encode_group_cursor(upstream: str | None) -> str:
+    return _encode_cursor({"kind": "group_models", "cursor": upstream})
+
+
+def _decode_list_cursor(value: str | None, *, federated: bool) -> _ListCursor:
     if value is None:
-        return None
+        return _ListCursor()
     payload = _decode_cursor(value)
+    if federated and payload.get("kind") == "group_models":
+        upstream = payload.get("cursor")
+        if upstream is None or isinstance(upstream, str):
+            return _ListCursor(on_group=True, upstream=upstream)
     after = payload.get("after")
     if payload.get("kind") != "models" or not isinstance(after, str):
         raise ContextServiceError(
             MCPErrorCode.INVALID_REQUEST,
             "The pagination cursor is invalid",
         )
-    return after
+    return _ListCursor(after=after)
 
 
 def _decode_document_cursor(

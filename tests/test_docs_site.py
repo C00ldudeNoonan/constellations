@@ -12,6 +12,7 @@ anchor that does not exist, but not a link sent to the wrong place.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
 import tomllib
@@ -265,9 +266,10 @@ def test_a_heading_gets_the_anchor_the_toc_extension_gives_it(heading: str, anch
 
 def test_every_link_to_the_reference_names_a_heading_it_has() -> None:
     """The docs workflow's strict build checks this too, but only where the
-    docs dependency group is installed; this runs in the default suite."""
+    docs dependency group is installed; this runs in the default suite.
+    The file name is matched whole: `mcp-reference.md` is another page."""
     pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]
-    link = re.compile(r"\]\(([^)\s]*reference\.md)#([^)\s]+)\)|\]\(#([^)\s]+)\)")
+    link = re.compile(r"\]\(((?:[^)\s]*/)?reference\.md)#([^)\s]+)\)|\]\(#([^)\s]+)\)")
     missing = []
     for path in pages:
         if {"research", "private", "_scratch"} & set(path.relative_to(ROOT).parts):
@@ -474,3 +476,74 @@ def test_the_site_builds_from_the_staged_copy_and_runs_no_hooks() -> None:
     workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
     stage_at = workflow.index("python scripts/docs_site.py")
     assert stage_at < workflow.index("zensical build --strict")
+
+
+# -- another host (issue #1031): Vercel serves the site from its domain's root --
+
+
+def test_a_build_for_another_host_changes_only_the_site_url(tmp_path: Path) -> None:
+    """The URL's path prefixes every asset link, so a build made for GitHub
+    Pages' `/constellations/` loads no styles on its 404 page at a Vercel root.
+    The copy changes that line alone: the nav and comments are the real ones."""
+    config = tmp_path / "mkdocs.yml"
+    original = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+    config.write_text(original, encoding="utf-8")
+    written = docs_site.write_site_config(config, "https://stel-docs.vercel.app")
+    assert written == tmp_path / "mkdocs.site.yml"
+    copy = written.read_text(encoding="utf-8")
+    assert yaml.safe_load(copy)["site_url"] == "https://stel-docs.vercel.app/"
+    changed = [
+        (old, new)
+        for old, new in zip(original.splitlines(), copy.splitlines(), strict=True)
+        if old != new
+    ]
+    assert changed == [
+        (
+            "site_url: https://c00ldudenoonan.github.io/constellations/",
+            "site_url: https://stel-docs.vercel.app/",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://stel-docs.vercel.app/", "stel-docs.vercel.app", "https://", "https://a.app/ x"],
+)
+def test_a_build_for_another_host_needs_an_https_address(tmp_path: Path, url: str) -> None:
+    config = tmp_path / "mkdocs.yml"
+    config.write_text("site_url: https://example.org/\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="must be an https:// address"):
+        docs_site.write_site_config(config, url)
+    assert not (tmp_path / "mkdocs.site.yml").exists()
+
+
+def test_the_command_writes_the_other_hosts_config_only_when_asked(tmp_path: Path) -> None:
+    nav = _repository(tmp_path)
+    config = tmp_path / "mkdocs.yml"
+    config.write_text(
+        "site_url: https://example.org/docs/\n"
+        + yaml.safe_dump({"docs_dir": "site-src", "nav": nav}),
+        encoding="utf-8",
+    )
+    assert docs_site.main(["--config", str(config)]) == 0
+    assert not (tmp_path / "mkdocs.site.yml").exists()
+    assert docs_site.main(["--config", str(config), "--site-url", "https://x.vercel.app/"]) == 0
+    site = yaml.safe_load((tmp_path / "mkdocs.site.yml").read_text(encoding="utf-8"))
+    assert site["site_url"] == "https://x.vercel.app/" and site["nav"] == nav
+
+
+def test_vercel_builds_the_site_the_way_the_docs_workflow_does() -> None:
+    """Vercel runs vercel.json's commands, never the workflow, so the two
+    could drift: this pins that both stage, then build strictly, from the
+    docs group alone, and that Vercel serves what the build writes."""
+    vercel = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+    assert vercel["installCommand"] == "sh scripts/vercel_docs.sh install"
+    assert vercel["buildCommand"] == "sh scripts/vercel_docs.sh build"
+    assert vercel["outputDirectory"] == "site"
+    script = (ROOT / "scripts" / "vercel_docs.sh").read_text(encoding="utf-8")
+    assert "sync --only-group docs --locked" in script
+    stage_at = script.index("python scripts/docs_site.py")
+    assert "--site-url" in script[stage_at:]
+    assert stage_at < script.index("zensical build --strict --config-file mkdocs.site.yml")
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "/mkdocs.site.yml" in ignored

@@ -1,11 +1,11 @@
-// stel ui live run page: refetch this page and swap in its body every two
-// seconds. The server renders and escapes; nothing here builds markup from
+// stel ui live run page, and a kept run that may still be going: refetch this
+// page and swap in its body every two seconds. The server renders and escapes; nothing here builds markup from
 // event data, and nothing is loaded from another origin.
 (function () {
   "use strict";
   var INTERVAL_MS = 2000;
   function poll() {
-    fetch("/live.html", { cache: "no-store" })
+    fetch(window.location.pathname, { cache: "no-store" })
       .then(function (response) { return response.ok ? response.text() : null; })
       .then(function (html) {
         if (html === null) { return; }

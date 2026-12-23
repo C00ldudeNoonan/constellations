@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import duckdb
 import pytest
 from click.testing import CliRunner, Result
 
@@ -172,6 +173,100 @@ def test_connect_without_token_lets_duckdb_read_its_own_env(
     assert captured["target"] == "md:economic_data"
     # No config passed — MotherDuck falls back to its own motherduck_token env.
     assert captured["kwargs"] == {}
+
+
+# The native text a failed MotherDuck connection might carry: the database
+# name, account detail and a fragment of the token. None of it may reach the
+# user, the logs or the exception chain (#1005).
+_NATIVE_MOTHERDUCK_TEXT = (
+    "IO Error: Failed to attach 'economic_data' for account acct-7731: "
+    "invalid token sk-motherduck-secret"
+)
+_NATIVE_FRAGMENTS = ("economic_data", "acct-7731", "sk-motherduck-secret", "IO Error")
+
+
+def _refusing_connect(captured: dict[str, object]) -> object:
+    def fake_connect(target: str, **kwargs: object) -> _FakeConnection:
+        captured["kwargs"] = kwargs
+        raise duckdb.IOException(_NATIVE_MOTHERDUCK_TEXT)
+
+    return fake_connect
+
+
+def _exception_chain(error: BaseException) -> list[BaseException]:
+    seen: list[BaseException] = []
+    pending: list[BaseException] = [error]
+    while pending:
+        current = pending.pop()
+        if any(current is s for s in seen):
+            continue
+        seen.append(current)
+        pending.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+    return seen
+
+
+@pytest.mark.parametrize("token", ["{{ env_var('MOTHERDUCK_TOKEN') }}", None])
+def test_a_failed_motherduck_connection_is_a_sanitized_stel_error(
+    monkeypatch: pytest.MonkeyPatch, token: str | None
+) -> None:
+    """Issue #1005 (ALE-1171): `duckdb.connect` on `md:` used to raise raw.
+
+    Both calls -- with a configured token and without one -- go through the
+    sanitizing boundary. The message has its own code, does not reuse the
+    local-file wording, and nothing native survives in `__cause__` or
+    `__context__`.
+    """
+    monkeypatch.setenv("MOTHERDUCK_TOKEN", "sk-motherduck-secret")
+    captured: dict[str, object] = {}
+    monkeypatch.setattr("stel.adapters.duckdb.duckdb.connect", _refusing_connect(captured))
+
+    adapter = DuckDBAdapter(_md_config(token=token))
+    with pytest.raises(AdapterError) as excinfo:
+        adapter._connect()
+
+    # The stub was reached through the branch under test.
+    revealed = {"config": {"motherduck_token": "sk-motherduck-secret"}}
+    expected_kwargs = {} if token is None else revealed
+    assert captured["kwargs"] == expected_kwargs
+    message = str(excinfo.value)
+    assert "code=motherduck_connect_failed" in message
+    assert "token" in message and "database" in message and "network" in message
+    # The local-file wording (#996) talks about a file path and a holder.
+    assert "another process" not in message and "database file" not in message
+    assert "MOTHERDUCK_TOKEN" not in message and "motherduck_token" not in message
+    chain = _exception_chain(excinfo.value)
+    assert not any(isinstance(e, duckdb.Error) for e in chain)
+    for link in chain:
+        for fragment in _NATIVE_FRAGMENTS:
+            assert fragment not in str(link)
+
+
+def test_a_failed_motherduck_connection_exits_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #1005: the CLI reports the stel error, not DuckDB's traceback."""
+    monkeypatch.setenv("MOTHERDUCK_TOKEN", "sk-motherduck-secret")
+    monkeypatch.setattr("stel.adapters.duckdb.duckdb.connect", _refusing_connect({}))
+    (tmp_path / "stel_project.yml").write_text(
+        "name: md\nprofile: md\n", encoding="utf-8"
+    )
+    (tmp_path / "profiles.yml").write_text(
+        "md:\n  target: prod\n  outputs:\n    prod:\n      warehouse:\n"
+        "        type: duckdb\n        path: md:economic_data\n"
+        "        token: \"{{ env_var('MOTHERDUCK_TOKEN') }}\"\n",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        cli,
+        ["show", "anything", "--project-dir", str(tmp_path), "--profiles-dir", str(tmp_path)],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "code=motherduck_connect_failed" in result.output
+    assert "Traceback" not in result.output
+    assert not isinstance(result.exception, duckdb.Error)
+    for fragment in _NATIVE_FRAGMENTS:
+        assert fragment not in result.output
 
 
 # ─── credential-gated integration ───────────────────────────────────────────

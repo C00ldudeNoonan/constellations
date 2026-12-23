@@ -8,8 +8,9 @@ First-time setup:
 
     python -m spacy download en_core_web_sm
 
-If the model is missing, calls into Presidio will raise a clearer
-PIIError pointing at the install command.
+If the model is missing, stel raises PIIError pointing at the install
+command before Presidio is asked to build its engine: Presidio would
+otherwise download and pip-install the model itself (issue #1004).
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from ..optional_dependencies import (
     OptionalDependencyError,
     import_optional_dependency,
 )
+from .spacy_models import missing_spacy_model_message, spacy_model_available
 
 if TYPE_CHECKING:
     from presidio_analyzer import AnalyzerEngine
@@ -66,6 +68,8 @@ def _get_analyzer(model: str = "en_core_web_sm") -> AnalyzerEngine:
     except OptionalDependencyError as error:
         raise PIIError(str(error)) from error
 
+    _require_spacy_model(model)
+
     try:
         nlp_engine = nlp_module.NlpEngineProvider(
             nlp_configuration={
@@ -75,8 +79,7 @@ def _get_analyzer(model: str = "en_core_web_sm") -> AnalyzerEngine:
         ).create_engine()
     except OSError as e:
         raise PIIError(
-            f"spaCy model '{model}' is not installed. "
-            f"Run: python -m spacy download {model}"
+            missing_spacy_model_message(model)
         ) from e
 
     return cast(
@@ -84,6 +87,29 @@ def _get_analyzer(model: str = "en_core_web_sm") -> AnalyzerEngine:
         analyzer_module.AnalyzerEngine(
             nlp_engine=nlp_engine, supported_languages=["en"]
         ),
+    )
+
+
+def _require_spacy_model(model: str) -> None:
+    """Raise PIIError unless `model` is already installed.
+
+    Presidio's spaCy engine downloads a missing model itself, running
+    `pip install` into the active environment mid-run: an unpinned,
+    unreviewed install that also fails offline (issue #1004). Checking
+    first means Presidio never reaches its download branch. The condition
+    mirrors Presidio's own, so a model it would load without downloading
+    (an installed package, or a model directory) still loads.
+    """
+    try:
+        spacy_util = import_optional_dependency(
+            "spacy.util", extra="pii", feature="PII detection"
+        )
+    except OptionalDependencyError as error:
+        raise PIIError(str(error)) from error
+    if spacy_model_available(spacy_util, model):
+        return
+    raise PIIError(
+        missing_spacy_model_message(model)
     )
 
 

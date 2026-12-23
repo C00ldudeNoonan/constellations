@@ -87,6 +87,8 @@ class _StubService:
     """Stands in for the warehouse-backed service, which is not what is under
     test here — the wiring above it is."""
 
+    group_context = None  # no `mcp-upstream`, so nothing to refuse
+
     def warm_up(self) -> None:
         return None
 

@@ -498,6 +498,7 @@ extraction models preflight credentials even if their response cache is warm.
 stel init <name> [--template {json,pdf,markdown,html,demo,personal}]  # scaffold a fresh project
 stel seed [--count N] [--type {invoices,posts,...,tickets,emails}]
 stel compile                                             # parse YAML, validate DAG, write manifest.json
+stel compile --check-models                              # also check each NLP route's model is installed and reports its language
 stel graph                                               # Mermaid DAG to stdout
 stel run [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--accept-reprocess] [--accept-cost] [--threads N] [--watch] [--state DIR] [--source-filter GLOB] [-v] [--diagnostics-file PATH]
 stel test [--select EXPR] [--exclude EXPR] [--store-failures] [--state DIR]
@@ -5596,8 +5597,23 @@ provider declares which capabilities it can emit (`tokens`, `lemmas`, `pos`,
 supports. `nlp_tokens` needs tokens, lemmas and POS; `nlp_entities` needs
 entities. An unknown provider, a missing capability or an unsupported language
 is a `stel compile` error, before any source is read or model loaded. Whether a
-model is installed, and which language it reports, is still checked when it
-loads, with the install command in the error. stel never downloads a model.
+model is installed, and which language it reports, is checked when it loads,
+with the install command in the error. stel never downloads a model.
+
+To find that out before a run, `stel compile --check-models` asks each route's
+provider, without loading the model, whether it is installed and reports the
+route's language. spaCy reads the package's (or model directory's) `meta.json`.
+Each route is listed as `ready`, `problem` or `unchecked` (a provider with no
+model check, whose model is still checked when it loads); any `problem` exits 2:
+
+```
+Model preflight:
+  problem   model 'document_tokens' route 'de': spacy model 'de_core_news_sm' (de): spaCy model 'de_core_news_sm' is not installed. Run: python -m spacy download de_core_news_sm
+Error: 1 model(s) not ready; each line marked 'problem' under Model preflight says how to fix it
+```
+
+Plain `stel compile` does not run it, so it never imports spaCy or another
+extra; the check needs the extra installed.
 
 A separately packaged provider registers through the `stel.nlp_providers.v1`
 entry-point group (the entry-point name is the provider name; the target is an

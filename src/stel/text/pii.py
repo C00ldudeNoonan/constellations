@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import functools
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from ..optional_dependencies import (
     OptionalDependencyError,
     import_optional_dependency,
 )
+from .spacy_models import missing_spacy_model_message, spacy_model_available
 
 if TYPE_CHECKING:
     from presidio_analyzer import AnalyzerEngine
@@ -79,8 +79,7 @@ def _get_analyzer(model: str = "en_core_web_sm") -> AnalyzerEngine:
         ).create_engine()
     except OSError as e:
         raise PIIError(
-            f"spaCy model '{model}' is not installed. "
-            f"Run: python -m spacy download {model}"
+            missing_spacy_model_message(model)
         ) from e
 
     return cast(
@@ -107,11 +106,10 @@ def _require_spacy_model(model: str) -> None:
         )
     except OptionalDependencyError as error:
         raise PIIError(str(error)) from error
-    if spacy_util.is_package(model) or Path(model).exists():
+    if spacy_model_available(spacy_util, model):
         return
     raise PIIError(
-        f"spaCy model '{model}' is not installed. "
-        f"Run: python -m spacy download {model}"
+        missing_spacy_model_message(model)
     )
 
 

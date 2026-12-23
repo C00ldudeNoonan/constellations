@@ -300,8 +300,18 @@ def cli(
 
 @cli.command()
 @_project_context_options
+@click.option(
+    "--check-models",
+    is_flag=True,
+    default=False,
+    help=(
+        "Also check that every model a transform will load (each NLP route's "
+        "spaCy model) is installed and reports the expected language, without "
+        "loading it. Imports the optional extras plain compile does not."
+    ),
+)
 @click.pass_context
-def compile(ctx: click.Context) -> None:
+def compile(ctx: click.Context, check_models: bool) -> None:
     """Parse YAML, validate DAG, write target/manifest.json."""
     from .adapters import create_adapter
     from .cli_services.context import (
@@ -354,6 +364,42 @@ def compile(ctx: click.Context) -> None:
     # Surface backend-related warnings (e.g. a missing LLM credential).
     for warning in _compile_warnings(project, models, project_dir, target, profiles_dir):
         click.echo(f"warning: {warning}", err=True)
+
+    if check_models:
+        _check_models_preflight(models, project_dir)
+
+
+def _check_models_preflight(models: list[ModelConfig], project_dir: Path) -> None:
+    """Ask each transform's `check_models` hook whether the models it will load
+    are installed (issue #1030, ALE-801). Explicit only: a hook may import an
+    optional extra, which plain compile must never do. Nothing is installed;
+    a missing model is reported with the command that installs it."""
+    from .cli_services.context import ConfigClickError
+    from .transforms.runner import transform_model_checks
+
+    click.echo("")
+    click.echo("Model preflight:")
+    problems = 0
+    checked = 0
+    for model in models:
+        transform = model.transform
+        if transform is None or transform.type != "python" or transform.module is None:
+            continue
+        for check in transform_model_checks(
+            transform.module, project_dir, transform.options
+        ):
+            checked += 1
+            line = f"model '{model.name}' {check.subject}"
+            click.echo(f"  {check.status:<9} {line}: {check.detail}")
+            if check.status == "problem":
+                problems += 1
+    if checked == 0:
+        click.echo("  no transform declares a model to check")
+    if problems:
+        raise ConfigClickError(
+            f"{problems} model(s) not ready; each line marked 'problem' "
+            "under Model preflight says how to fix it"
+        )
 
 
 def _compile_warnings(

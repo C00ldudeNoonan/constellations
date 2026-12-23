@@ -142,7 +142,13 @@ in stel's installed backend registry.
    bool`. The compiler enforces `transform.uses_llm: true` for such a model, and
    `versioning.py` then folds the resolved provider identity into its code
    version. The `extract_relations` `model_assertion` extractor is the reference.
-7. Document the input and output schemas, sensitive-field behavior, optional
+7. A transform that loads a model may expose `check_models(options) ->
+   list[ModelCheck]` (`stel.model_checks`): one entry per model its options
+   will load, `ready`, `problem` (with the fix) or `unchecked`. Only `stel
+   compile --check-models` calls it, never plain compile, so it may import an
+   optional extra; it must not load the model or install anything. The NLP
+   transforms are the reference.
+8. Document the input and output schemas, sensitive-field behavior, optional
    extra, and a runnable example whenever the transform is public.
 
 ### Adding an entity-linking resolver
@@ -185,7 +191,12 @@ The `link_entities` transform dispatches to a resolver selected by its
 2. Build an `NLPProviderRegistration(name, loader, capabilities, languages)`.
    Declare only the capabilities the provider really emits, and `languages` when
    they are known without loading a model (`None` otherwise). The loaded
-   provider's `identity.provider` must equal `name`.
+   provider's `identity.provider` must equal `name`. Optionally pass
+   `check=(NLPModelSpec) -> str | None`, which `stel compile --check-models`
+   calls: answer without loading the model, `None` when it is installed and
+   reports `spec.language`, else one sentence with the fix (the install
+   command). It may import the extra, since plain compile never calls it, and
+   must never install anything. The spaCy hook is the reference.
 3. Register it with `register_nlp_provider` (a built-in) or, from a separate
    package, expose the registration as an entry point in the
    `stel.nlp_providers.v1` group whose name is the provider name.

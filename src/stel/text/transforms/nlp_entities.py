@@ -6,13 +6,21 @@ from typing import Any
 
 import polars as pl
 
+from ...model_checks import ModelCheck
 from ...transforms import IncrementalContract, TransformContext
-from ..nlp import NLPEntityOptions
+from ..nlp import NLPEntityOptions, check_nlp_models
 from ._nlp import run_entities, validate_entity_options
 
 
 def validate_options(options: Mapping[str, Any]) -> None:
     validate_entity_options(options)
+
+
+
+def check_models(options: Mapping[str, Any]) -> list[ModelCheck]:
+    """Each routed model, checked without loading it, for `stel compile
+    --check-models` (issue #1030)."""
+    return check_nlp_models(NLPEntityOptions.model_validate(options))
 
 
 def declared_incremental_contract(options: Mapping[str, Any]) -> IncrementalContract:

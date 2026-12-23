@@ -77,12 +77,23 @@ class NLPProviderRegistration:
     language is checked at load time. A provider that does know lists them and
     gets a preflight failure for an unsupported language. `loader` must import
     its optional dependency lazily and raise `NLPError` with an install command
-    when the extra or model is absent; it must not download anything."""
+    when the extra or model is absent; it must not download anything.
+
+    `check` is optional (issue #1030, ALE-801). It answers, without loading the
+    model, whether `loader` would succeed for a spec: `None` when the model is
+    installed and reports `spec.language`, otherwise one actionable sentence
+    (the install command for an absent model). Only `stel compile
+    --check-models` calls it, never plain compile, so it may import the
+    provider's extra; like `loader`, it must never install or download. A
+    provider without one has its model checked when it loads."""
 
     name: str
     loader: Callable[[NLPModelSpec], NLPProvider]
     capabilities: frozenset[str]
     languages: frozenset[str] | None
+    # Defaulted, unlike the fields above: a plugin built against contract v1
+    # before the hook existed must still register.
+    check: Callable[[NLPModelSpec], str | None] | None = None
 
     def supports_language(self, language: str) -> bool:
         if self.languages is None:
@@ -120,6 +131,10 @@ def register_nlp_provider(registration: NLPProviderRegistration) -> None:
     if not callable(registration.loader):
         raise NLPProviderRegistryError(
             f"NLP provider '{name}' loader must be callable"
+        )
+    if registration.check is not None and not callable(registration.check):
+        raise NLPProviderRegistryError(
+            f"NLP provider '{name}' check must be callable when set"
         )
     unknown = sorted(set(registration.capabilities) - NLP_CAPABILITIES)
     if unknown:

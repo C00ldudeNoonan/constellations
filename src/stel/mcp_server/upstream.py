@@ -13,6 +13,7 @@ the first call, so a project without `mcp-upstream` pays nothing for it.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from enum import Enum
 from typing import Any, Protocol, TypeVar
@@ -41,6 +42,11 @@ from .contracts import (
 # A group's own error message is passed on, because it is the reason the caller
 # needs, and bounded, because it is somebody else's text.
 MAX_GROUP_MESSAGE_CHARS = 500
+
+# Request fields addressed to this server, about which side to ask. The group's
+# contract may predate them and refuses an argument it does not know, so they
+# are never on the wire (ADR-0082).
+NEVER_SENT = frozenset({"scope", "group_model"})
 
 
 class UpstreamFailure(Enum):
@@ -102,6 +108,24 @@ class UpstreamFailure(Enum):
             "size limit"
         ),
     )
+    # The two below are this server's own limits, met while answering a merged
+    # search: the group half is left out so that the personal half is not lost.
+    MERGED_TOO_LARGE = ToolError(
+        code=MCPErrorCode.RESPONSE_LIMIT,
+        message=(
+            "The group's results were left out: with the personal ones they exceed "
+            "this server's response size limit. Ask for a smaller limit, or for the "
+            "group alone with scope group"
+        ),
+    )
+    NO_TIME_LEFT = ToolError(
+        code=MCPErrorCode.TIMEOUT,
+        message=(
+            "The personal half of this search left no time to ask the group "
+            "context server"
+        ),
+        retryable=True,
+    )
 
 
 class GroupContext(Protocol):
@@ -117,8 +141,11 @@ class GroupContext(Protocol):
     ) -> ListContextModelsResponse: ...
 
     def search_context(
-        self, request: SearchContextRequest
-    ) -> SearchContextResponse: ...
+        self, request: SearchContextRequest, *, within_seconds: float
+    ) -> SearchContextResponse:
+        """`within_seconds` shortens `timeout_seconds`, and never extends it: a
+        merged search has already spent some of the request's time."""
+        ...
 
     def get_document(self, request: GetDocumentRequest) -> GetDocumentResponse: ...
 
@@ -161,8 +188,15 @@ class HttpGroupContext:
     ) -> ListContextModelsResponse:
         return self._call("list_context_models", request, ListContextModelsResponse)
 
-    def search_context(self, request: SearchContextRequest) -> SearchContextResponse:
-        return self._call("search_context", request, SearchContextResponse)
+    def search_context(
+        self, request: SearchContextRequest, *, within_seconds: float
+    ) -> SearchContextResponse:
+        return self._call(
+            "search_context",
+            request,
+            SearchContextResponse,
+            within_seconds=within_seconds,
+        )
 
     def get_document(self, request: GetDocumentRequest) -> GetDocumentResponse:
         return self._call("get_document", request, GetDocumentResponse)
@@ -178,7 +212,12 @@ class HttpGroupContext:
         return self._call("get_entity_neighbors", request, GetEntityNeighborsResponse)
 
     def _call(
-        self, tool: str, request: BaseModel, response_type: type[ResponseT]
+        self,
+        tool: str,
+        request: BaseModel,
+        response_type: type[ResponseT],
+        *,
+        within_seconds: float = math.inf,
     ) -> ResponseT:
         token = self._token()
         if token is None:
@@ -190,8 +229,10 @@ class HttpGroupContext:
             url=self._config.url,
             token=token,
             tool=tool,
-            arguments=request.model_dump(mode="json", by_alias=True, exclude_none=True),
-            timeout_seconds=self._config.timeout_seconds,
+            arguments=request.model_dump(
+                mode="json", by_alias=True, exclude_none=True, exclude=set(NEVER_SENT)
+            ),
+            timeout_seconds=min(self._config.timeout_seconds, within_seconds),
             max_payload_bytes=self._max_response_bytes,
         )
         if isinstance(reply, UpstreamFailure):

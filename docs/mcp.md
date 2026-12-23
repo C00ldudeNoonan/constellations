@@ -736,7 +736,9 @@ governed index, and you may still want an agent to search them next to it.
 That works today with no new feature: run a second stel project of your own on
 a local DuckDB file, serve it over stdio, and attach it to the same MCP client
 as the group's server. The client then holds two stel servers. Nothing merges
-them; [the limits](#what-this-does-not-do) below say what that costs.
+them; [the limits](#what-this-does-not-do) below say what that costs, and [one
+server that reads the group too](#one-server-that-reads-the-group-too) is the
+setup that does merge.
 
 **1. Build a personal project.** Any project with a search index over
 `agent_context/v1` relations will do (see [Prepare a
@@ -851,9 +853,9 @@ command in this section and both configurations.
   log unless you turn one on.
 - **Your documents stay local; what the agent writes does not.** The stdio
   server opens no network listener and, without `mcp-upstream`, sends nothing to
-  the group server. The
-  client, though, holds both, and an agent that pastes a passage from your
-  notes into a query for the group server has sent that passage to the group.
+  the group server. The client, though, holds both, and an agent that pastes a
+  passage from your notes into a query for the group server has sent that
+  passage to the group.
 - **Close the client before you rebuild, with this template.** The demo keeps
   its search index inside the warehouse file. Once the stdio server has
   answered a search it holds that file, and a `stel run` or `stel build` in
@@ -862,12 +864,10 @@ command in this section and both configurations.
   `examples/agent_context_from_builtin_pipeline/`, can be rebuilt while it is
   being served.
 
-One search over both, with each hit labelled personal or group, is not built.
-It is tracked under the personal-context theme (ALE-1142); this recipe is its
-first step (issue #986, ALE-1144), and [one server that lists both
-catalogs](#one-server-that-reads-the-group-too) is the second. `stel init --template personal` scaffolds a
-project made for a notes folder; see [Start a personal context
-store](reference.md#start-a-personal-context-store).
+For one search over both, with each hit labelled personal or group, let your
+own server read the group's, as the next section describes. `stel init
+--template personal` scaffolds a project made for a notes folder; see [Start a
+personal context store](reference.md#start-a-personal-context-store).
 
 ## One server that reads the group too
 
@@ -888,12 +888,33 @@ notes:
 ```
 
 Then serve it over stdio as before, with `STEL_GROUP_TOKEN` set in the server's
-environment. Today this joins the **catalog**: `list_context_models` lists your
-models first and then the group's, each labelled with a `scope` of `personal`
-or `group`. The other four tools still read your project only; one search over
-both sides is the next step (ALE-1150). What the catalog returns, page by page
-and when the group does not answer, is in [the
-reference](mcp-reference.md#the-catalog-with-a-group-upstream).
+environment, and attach only this server to your client. `list_context_models`
+lists your models first and then the group's, each labelled with a `scope` of
+`personal` or `group`. The other tools reach the group in two ways:
+
+- **One search over both.** `search_context` takes `group_model`, a group model
+  to ask the same question of. The two lists come back as one, and every hit
+  says which `scope` it came from:
+
+  ```json
+  {"model": "notes_search", "query": "connection pool exhausted", "group_model": "runbook_search"}
+  ```
+
+- **The group alone.** `search_context`, `get_document`, `get_context_lineage`
+  and `get_entity_neighbors` take `scope`: `personal`, the default, or `group`,
+  which says that `model` is the group's. To open a hit labelled `group`, pass
+  `scope: "group"` with the group's model.
+
+A search that gives neither stays on your machine; nothing is sent to the group.
+
+**A merged list is half personal by construction.** It alternates your hits and
+the group's by rank, yours first, because the two indexes' scores do not share a
+scale. `limit: 10` with enough on both sides is five of each, and your best hit
+is first even when it is weak. Compare a `score` only with scores of the same
+`scope`, and ask with `scope: "group"` when you want the group's own ranking.
+When the group does not answer you still get your own hits, and `scopes` says
+that the group is `missing` and why. The exact shape of both, and of the
+catalog, is in [the reference](mcp-reference.md#reading-a-group-upstream).
 
 - **`url`** is the server's final address, `https` only. `http` is accepted for
   `localhost`, `127.0.0.1` and `::1`. User information, a query or a fragment is
@@ -915,12 +936,27 @@ reference](mcp-reference.md#the-catalog-with-a-group-upstream).
   like, and `.netrc`): the group server must be reachable directly.
   `SSL_CERT_FILE` is honoured, for a group server behind a private CA.
 
-**What leaves your machine.** For a catalog call: your token, the page size and
-cursor, and that the client is `stel` and its version. The group's
-[query log](reference.md#append-only-logs) records the call under your principal
-when its operator has turned the log on. Nothing about your own models,
-documents or query log is sent. The token and the variable's name are in no log,
-artifact or error message.
+**What leaves your machine.** Every call to the group carries your token, and
+that the client is `stel` and its version. Beyond that:
+
+| Call | Sent to the group |
+| --- | --- |
+| `list_context_models` | The page size and cursor |
+| `search_context` with `group_model` or `scope: "group"` | The query text, filter fields and values, the entity scope, the group model's name, the mode, the limits and `detail` |
+| The other three with `scope: "group"` | Everything you passed: the group model's name, the ids or term asked for, and the call's other arguments |
+| Any other call | Nothing |
+
+The group's [query log](reference.md#append-only-logs) records such a call under
+your principal when its operator has turned the log on: a fingerprint of the
+query, and its text and filter values if they also set `capture_query_text`.
+Your documents, your hits, your models' names and your own query log are never
+sent; an agent that puts a passage from your notes in the query text has sent
+that passage. A request your own server refuses is not sent. The token and the
+variable's name are in no log, artifact or error message.
+
+Your own query log, when it is on, records which side a call addressed, the
+group model, and how many results or which error code came back, and nothing
+else the group said.
 
 Why it is built this way, and what was ruled out, is in
 [ADR-0082](adr/0082-a-personal-server-reads-the-groups-context-as-an-mcp-client-and-interleaves-by-rank.md).

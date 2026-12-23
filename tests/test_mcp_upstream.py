@@ -773,7 +773,8 @@ def test_all_five_tools_answer_from_a_real_group_server(
         client = _client(monkeypatch, url)
         catalog = client.list_context_models(ListContextModelsRequest())
         found = client.search_context(
-            SearchContextRequest(model="context_search", query="inflation")
+            SearchContextRequest(model="context_search", query="inflation"),
+            within_seconds=20,
         )
         document = client.get_document(
             GetDocumentRequest(

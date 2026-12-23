@@ -57,3 +57,19 @@ def test_a_mixed_type_column_fails_without_its_values() -> None:
 
     assert SECRET not in raised.value.describe("llm model 'm'")
     assert "'n'" in raised.value.describe("llm model 'm'")
+
+
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [({"v": None}, {"v": "late"}), ({"v": 1}, {"v": 1.5}), ({"k": 1}, {"k": 1, "v": 2})],
+    ids=["first-filled-late", "float-after-integers", "key-first-seen-late"],
+)
+def test_a_frame_takes_its_types_from_every_row(
+    first: dict[str, object], last: dict[str, object]
+) -> None:
+    """An `llm:` publish window holds up to `flush_every` rows. polars infers from
+    100 by default: the late text failed the window after its provider calls, the
+    float was stored as 1 and the late key was dropped (issue #997)."""
+    frame = frame_from_rows([first] * 100 + [last])
+
+    assert frame["v"][-1] == last["v"]

@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from ..interactive_auth import refuse_interactive_auth
 from ..optional_dependencies import import_optional_dependency
 from .authorization import serving_request
 from .contracts import (
@@ -351,6 +352,8 @@ def serve_stdio(
     enforce_warehouse_identity: bool = False,
     settings: ContextServerSettings | None = None,
 ) -> None:
+    # Nobody can complete a browser sign-in for a served process (#365).
+    refuse_interactive_auth()
     service = ContextService.from_project(
         project_dir,
         target=target,
@@ -437,8 +440,9 @@ def network_service(
     """The service a network transport serves, after refusing a wrong identity.
 
     Shared by `serve_network` and the gateway entrypoint (`gateway.py`), so
-    neither can build a many-caller server whose identity is process-wide, or
-    whose tokens are verified and then ignored.
+    neither can build a many-caller server whose identity is process-wide,
+    whose tokens are verified and then ignored, or that opens a browser for a
+    sign-in nobody is watching.
     """
     if transport not in NETWORK_TRANSPORTS:
         raise ValueError(
@@ -447,6 +451,10 @@ def network_service(
         )
     _reject_process_wide_identity(principal_resolver, transport)
     _reject_unverified_token_identity(principal_resolver, token_verifier)
+    # Nobody can complete a browser sign-in for a served process (#365). Here
+    # rather than in each caller, so the gateway, which reaches this without
+    # `stel mcp serve`, refuses it too (ALE-1069).
+    refuse_interactive_auth()
     service = ContextService.from_project(
         project_dir,
         target=target,

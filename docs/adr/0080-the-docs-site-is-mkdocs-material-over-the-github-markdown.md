@@ -186,3 +186,15 @@ Amendments.)
   file in the repository would therefore cost less than that amendment
   said. The build-time cut stays, because it already gives the site every
   benefit.
+- **#1031 (ALE-1194): Vercel hosts the site too, and builds it itself.**
+  Vercel's Git integration builds from `vercel.json`, which runs the docs
+  workflow's staging step and strict build through `scripts/vercel_docs.sh`.
+  The alternative was to keep building in GitHub Actions and push the
+  finished `site/` with the Vercel CLI. That keeps one build environment, but
+  it needs a Vercel token stored as a repository secret, and preview
+  deployments would have to be wired up by hand. Letting Vercel build gives
+  every branch a preview for free and stores no credential in the repository.
+  Two builds can drift, so `tests/test_docs_site.py` pins that both stage and
+  then build strictly from the docs group alone. Vercel serves from its
+  domain's root, so its build takes its own `site_url`. With GitHub Pages'
+  `/constellations/` prefix, every asset link on the 404 page would miss.

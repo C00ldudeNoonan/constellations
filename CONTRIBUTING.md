@@ -326,6 +326,11 @@ The current implementation boundaries are:
 Extend these boundaries through the existing adapter/provider seams and include
 contract tests for every supported implementation.
 
+A retrieval store's config answers `is_local()`: `True` only when every byte
+the store writes, a mirror included, stays on this machine. It defaults to
+`False`, so a project declared `personal: true` refuses a store type that has
+not said (issue #1037, ADR-0085); override it when the type can be local.
+
 Validating a project is configuration work and imports no dataframe library and
 only the active implementations (issue #823, ADR-0066). Three habits keep it so,
 and `tests/test_cli_import_budget.py` fails, naming the module, when one slips:
@@ -396,6 +401,24 @@ mode, so a broken link or anchor fails review. Staging leaves out
 `docs/research/`, `docs/private/` and `_scratch/`. To keep another file off the
 site, add it to `GITHUB_ONLY` in `scripts/docs_site.py`; links to it then go
 to GitHub.
+
+Vercel also builds and hosts the site (ALE-1194, #1031), from its own Git
+integration: `vercel.json` runs `scripts/vercel_docs.sh`, which installs a
+pinned uv and then runs the same staging step and strict build. One thing
+differs. Vercel serves the site from the root of its domain, not from
+`/constellations/`, so staging gets `--site-url` and writes
+`mkdocs.site.yml`, a git-ignored copy of `mkdocs.yml` with only `site_url`
+changed, and Zensical builds from that. Every branch gets a preview
+deployment. A commit that touches none of the docs inputs skips the build
+(`ignoreCommand` in `vercel.json`), and the last deployment stays up.
+
+The Vercel project is `stel-docs`, in the Astrolabe team, and serves
+production at https://stel-docs.vercel.app/ from `master`. Its preview URLs
+sit behind the team's deployment protection, so only team members can open
+them. Change the build in `vercel.json`, not in the dashboard: the file
+overrides the project's settings. GitHub Pages
+keeps publishing until the README and PyPI links move to the Vercel domain.
+Then the Pages deploy job in `.github/workflows/docs.yml` can go.
 
 `docs/reference.md` is served as one page per `## ` section, cut when the
 site is staged, so a new top-level section is a new page. Give it an entry in the

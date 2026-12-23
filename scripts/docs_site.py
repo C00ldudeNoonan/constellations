@@ -181,6 +181,10 @@ def _clear(out: Path) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", type=Path, default=Path("mkdocs.yml"))
+    parser.add_argument(
+        "--site-url",
+        help=f"serve the site from this address: writes {SITE_CONFIG} to build with",
+    )
     args = parser.parse_args(argv)
     config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     root = args.config.resolve().parent
@@ -189,7 +193,39 @@ def main(argv: list[str]) -> int:
         raise ValueError(f"docs_site: {args.config} must set docs_dir: {STAGED}")
     pages = stage(root, out, config.get("nav"))
     print(f"docs_site: staged {len(pages)} pages into {out.relative_to(root)}/")
+    if args.site_url is not None:
+        written = write_site_config(args.config, args.site_url)
+        print(f"docs_site: wrote {written.name} for {args.site_url}")
     return 0
+
+
+# -- another host (issue #1031) ------------------------------------------------
+
+# Written beside mkdocs.yml for a build served from another address; git
+# ignores it, like the staged pages.
+SITE_CONFIG = "mkdocs.site.yml"
+_SITE_URL_LINE = re.compile(r"^site_url:.*$", re.MULTILINE)
+_SITE_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~-]+)*/?")
+
+
+def write_site_config(config: Path, site_url: str) -> Path:
+    """Copy `config` with its `site_url` replaced, for a host that serves the site elsewhere.
+
+    The URL's path is the prefix every page and asset is linked under:
+    `/constellations/` on GitHub Pages, `/` on a Vercel domain. A build made for
+    one host is therefore broken on the other, where its 404 page loads no
+    styles, and its sitemap and canonical links name the wrong site. Only that
+    one line changes, so the copy keeps every comment and the nav as written.
+    """
+    if _SITE_URL.fullmatch(site_url) is None:
+        raise ValueError(f"docs_site: --site-url must be an https:// address, not {site_url!r}")
+    url = site_url if site_url.endswith("/") else f"{site_url}/"
+    text = config.read_text(encoding="utf-8")
+    if len(_SITE_URL_LINE.findall(text)) != 1:
+        raise ValueError(f"docs_site: {config} must set site_url on exactly one line")
+    written = config.parent / SITE_CONFIG
+    written.write_text(_SITE_URL_LINE.sub(lambda _: f"site_url: {url}", text), encoding="utf-8")
+    return written
 
 
 # -- splitting the reference -------------------------------------------------

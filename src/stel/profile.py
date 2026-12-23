@@ -33,7 +33,7 @@ from .config.identifiers import (
     GLOBAL_PROFILES_DIRNAME,
     LEGACY_GLOBAL_PROFILES_DIRNAME,
 )
-from .config.loader import load_project
+from .config.loader import ConfigError, load_project
 from .config.model import ModelConfig
 from .config.profile import (
     DEFAULT_LLM_PROVIDER,
@@ -79,6 +79,16 @@ PROFILES_FILENAME = "profiles.yml"
 
 class ProfileError(Exception):
     pass
+
+
+class PersonalProjectError(ProfileError, ConfigError):
+    """A project declared `personal: true` resolved a target that is not local.
+
+    A `ConfigError`, because the declaration it enforces is project YAML; a
+    `ProfileError` too, because it is raised during profile resolution and
+    every caller of `resolve_profile` already reports that as a configuration
+    failure rather than a traceback (issue #1037, ADR-0085).
+    """
 
 
 @dataclass(frozen=True)
@@ -229,6 +239,12 @@ def resolve_profile(
                 f"'{target_name}' selects {e}"
             ) from e
     retrieval = _resolve_retrieval(selected.retrieval, project_dir, profiles_path)
+    _check_personal_target(
+        project,
+        warehouse,
+        retrieval,
+        where=f"profile '{project.profile}' target '{target_name}' ({profiles_path})",
+    )
     _check_relation_schemas(
         project_dir,
         warehouse,
@@ -251,6 +267,48 @@ def resolve_profile(
         source_paths=selected.source_paths,
         profiles_path=profiles_path,
     )
+
+
+def _check_personal_target(
+    project: ProjectConfig,
+    warehouse: WarehouseConfig,
+    retrieval: ResolvedRetrievalConfig | None,
+    *,
+    where: str,
+) -> None:
+    """Refuse a shared warehouse or store for a project declared personal.
+
+    Here because every command reaches a warehouse or store through profile
+    resolution, and this runs before source discovery, credential lookup,
+    adapter construction or any write (issue #1037). The message names the
+    adapter or store type, never a path: a path can carry a MotherDuck
+    database name or a bucket, and a credential never reaches it.
+    """
+    if not project.personal:
+        return
+    if warehouse.type != "duckdb" or warehouse.local_path() is None:
+        kind = "a MotherDuck (md:) database" if warehouse.type == "duckdb" else (
+            f"a '{warehouse.type}' warehouse"
+        )
+        raise PersonalProjectError(
+            f"Project '{project.name}' declares `personal: true`, so its "
+            f"warehouse must be a local DuckDB file, but {where} uses {kind}. "
+            "Point the target at a DuckDB file path, or remove `personal: true` "
+            "from stel_project.yml if this project is meant to be shared."
+        )
+    if retrieval is None:
+        return
+    for alias in sorted(retrieval.stores):
+        store = retrieval.stores[alias]
+        if not store.is_local():
+            raise PersonalProjectError(
+                f"Project '{project.name}' declares `personal: true`, so its "
+                f"retrieval stores must be local, but {where} has store "
+                f"'{alias}' (type '{store.type}') outside this machine. Use a "
+                "local DuckDB or LanceDB path with no object-store mirror, or "
+                "remove `personal: true` from stel_project.yml if this project "
+                "is meant to be shared."
+            )
 
 
 def _check_relation_schemas(
@@ -328,6 +386,9 @@ def _implicit_local_profile(project: ProjectConfig) -> ResolvedProfile:
     if "schema_name" in project.duckdb.model_fields_set:
         raw["schema"] = project.duckdb.schema_name
     warehouse = parse_warehouse_config(raw)
+    _check_personal_target(
+        project, warehouse, None, where="the inline `duckdb:` block"
+    )
     warehouse.bind_target_name("<inline>")
     return ResolvedProfile(
         profile_name="<inline>",

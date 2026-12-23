@@ -107,6 +107,9 @@ so do not put it on a network transport as it is.
 - **The notes and everything built from them.** `target/personal.duckdb`
   holds the text of your notes, the passages, the vectors, and the index.
   `profiles.yml` has one target, that file, and names no shared warehouse.
+  `personal: true` in `stel_project.yml` keeps it that way: a target
+  pointed at MotherDuck, BigQuery, Snowflake or an object-store search
+  index is refused before stel reads a note or opens a connection.
 - **Searches.** `stel search` and the MCP server read that file. A query is
   not sent anywhere while the embedding provider is `deterministic`. If you
   later add `mcp-upstream` to `profiles.yml`, a search that names a

@@ -6,11 +6,22 @@ exchange assembly, reduction accounting, and markdown rendering happen once in
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .contract import ContextScope, ContextTool, Harness, IdsStatus
+from .contract import (
+    WORKFLOW_NAME_PATTERN,
+    ContextScope,
+    ContextTool,
+    Harness,
+    IdsStatus,
+    TranscriptRepository,
+    WorkflowKind,
+)
+
+_WORKFLOW_NAME = re.compile(WORKFLOW_NAME_PATTERN)
 
 
 @dataclass(frozen=True)
@@ -96,7 +107,18 @@ class ToolCall:
     context: ContextCall | ContextRead | None = None
 
 
-SessionEvent = UserTurn | AssistantProse | ToolCall
+@dataclass(frozen=True)
+class WorkflowStart:
+    """A workflow the session ran (issue #1038); see
+    `contract.TranscriptWorkflow`. `name` is None when the transcript named it
+    with something other than a plain identifier."""
+
+    kind: WorkflowKind
+    name: str | None
+    timestamp: datetime | None
+
+
+SessionEvent = UserTurn | AssistantProse | ToolCall | WorkflowStart
 
 
 @dataclass(frozen=True)
@@ -107,6 +129,22 @@ class ParsedSession:
     project_path: str | None
     git_branch: str | None
     events: tuple[SessionEvent, ...]
+    # Every distinct working directory the transcript records, in order of
+    # first appearance; the repository is read from these when the transcript
+    # did not record one itself (issue #1038).
+    directories: tuple[str, ...]
+    # The repository as the harness recorded it, or None when it recorded
+    # none (Claude Code never does).
+    repository: TranscriptRepository | None
+    # False when this transcript's format cannot show a workflow, so finding
+    # none would not mean there was none.
+    records_workflows: bool
+
+
+def workflow_name(raw: str) -> str | None:
+    """`raw` as a workflow name, or None when it is not a plain identifier."""
+    name = raw.strip().removeprefix("/")
+    return name if _WORKFLOW_NAME.fullmatch(name) else None
 
 
 # Tool-argument keys that name a file being read or written. Deterministic

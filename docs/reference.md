@@ -7639,6 +7639,64 @@ and `v1.1` documents remain valid, and there `context_reads`, `ids_status` and
 the scopes are null, meaning not recorded. An empty `context_reads` means the
 exchange made no such call.
 
+**Each document records its repository and workflows** (issue #1038), so a sharing
+rule (ADR-0083) can match a session by `repo` and `workflow`.
+
+`repository.identity` is a lowercase host and path, such as
+`github.com/acme/platform`. The HTTPS and SSH remotes of one repository give
+the same value (`https://github.com/acme/platform.git`,
+`git@github.com:acme/platform.git` and `ssh://git@github.com:22/acme/platform`
+all do). Any user, password, token and port in the remote URL is dropped before
+the value exists, and the URL itself never lands. A remote that is not a plain
+host and path, such as a local path or a URL with a query string, is
+`unrecognized_remote` rather than stored as written.
+
+`repository.source` says how the value was obtained:
+
+| `source` | Where it came from |
+|---|---|
+| `transcript` | The remote Codex recorded in `session_meta` when the session started |
+| `checkout` | The git config of the session's working directory, read when the transcript was converted. A Claude Code transcript records no remote, so this is the only source for it. It describes the directory as it is now: one moved, deleted or re-pointed since gives a different answer |
+
+The checkout read parses the repository's own `config` file, following a
+worktree's `.git` file to it, and runs no git command, since the directory is
+named by the transcript. It does not apply global config, `include` files or
+`insteadOf` rewrites. With several remotes it takes `origin`, so a fork's
+checkout records the fork.
+
+`identity` is set only when `repository.status` is `known`. Every other status
+is unknown, and a rule that matches on the repository treats it as possibly
+any repository:
+
+| `status` | Meaning |
+|---|---|
+| `known` | `identity` is set |
+| `no_directory` | The transcript records no working directory; `source` is null |
+| `missing_directory` | The directory no longer exists, or is not an absolute path on this machine |
+| `not_a_repository` | The directory is in no git checkout |
+| `no_remote` | The checkout, or Codex's record, has no remote |
+| `several_remotes` | Several remotes and none is `origin` |
+| `unrecognized_remote` | The remote is not a plain host and path |
+| `unreadable` | The git config could not be read, is a symlink, or includes another file that may hold the remote |
+| `several_repositories` | The session's working directories do not all give the same answer, including when one of them can no longer be read |
+
+`workflows` lists what the session ran, each kind and name once, with the
+`exchange_ordinal` it first appeared in:
+
+| `kind` | Claude Code | Codex |
+|---|---|---|
+| `scheduled` | A scheduled task's prompt, `<scheduled-task name="...">`; its local `file` path is not kept | An automation's session (`thread_source: automation`), named by the prompt's `Automation ID` |
+| `slash_command` | A prompt that opens with `<command-name>`. A skill the person runs by its slash name lands here: the transcript does not tell the two apart. The command's arguments are not kept | Not shown in rollouts |
+| `skill` | The agent loading a skill with the `Skill` tool | Not shown in rollouts |
+
+A `name` that is not a plain identifier (letters, digits, `:`, `.`, `_` and `-`)
+is null: the workflow ran, under an unknown name. An empty `workflows` means
+the transcript showed none. A Codex rollout without `thread_source` cannot show
+an automation, so its `workflows` is null rather than empty.
+
+These fields make the document `transcript/v1.3`. `v1` to `v1.2` documents
+remain valid, with `repository` and `workflows` null, meaning not recorded.
+
 `sync` skips any transcript modified within `--min-idle-seconds`
 (default 300): that file is a live session, and its sealed exchanges land on
 a later pass. Landing writes are atomic and named `{harness}-{session_id}.json`,

@@ -43,6 +43,10 @@ What that width-independence buys is real: for the 3.6M-chunk corpus, ~370MB
 of ids rather than ~7GB of text and vectors — the difference between a run
 that finishes in a 4GB container and one that cannot finish at all.
 
+On DuckDB, size the engine as well as the process: DuckDB sizes its own
+buffer pool apart from stel's memory. See
+[Bounding DuckDB's memory](../reference.md#bounding-duckdbs-memory).
+
 **The residency tests do not cover this term.** They measure the largest single
 frame or batch an adapter hands a stage, which is exactly the O(corpus bytes)
 failure the incidents were; a cumulative container is invisible to them. That

@@ -11,7 +11,8 @@ Pages refresh by polling `/api/status`, which reports each artifact's
 modification time; the vendored `static/poll.js` reloads when it moves. The
 live run page is different: elapsed and quiet time move when no file does, so
 `static/live.js` refetches the server-rendered page and swaps its body
-(`live_run.py` reads the events).
+(`live_run.py` reads the events). The history page lists every run whose event
+file `run_events.py` kept, and each opens to the same view as the live page.
 
 A star map is served as `stel concept-cloud` wrote it into `target/star_map/`,
 and only beside a bundle that validates (`star_map.py`). The UI never runs the
@@ -35,7 +36,7 @@ from jinja2 import ChoiceLoader, Environment, FileSystemLoader, select_autoescap
 
 from .config import load_project
 from .docs import DocsError, read_json, read_manifest, read_run_results
-from .live_run import LiveRunError, LiveRunReader
+from .live_run import LiveRunError, LiveRunReader, RunHistoryReader
 from .loopback import (
     LOOPBACK_HOST,
     LoopbackHandler,
@@ -79,6 +80,10 @@ _MODEL_PAGE = re.compile(r"/model_([^/]+)\.html")
 _MODEL_API = re.compile(r"/api/models/([^/]+)")
 _STAR_MAP_PAGE = re.compile(r"/star_map/([^/]+)\.html")
 _STAR_MAP_API = re.compile(r"/api/star_maps/([^/]+)")
+# A run is named by the 32 hex digits of its event file's name, and nothing else
+# reaches the lookup.
+_RUN_PAGE = re.compile(r"/runs/([0-9a-f]{32})\.html")
+_RUN_API = re.compile(r"/api/runs/([0-9a-f]{32})")
 # The sentence endpoint of one map, which is how a request names its map: the
 # viewer asks the path of the page it was served at (ADR-0079).
 _STAR_MAP_SOURCE = re.compile(r"/star_map/([^/]+)/_stel/source(/health)?")
@@ -101,12 +106,14 @@ class UiError(Exception):
 
 @dataclass(frozen=True)
 class UiState:
-    """The project the UI shows: a name, the directory its artifacts live in, and
-    the reader that follows its newest run between polls."""
+    """The project the UI shows: a name, the directory its artifacts live in, the
+    reader that follows its newest run between polls, and the one that folds the
+    runs kept before it."""
 
     project_name: str
     target_dir: Path
     live_reader: LiveRunReader
+    history_reader: RunHistoryReader
 
     def artifact_path(self, filename: str) -> Path | None:
         """The artifact file, or None if it does not exist. A link is refused."""
@@ -150,6 +157,20 @@ class UiState:
         """The newest run-event file, or None if no run has written one."""
         try:
             return self.live_reader.read(now=datetime.now(UTC))
+        except LiveRunError as error:
+            raise UiError(str(error)) from error
+
+    def history(self) -> list[dict[str, Any]]:
+        """One row per kept run-event file, newest first."""
+        try:
+            return self.history_reader.runs(now=datetime.now(UTC))
+        except LiveRunError as error:
+            raise UiError(str(error)) from error
+
+    def past_run(self, invocation_id: str) -> dict[str, Any] | None:
+        """One kept run in full, or None if no kept file has this id."""
+        try:
+            return self.history_reader.run(invocation_id, now=datetime.now(UTC))
         except LiveRunError as error:
             raise UiError(str(error)) from error
 
@@ -317,6 +338,14 @@ def _api_payload(state: UiState, path: str) -> dict[str, Any] | tuple[HTTPStatus
         return state.status()
     if path == "/api/live":
         return {"run": state.live()}
+    if path == "/api/runs":
+        return {"runs": state.history()}
+    run_match = _RUN_API.fullmatch(path)
+    if run_match is not None:
+        run = state.past_run(run_match.group(1))
+        if run is None:
+            return HTTPStatus.NOT_FOUND, "no such run"
+        return {"run": run}
     if path == "/api/star_maps":
         return {"star_maps": state.star_maps()}
     map_match = _STAR_MAP_API.fullmatch(path)
@@ -362,7 +391,18 @@ def _api_payload(state: UiState, path: str) -> dict[str, Any] | tuple[HTTPStatus
 def _page_context(state: UiState, path: str) -> tuple[str, dict[str, Any]] | None:
     """The (template, context) for a page path, or None if no page has that path."""
     if path == "/live.html":
-        return "live.html", {"run": state.live()}
+        return "live.html", {"run": state.live(), "follow": True}
+    if path == "/history.html":
+        return "history.html", {"runs": state.history()}
+    run_match = _RUN_PAGE.fullmatch(path)
+    if run_match is not None:
+        run = state.past_run(run_match.group(1))
+        if run is None:
+            return None
+        # A run that has ended does not change; only one that may still be
+        # going is refetched.
+        follow = run["state"] not in ("finished", "stopped")
+        return "live.html", {"run": run, "follow": follow, "past": True}
     if path == "/star_map.html":
         return "star_map.html", {"star_maps": state.star_maps()}
     report = {"/run.html": RUN_RESULTS_FILENAME, "/plan.html": PLAN_FILENAME,
@@ -443,7 +483,10 @@ def ui_server(
     if not target_dir.is_dir():
         raise UiError(f"No {target_dir}. Run `stel compile` first.")
     state = UiState(
-        project_name=project.name, target_dir=target_dir, live_reader=LiveRunReader(target_dir)
+        project_name=project.name,
+        target_dir=target_dir,
+        live_reader=LiveRunReader(target_dir),
+        history_reader=RunHistoryReader(target_dir),
     )
     handler_for = _ui_handler
     static = StaticTree(_STATIC_DIR)

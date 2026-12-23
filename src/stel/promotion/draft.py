@@ -165,6 +165,10 @@ def draft_golden_set(
                 f"No candidate judgments for context model '{context_model}'"
             )
     model = _resolve_context_model(rows)
+    # A row with no model is a hit the corpus could not attribute to an index,
+    # such as a group hit in a merged personal search (#1043). Leaving it in
+    # would put another index's ids into this one's golden set.
+    rows = [row for row in rows if row.context_model == model]
     id_space = _resolve_id_space(rows)
 
     grouped: dict[str, list[CandidateRow]] = defaultdict(list)

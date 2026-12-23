@@ -7779,6 +7779,37 @@ promotion reconciles it against the target's `id_field` rather than assuming).
 naming its id. `zero_result` is the one honest negative. Failed calls
 contribute nothing at all.
 
+Each row also carries `scope`, the transcript's label for the hit: `personal`
+or `group` after a search on a personal server that merged the group's hits
+into its own (`group_model`, ADR-0082), `unknown` from a server with no
+`mcp-upstream`, and null where nothing was recorded (a `zero_result` row, or a
+document older than `transcript/v1.2`). `context_model` is the call's `model`,
+which names the personal side only, so a hit gets it only when it is certainly
+that index's:
+
+| `scope` | `context_model` |
+|---|---|
+| `personal`, or null | the call's `model` |
+| `unknown`, and no hit of the call is labelled | the call's `model`: an unlabelled server reads one store |
+| `group` | null |
+| `unknown` beside a labelled hit | null: it could be either side |
+
+Group hits are kept as rows so a reviewer sees everything that came back, but
+with no model: the group model a merged search asked is not in the transcript,
+and a `scope: group` search, whose `model` *is* the group's, looks the same
+from it. For the same reason a merged search whose personal side matched
+nothing writes **no** `zero_result` for the personal model: the group answered,
+and the call cannot be told from a `scope: group` one, where that negative
+would be false. `candidate_id` includes the scope, so an id both sides returned
+is two rows on two keys; an id repeated within one side is one row.
+`stel promote` drafts from the rows of one context model, so a row with none
+never reaches a golden set.
+
+`stel.transcripts.transforms.correction_inputs` lists the same scopes beside
+its ids: `candidate_context_scopes` is a JSON array aligned with
+`candidate_context_ids`, and an id both sides returned is listed once per
+side.
+
 These are candidates, never goldens: nothing here is read by
 `retrieval_tests:` or `eval:`, and nothing promotes itself at any confidence
 (#329 rule 2). Promotion is a separate human step.

@@ -101,9 +101,14 @@ def cast_declared_columns(
 
 
 def frame_from_rows(rows: list[dict[str, Any]]) -> pl.DataFrame:
-    """Build a frame from row dicts; a mixed-type column fails without its values."""
+    """Build a frame from row dicts; a mixed-type column fails without its values.
+
+    Types come from every row: polars looks at the first 100 by default, so a
+    field first filled in later failed the frame, and a float after 100 integers
+    lost its fraction (issue #997).
+    """
     try:
-        return pl.DataFrame(rows)
+        return pl.DataFrame(rows, infer_schema_length=None)
     except _STRICT_FAILURES:
         names = list(dict.fromkeys(key for row in rows for key in row))
         failures: dict[str, tuple[str, int | None]] = {}

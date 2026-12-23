@@ -91,8 +91,9 @@ def parse_context_call(
         # corpus had no match; only a successful empty result is a zero
         # result (Codex review).
         # Rows whose ids were refused still came back, so the count of rows,
-        # not of kept ids, decides whether the retrieval was empty.
-        zero_results=error_code is None and not rows,
+        # not of kept ids, decides whether the retrieval was empty. Only a
+        # mapping is a row: a bare string or number in `results` is not one.
+        zero_results=error_code is None and not any(isinstance(row, dict) for row in rows),
         error_code=error_code,
     )
 

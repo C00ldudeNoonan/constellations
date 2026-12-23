@@ -393,6 +393,12 @@ def test_a_value_not_shaped_like_an_id_is_not_kept(tmp_path: Path) -> None:
     assert call.zero_results is False
     assert "secret pasted" not in document.model_dump_json()
 
+    # An entry that is not a mapping is not a row, so a result of only such
+    # entries came back empty, as it did before issue #972.
+    not_rows = {"schema_version": "mcp_context/v2", "results": ["junk", 3]}
+    call, _ = _only_call(tmp_path, _session(result=json.dumps(not_rows)))
+    assert call.zero_results is True
+
 
 def test_an_unknown_error_code_is_recorded_as_unknown(tmp_path: Path) -> None:
     """An error code outside `MCPErrorCode` is free text from the result body,

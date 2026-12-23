@@ -1,0 +1,11 @@
+version: 2
+
+sources:
+  - name: notes
+    description: "Your notes: every markdown file under ./notes/"
+    path: "./notes/"
+    file_pattern: "*.md"
+    recursive: true
+    # To index a folder you already keep elsewhere (an Obsidian vault, a
+    # docs checkout), point `path:` at it and add `external: true`, which is
+    # the explicit opt-in for reading outside the project directory.

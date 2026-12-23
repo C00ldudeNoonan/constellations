@@ -1,6 +1,6 @@
 # ADR-0083: A share needs the person's consent and the org's permission, each checked on its own side
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-22
 - **Prompted by:** ALE-1159 (theme ALE-1142); builds on ADR-0006, ADR-0010,
   ADR-0071 and ADR-0082
@@ -41,6 +41,11 @@ It has no repository identity and no workflow field.
 **A transcript records some of the group context it used.** `context_calls`
 keeps the ids that `search_context` returned. It does not record `get_document`
 calls, and does not say which scope an id came from.
+
+The last two were true when this was drafted and have since been fixed:
+`transcript/v1.2` records `get_document` calls and the scope of each id
+(ALE-1168), and `transcript/v1.3` records the repository and workflows
+(ALE-1169). An older transcript has null there, meaning not recorded.
 
 ## Decision
 
@@ -212,17 +217,17 @@ Revoke itself (deletion, tombstones, notices) is ALE-1165.
 
 ### What ships first
 
-Session sharing, with `session` as the only matcher. `repo` and `workflow` need
-an additive transcript version that records them (ALE-1169). `topic` needs a
-classifier with a measured miss rate (ALE-1166). Until each exists, a policy
-that uses it is refused at load.
+Session sharing, with `session` as the only matcher. The transcript now records
+what `repo` and `workflow` match on (ALE-1169), but those matchers come with
+ALE-1166. `topic` needs a classifier with a measured miss rate (ALE-1166). Until
+each matcher exists, a policy that uses it is refused at load.
 
 `require` is not in the first release. It must name a repo or workflow, so no
-valid `require` rule can be written before ALE-1169.
+valid `require` rule can be written before those matchers exist.
 
-The transcript must also record `get_document` calls and the scope of each id
-before the audience rule can be relied on (ALE-1168). Sharing does not ship
-before that, or before ALE-1061 stops shell output surviving conversion.
+Sharing also waited on two transcript fixes, both merged: `get_document` calls
+and the scope of each id, which the audience rule needs (ALE-1168), and shell
+output no longer surviving conversion (ALE-1061).
 
 ## Alternatives considered
 
@@ -314,6 +319,8 @@ has to be readable by personal servers that hold no warehouse credential.
 - **The audience rule covers only what the transcript records.** Text pasted
   from elsewhere, or read by a tool other than stel, has no id. The dry run is
   the only check on it.
+  A subagent's stel reads are not recorded either, so ALE-1163 has to close that
+  gap or treat such a session's sources as unknown.
 - **Distilling costs a model call and sends the session to that model's
   provider.** That is a separate disclosure from sharing with the group, and
   the documentation has to say so. A local model avoids it.
@@ -341,5 +348,8 @@ Read against `master` at 798f0ed on 2026-12-22:
 - `transcripts/context_calls.py`: `SEARCH_TOOL = "search_context"`; its comment
   states that `get_document` is not captured. `TranscriptContextCall` has no
   scope field.
+
+The transcript lines above describe that commit. See Context for what has
+changed since.
 
 Not verified: any of this running. No code exists for it yet.

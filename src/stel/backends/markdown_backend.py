@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import yaml
+from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from .base import BaseBackend, ExtractionResult
 from .options import MarkdownBackendOptions
@@ -26,6 +28,17 @@ def _timestamp_text(loader: _FrontmatterLoader, node: yaml.ScalarNode) -> str:
 
 
 _FrontmatterLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_text)
+
+# Frontmatter may expand through aliases to this many times its own length, or
+# to this many characters if that is more (issue #1022). Without aliases a
+# document never comes near either.
+_EXPANSION_PER_CHARACTER = 10
+_EXPANSION_FLOOR = 100_000
+_EXPANSION_WARNING = (
+    "Frontmatter YAML aliases expand past the size limit "
+    f"({_EXPANSION_PER_CHARACTER} times the frontmatter, "
+    f"or {_EXPANSION_FLOOR:,} characters) and are dropped"
+)
 
 
 @register(options_model=MarkdownBackendOptions)
@@ -97,21 +110,91 @@ class MarkdownBackend(BaseBackend):
             warnings.append("Frontmatter fence opened but not closed")
             return {}, content
 
-        try:
-            fm = yaml.load("\n".join(lines[1:end_idx]), Loader=_FrontmatterLoader) or {}
-        except Exception as e:
-            # Not only `YAMLError`: a tagged scalar PyYAML cannot build
-            # (`!!int`, `!!float`, `!!bool` over text) raises the builtin's
-            # own error, whose message quotes the value (issue #968).
-            warnings.append(_frontmatter_error(e))
-            return {}, "\n".join(lines[end_idx + 1 :]).lstrip("\n")
-
+        fm = _load_frontmatter("\n".join(lines[1:end_idx]), warnings) or {}
         if not isinstance(fm, dict):
             warnings.append("Frontmatter must parse as a YAML mapping")
             fm = {}
 
         body = "\n".join(lines[end_idx + 1 :]).lstrip("\n")
         return fm, body
+
+
+def _load_frontmatter(text: str, warnings: list[str]) -> Any:
+    """The frontmatter's YAML value, or None with a warning when it is refused.
+
+    The document is composed first and built only if its aliases stay within
+    the size limit (issue #1022). PyYAML builds an alias as a shared reference,
+    so nine aliases a level deep cost nothing to load -- and everything to
+    serialise: a 482-byte file wrote about 398M characters into its row. A
+    merge key (`<<: [*a, *a]`) is worse, because PyYAML copies the merged
+    pairs while it builds, so the load itself took seconds per 60 bytes.
+    """
+    loader = _FrontmatterLoader(text)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        limit = max(_EXPANSION_FLOOR, _EXPANSION_PER_CHARACTER * len(text))
+        if _expands_past(node, limit):
+            warnings.append(_EXPANSION_WARNING)
+            return None
+        return loader.construct_document(node)  # type: ignore[no-untyped-call]
+    except Exception as e:
+        # Not only `YAMLError`: a tagged scalar PyYAML cannot build
+        # (`!!int`, `!!float`, `!!bool` over text) raises the builtin's
+        # own error, whose message quotes the value (issue #968).
+        warnings.append(_frontmatter_error(e))
+        return None
+    finally:
+        loader.dispose()  # type: ignore[no-untyped-call]
+
+
+def _expands_past(root: Node, limit: int) -> bool:
+    """Whether the composed YAML, with every alias written out, passes `limit`.
+
+    A scalar counts its characters (at least one) and a sequence or mapping
+    counts one plus its items, keys included, so without aliases the count
+    stays within the frontmatter's own length. An alias is the node it names,
+    reached again: each node's expanded size is computed once and reused, so
+    the walk is linear in the nodes written, however many times an alias
+    repeats them. An alias back to a node still being walked (a cycle) counts
+    one here; the built value is refused for that later (issue #970).
+    """
+    sizes: dict[int, int] = {}
+    on_path: set[int] = set()
+    # (node, its children, an iterator over them); a node is on the path
+    # from the moment it is pushed until it is sized.
+    stack: list[tuple[Node, list[Node], Iterator[Node]]] = []
+
+    def push(node: Node) -> None:
+        children = _child_nodes(node)
+        on_path.add(id(node))
+        stack.append((node, children, iter(children)))
+
+    push(root)
+    while stack:
+        node, children, unvisited = stack[-1]
+        child = next(unvisited, None)
+        if child is not None:
+            if id(child) not in sizes and id(child) not in on_path:
+                push(child)
+            continue
+        stack.pop()
+        on_path.discard(id(node))
+        size = max(1, len(node.value)) if isinstance(node, ScalarNode) else 1
+        size += sum(sizes.get(id(child), 1) for child in children)
+        if size > limit:
+            return True
+        sizes[id(node)] = size
+    return False
+
+
+def _child_nodes(node: Node) -> list[Node]:
+    if isinstance(node, SequenceNode):
+        return list(node.value)
+    if isinstance(node, MappingNode):
+        return [item for pair in node.value for item in pair]
+    return []
 
 
 def _string_keys(frontmatter: dict[Any, Any], warnings: list[str]) -> dict[str, Any]:

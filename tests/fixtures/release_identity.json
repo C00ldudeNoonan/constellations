@@ -176,7 +176,12 @@
     {
       "case": "backend:markdown",
       "field": "extraction.backend_implementation",
-      "reason": "#970 made the markdown backend drop cyclic frontmatter with a warning instead of aborting the run, #968 made it report a parse failure by exception type and position instead of the parser's message, and #1006 made it drop a frontmatter key that is not a string, with a warning, instead of aborting the run; none of these changes a row published before. #997 made it write unquoted frontmatter dates and timestamps as ISO 8601 text, which does: reprocess models whose frontmatter has them (`--full-refresh` where the column was typed by inference), and run `stel adopt --select <model>` for the rest."
+      "reason": "#970 made the markdown backend drop cyclic frontmatter with a warning instead of aborting the run, #968 made it report a parse failure by exception type and position instead of the parser's message, and #1006 made it drop a frontmatter key that is not a string, with a warning, instead of aborting the run; none of these changes a row published before. #997 made it write unquoted frontmatter dates and timestamps as ISO 8601 text, which does: reprocess models whose frontmatter has them (`--full-refresh` where the column was typed by inference), and run `stel adopt --select <model>` for the rest. #1022 made it drop frontmatter whose aliases expand past a size limit, with a warning; no row within the limit changes."
+    },
+    {
+      "case": "backend:html",
+      "field": "extraction.backend_implementation",
+      "reason": "#1022 made the html backend refuse, with `include_structure`, a document whose tables nest more than 16 deep or whose table cells pass a size limit; no row within the limits changes, so after upgrading run `stel plan` and `stel adopt --select <model>` for html models rather than reprocessing."
     },
     {
       "case": "backend:pdf",

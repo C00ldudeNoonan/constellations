@@ -6,7 +6,7 @@ classifiers, clustering, topic models, named-entity enrichment, deduplication,
 and deterministic metrics are cheaper, easier to reproduce, and often enough
 for production document pipelines.
 
-This page defines the v0.2 design contract. The executable slice is
+This page is the `ml:` contract. The executable slice is
 `task: features` with built-in count, TF-IDF, and hashing vectorizers plus
 `task: classifier` with built-in multinomial Naive Bayes. Roadmap task names
 remain part of the configuration vocabulary, but fail compile until an
@@ -46,6 +46,11 @@ scikit-learn:
 | `builtin.count` | Long-form sparse count features. `binary: true` stores presence/absence counts. | Persists `metadata.json` and `vocabulary.json`. |
 | `builtin.tfidf` | Long-form sparse TF-IDF features with `tf`, `idf`, `tfidf`, and `value`. | Persists `metadata.json` and `vocabulary.json`. |
 | `builtin.hashing` | Stateless long-form hashed features with `hash_bucket` and `value`. | Persists `metadata.json` only. |
+
+Every feature table is long-form and keyed by a stable `row_id`, one row per
+document and term, with `term`, `term_index`, `count`, `tf`, `idf`, `tfidf`, and
+`value` columns where the provider produces them. Fitted providers write
+their artifacts at the model's `artifact.path`.
 
 Common vectorizer options:
 

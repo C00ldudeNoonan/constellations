@@ -61,6 +61,7 @@ from .events import (
     parse_timestamp,
     workflow_name,
 )
+from .reading import open_transcript
 
 HARNESS: Harness = "claude-code"
 
@@ -200,7 +201,7 @@ def _raw_text(content: Any) -> str:
 
 def _entries(path: Path) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as handle:
+    with open_transcript(path) as handle:
         for line in handle:
             line = line.strip()
             if not line:

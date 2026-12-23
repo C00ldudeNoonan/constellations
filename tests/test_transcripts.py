@@ -2,10 +2,14 @@
 assembly, reduction, rendering, and landing writes."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,9 +22,11 @@ from stel.transcripts import (
     convert_file,
     detect_harness,
     parse_transcript,
+    reading,
     sync_transcripts,
     write_landing_document,
 )
+from stel.transcripts.convert import SyncResult
 
 _SID_CLAUDE = "0f5a2c1e-1111-4aaa-8bbb-000000000001"
 _SID_CODEX = "0199aaaa-2222-7bbb-8ccc-000000000002"
@@ -527,3 +533,192 @@ def test_the_contract_refuses_a_hostile_session_id(tmp_path: Path, session_id: s
     payload["session_id"] = session_id
     with pytest.raises(ValidationError):
         TranscriptDocument.model_validate(payload)
+
+
+# Compressed Codex rollouts (issue #1045, ALE-1204). Codex writes
+# `rollout-*.jsonl.zst`; before this, sync globbed `*.jsonl` and found none.
+
+
+def _settled(*paths: Path) -> None:
+    old = time.time() - 3600
+    for path in paths:
+        os.utime(path, (old, old))
+
+
+def _write_zst(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(reading.zstd_module().compress(data))
+    return path
+
+
+def _sync_codex(codex_dir: Path, out: Path) -> SyncResult:
+    return sync_transcripts(
+        out_dir=out, claude_dir=None, codex_dir=codex_dir, min_idle_seconds=600
+    )
+
+
+def test_a_compressed_rollout_converts_to_the_same_document_as_its_twin(
+    tmp_path: Path,
+) -> None:
+    """Sync finds a `.jsonl.zst` rollout nested by date, and the document is
+    the plain twin's in everything but the path it was read from."""
+    plain = _write_jsonl(tmp_path / "plain" / "rollout-x.jsonl", _codex_lines())
+    codex_dir = tmp_path / "sessions"
+    compressed = _write_zst(
+        codex_dir / "2026" / "08" / "21" / "rollout-x.jsonl.zst", plain.read_bytes()
+    )
+    _settled(compressed)
+
+    result = _sync_codex(codex_dir, tmp_path / "landing")
+    twin = convert_file(plain, tmp_path / "twin")
+
+    assert twin is not None
+    assert [p.name for p in result.written] == [f"codex-{_SID_CODEX}.json"]
+    assert result.unreadable == ()
+    from_zst = json.loads(result.written[0].read_text(encoding="utf-8"))
+    from_plain = json.loads(twin.read_text(encoding="utf-8"))
+    assert from_zst.pop("source_path") == str(compressed)
+    from_plain.pop("source_path")
+    assert from_zst == from_plain
+
+
+def test_a_decompression_bomb_is_refused_at_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rollout that decompresses past the size cap is refused once the cap
+    is passed, not after it has been read. Frames concatenate, so a few KiB of
+    zstd here expand to 400 MiB of blank-padded lines."""
+    real = reading.zstd_module()
+    mib = 1024 * 1024
+    head = (json.dumps(_codex_lines()[0]) + "\n").encode()
+    filler = b" " * (mib - 1) + b"\n"
+    frame = real.compress(filler)
+    path = tmp_path / "sessions" / "rollout-bomb.jsonl.zst"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(real.compress(head) + frame * 400)
+    _settled(path)
+    decompressed = [0]
+
+    class CountingZstdFile(real.ZstdFile):
+        def read(self, size: int = -1) -> bytes:
+            data = super().read(size)
+            decompressed[0] += len(data)
+            return data
+
+    monkeypatch.setattr(
+        reading,
+        "zstd_module",
+        lambda: SimpleNamespace(ZstdFile=CountingZstdFile, ZstdError=real.ZstdError),
+    )
+
+    result = _sync_codex(tmp_path / "sessions", tmp_path / "landing")
+
+    assert result.written == ()
+    [error] = result.unreadable
+    assert error.source == path
+    assert error.reason == "decompresses to more than 256 MiB"
+    assert decompressed[0] <= reading._MAX_DECOMPRESSED_BYTES + mib
+
+
+def test_a_line_past_the_cap_is_refused(tmp_path: Path) -> None:
+    path = _write_zst(tmp_path / "rollout-long.jsonl.zst", b"x" * (17 * 1024 * 1024))
+
+    with pytest.raises(reading.TranscriptReadError) as raised:
+        convert_file(path, tmp_path / "landing")
+
+    assert raised.value.reason == "has a line longer than 16 MiB"
+
+
+def test_a_corrupt_rollout_is_reported_and_the_sync_goes_on(tmp_path: Path) -> None:
+    """Garbage and a truncated stream are each named with a fixed reason; the
+    good rollout beside them still lands, and no content reaches the output."""
+    codex_dir = tmp_path / "sessions"
+    lines = _codex_lines()
+    lines[1]["payload"]["content"][0]["text"] = "CANARY-PROMPT " + "z" * 4000
+    body = ("\n".join(json.dumps(line) for line in lines) + "\n").encode()
+    good = _write_zst(codex_dir / "rollout-good.jsonl.zst", (
+        "\n".join(json.dumps(line) for line in _codex_lines()) + "\n"
+    ).encode())
+    garbage = codex_dir / "rollout-garbage.jsonl.zst"
+    garbage.write_bytes(b"CANARY-BYTES not a zstd frame")
+    truncated = _write_zst(codex_dir / "rollout-truncated.jsonl.zst", body)
+    truncated.write_bytes(truncated.read_bytes()[:-20])
+    _settled(good, garbage, truncated)
+    out = tmp_path / "landing"
+
+    synced = CliRunner().invoke(
+        cli, ["transcripts", "sync", "--out", str(out), "--codex-dir", str(codex_dir),
+              "--claude-dir", str(tmp_path / "none")],
+    )
+
+    assert synced.exit_code == 0, synced.output
+    assert "wrote 1 transcript document(s)" in synced.output
+    assert "could not read 2 transcript(s):" in synced.output
+    for path in (garbage, truncated):
+        assert f"Transcript {path} is not a valid zstd stream; skipped." in synced.output
+    assert "CANARY" not in synced.output
+    assert [p.name for p in out.iterdir()] == [f"codex-{_SID_CODEX}.json"]
+
+
+def test_sync_follows_no_linked_rollout_or_directory(
+    tmp_path: Path, make_junction: Callable[[Path, Path], None]
+) -> None:
+    """A junctioned directory is skipped (it runs on Windows without privilege),
+    and so is a symlinked `.zst` where symlinks can be made."""
+    outside = tmp_path / "outside"
+    target = _write_zst(outside / "rollout-x.jsonl.zst", (
+        "\n".join(json.dumps(line) for line in _codex_lines()) + "\n"
+    ).encode())
+    _settled(target)
+    codex_dir = tmp_path / "sessions"
+    codex_dir.mkdir()
+    make_junction(codex_dir / "2026", outside)
+
+    assert _sync_codex(codex_dir, tmp_path / "landing").written == ()
+
+
+def test_sync_follows_no_symlinked_rollout(tmp_path: Path) -> None:
+    target = _write_zst(tmp_path / "outside" / "rollout-x.jsonl.zst", (
+        "\n".join(json.dumps(line) for line in _codex_lines()) + "\n"
+    ).encode())
+    _settled(target)
+    codex_dir = tmp_path / "sessions"
+    codex_dir.mkdir()
+    link = codex_dir / "rollout-x.jsonl.zst"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        # WinError 1314: creating a symlink needs a privilege Windows withholds.
+        pytest.skip("symlinks are unavailable on this platform")
+
+    assert _sync_codex(codex_dir, tmp_path / "landing").written == ()
+
+
+@pytest.mark.skipif(
+    sys.version_info >= (3, 14), reason="the standard library reads zstd from 3.14"
+)
+def test_without_zstd_sync_names_the_install_and_converts_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex_dir = tmp_path / "sessions"
+    plain = _write_jsonl(codex_dir / "rollout-a.jsonl", _codex_lines())
+    compressed = _write_zst(codex_dir / "rollout-b.jsonl.zst", plain.read_bytes())
+    _settled(plain, compressed)
+    real_find_spec = importlib.util.find_spec
+
+    def find_spec(name: str, package: str | None = None) -> object:
+        if name == "backports" or name.startswith("backports."):
+            return None
+        return real_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+
+    synced = CliRunner().invoke(
+        cli, ["transcripts", "sync", "--out", str(tmp_path / "landing"),
+              "--codex-dir", str(codex_dir), "--claude-dir", str(tmp_path / "none")],
+    )
+
+    assert synced.exit_code == 0, synced.output
+    assert "wrote 1 transcript document(s)" in synced.output
+    assert "left 1 compressed Codex rollout(s) (.jsonl.zst) unread" in synced.output
+    assert "pip install 'stel[zstd]'" in synced.output

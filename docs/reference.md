@@ -101,6 +101,7 @@ The core install stays lean. Add only the feature groups a project uses:
 | `vertex` | Google Vertex AI text embeddings (`google-genai`) |
 | `lancedb` | Local LanceDB search-index publication and queries (the `duckdb` search store needs no extra) |
 | [`mcp`](mcp.md) | Read-only governed context server over MCP (stdio or HTTP), on FastMCP; includes the [FastMCP Gateway entrypoint](mcp.md#deploying-to-the-fastmcp-gateway) |
+| `zstd` | Reading compressed Codex rollouts (`.jsonl.zst`) in [agent transcripts](#agent-transcripts), on Python before 3.14 (`backports-zstd`); 3.14's standard library needs no extra |
 | `all` | Every optional feature above |
 
 For example, `uv add 'stel[pdf,text]'` installs PDF and text processing,
@@ -7588,6 +7589,27 @@ under a `## [<ordinal>] <prompt>` markdown heading, so a `chunk:` model with
 stel transcripts convert <transcript.jsonl> --out <landing-dir>   # e.g. from a SessionEnd hook
 stel transcripts sync --out <landing-dir>                          # scan ~/.claude/projects and ~/.codex/sessions
 ```
+
+**What `sync` reads** (issue #1045). Under the Claude Code directory, each
+`<project>/<session>.jsonl`. Under the Codex directory, at any depth, both
+`*.jsonl` and `*.jsonl.zst`: current Codex releases write their rollouts
+zstd-compressed. Claude Code writes plain JSONL only, so its `.zst` files are
+not looked for. Discovery follows no symlink or Windows junction, to a file or
+a directory; a linked entry is skipped. `convert` reads either form of a file
+it is given.
+
+A compressed rollout converts to the same document as the plain file it
+decompresses to; only `source_path` differs. It is read as a stream, never
+decompressed whole, and refused once it decompresses past 256 MiB or holds a
+line longer than 16 MiB (the largest real rollout seen was under 9 MB), so a
+few kilobytes of zstd cannot cost gigabytes. A refused, corrupt or truncated
+`.zst` is skipped and named on stderr with a fixed reason (`decompresses to
+more than 256 MiB`, `has a line longer than 16 MiB`, `is not a valid zstd
+stream`, `is not UTF-8 text`), never a line of its content; the other
+sessions still convert and the command exits 0. On Python before 3.14,
+reading `.zst` needs the `zstd` extra (`pip install 'stel[zstd]'`); without
+it `sync` converts everything else and reports how many compressed rollouts
+it left unread, with that command, and `convert` of a `.zst` stops with it.
 
 Reduction is the contract, not a tuning knob: user prompts (truncated beyond
 4,000 characters — pasted bulk content does not land whole) and assistant

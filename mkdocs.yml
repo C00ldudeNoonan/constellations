@@ -71,6 +71,7 @@ nav:
   - Get started:
       - Your first pipeline: tutorials/first-pipeline.md
       - From documents to agent context: tutorials/documents-to-agent-context.md
+      - A personal context store: reference/start-a-personal-context-store.md
       - Examples: reference/examples-in-this-repo.md
   - How-to guides:
       - Plan and run a change: reference/planning-a-change-stel-plan.md

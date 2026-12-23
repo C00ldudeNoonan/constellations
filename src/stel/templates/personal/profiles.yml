@@ -1,0 +1,42 @@
+__PROJECT_NAME__:
+  target: local
+  outputs:
+    # The only target, on purpose. A personal store is a file on this
+    # machine: no shared warehouse is named here, so nothing in this project
+    # can write to one.
+    local:
+      # One file holds everything: the extracted notes, the incremental
+      # state, and the search index. Open it with any DuckDB client. It holds
+      # the text of your notes, so treat it like the notes themselves.
+      warehouse:
+        type: duckdb
+        path: ./target/personal.duckdb
+        schema: __PROJECT_NAME__
+      retrieval:
+        default: local
+        # "Public" is stel's word for an index with no per-row policy
+        # filter: whoever can open this file or reach a server over it can
+        # search all of it. That is the right shape for a store with one
+        # reader, and it is why `stel search` works here with no identity.
+        # A profile has to opt in before any such index is published.
+        allow_public_indexes: true
+        stores:
+          # Vector and full-text search run inside the warehouse file
+          # itself, through DuckDB's `vss` and `fts` extensions. DuckDB
+          # downloads them once on first use; an offline host needs them
+          # installed beforehand.
+          local:
+            type: duckdb
+            path: ./target/personal.duckdb
+
+      # Uncomment together with the `vertex` block in
+      # models/chunk_embeddings.yml (README, "What the embedding step sends
+      # and costs"). The cache keeps every vector the provider returns, so a
+      # rebuild never pays for the same passage twice. It holds hashes and
+      # vectors, no text, and is created readable by its owner only.
+      # embedding:
+      #   provider: vertex
+      #   cache_path: ./target/embedding_cache.duckdb
+      #   provider_options:
+      #     project: your-gcp-project
+      #     location: us-central1

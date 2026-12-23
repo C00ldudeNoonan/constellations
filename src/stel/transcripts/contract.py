@@ -23,7 +23,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # v1.2 adds `TranscriptExchange.context_reads`, and the scopes and `ids_status`
 # of a `TranscriptContextCall` (issue #1017). Additive again: each new field is
 # null in an older document, meaning "not recorded", never "nothing to record".
-TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.2"
+# v1.3 adds `TranscriptDocument.repository` and `.workflows` (issue #1038), so a
+# sharing rule can match on them (ADR-0083). Additive, null when not recorded.
+TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.3"
 
 Harness = Literal["claude-code", "codex"]
 
@@ -52,6 +54,40 @@ ContextTool = Literal[
 # collapse onto one landing name.
 SESSION_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
 _SESSION_ID = re.compile(SESSION_ID_PATTERN)
+
+
+# How a session's repository identity was obtained (issue #1038):
+#   transcript  the harness recorded the remote when the session ran (Codex);
+#   checkout    read from the local checkout's git config at conversion time,
+#               which can since have been moved, deleted or re-pointed.
+RepositorySource = Literal["transcript", "checkout"]
+
+# Why `identity` is or is not set. Every value but `known` is unknown, never a
+# non-match: a rule that matches on the repository must treat it as possibly
+# any repository.
+RepositoryStatus = Literal[
+    "known",
+    "no_directory",
+    "missing_directory",
+    "not_a_repository",
+    "no_remote",
+    "several_remotes",
+    "unrecognized_remote",
+    "unreadable",
+    "several_repositories",
+]
+
+# `github.com/acme/platform`: a lowercase host and one or more path segments,
+# never a scheme, user, password, token or port.
+REPOSITORY_IDENTITY_PATTERN = (
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
+    r"(?:/[a-z0-9_.~-]+)+$"
+)
+
+# What started or steered a session (issue #1038). See `TranscriptWorkflow`.
+WorkflowKind = Literal["scheduled", "slash_command", "skill"]
+
+WORKFLOW_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$"
 
 
 def is_plain_session_id(session_id: str) -> bool:
@@ -137,6 +173,54 @@ class TranscriptContextRead(BaseModel):
     error_code: str | None
 
 
+class TranscriptRepository(BaseModel):
+    """Which repository a session worked in (issue #1038).
+
+    `identity` is set only when `status` is `known`. It is normalized so the
+    HTTPS and SSH remotes of one repository give one value, and it never holds
+    the user, password or token a remote URL can embed: those are dropped
+    before the value exists. `source` is null only for `no_directory`, where
+    there was nothing to read.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    identity: str | None = Field(pattern=REPOSITORY_IDENTITY_PATTERN)
+    status: RepositoryStatus
+    source: RepositorySource | None
+
+    @model_validator(mode="after")
+    def _identity_only_when_known(self) -> Self:
+        if (self.identity is not None) != (self.status == "known"):
+            raise ValueError("a repository identity is set exactly when its status is known")
+        if (self.source is None) != (self.status == "no_directory"):
+            raise ValueError("a repository source is null exactly when there was no directory")
+        return self
+
+
+class TranscriptWorkflow(BaseModel):
+    """One named workflow the session ran (issue #1038).
+
+    - `scheduled`: the session was started by a schedule. Claude Code's
+      `<scheduled-task name=...>` prompt; Codex's automation, named by its
+      `Automation ID`.
+    - `slash_command`: a prompt that invoked a slash command (Claude Code).
+      A skill the person invoked by its slash name is recorded here too: the
+      transcript does not tell the two apart.
+    - `skill`: the agent loaded a skill with Claude Code's `Skill` tool.
+
+    `name` is null when the transcript shows the workflow ran but its name was
+    not a plain identifier: unknown, never a guess. `exchange_ordinal` is the
+    first exchange it appeared in; each kind and name is listed once.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: WorkflowKind
+    name: str | None = Field(pattern=WORKFLOW_NAME_PATTERN)
+    exchange_ordinal: int
+
+
 class TranscriptExchange(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -163,14 +247,19 @@ class TranscriptExchange(BaseModel):
 class TranscriptDocument(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["transcript/v1", "transcript/v1.1", "transcript/v1.2"] = (
-        TRANSCRIPT_SCHEMA_VERSION
-    )
+    schema_version: Literal[
+        "transcript/v1", "transcript/v1.1", "transcript/v1.2", "transcript/v1.3"
+    ] = TRANSCRIPT_SCHEMA_VERSION
     harness: Harness
     session_id: str = Field(pattern=SESSION_ID_PATTERN)
     source_path: str
     project_path: str | None
     git_branch: str | None
+    # Null in a document older than v1.3: not recorded. An empty `workflows`
+    # means the transcript showed none; for a harness whose transcript cannot
+    # show one (a Codex rollout without `thread_source`) it stays null.
+    repository: TranscriptRepository | None = None
+    workflows: tuple[TranscriptWorkflow, ...] | None = None
     started_at: datetime | None
     ended_at: datetime | None
     exchange_count: int

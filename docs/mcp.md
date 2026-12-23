@@ -764,8 +764,8 @@ Half-formed: the connection pool exhausted alerts might be a retry storm
 from the zebra batch job. Not ready to share.
 ```
 
-Quote `published_at`. An unquoted date is read as a date rather than a string,
-and the run fails on it. Then build:
+`published_at` can be quoted or not: an unquoted date is stored as the same
+text. Then build:
 
 ```bash
 stel --project-dir notes build

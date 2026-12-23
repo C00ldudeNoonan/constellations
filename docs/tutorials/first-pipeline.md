@@ -6,6 +6,23 @@ SQL, test both, and change a file to see stel reprocess only what changed. It
 takes about ten minutes, needs no API keys, and everything lands in one local
 DuckDB file.
 
+By the end, the project has a source, two models and their tests:
+
+```mermaid
+flowchart LR
+    files[("data/docs/*.md<br/><i>source</i>")]:::source
+    raw["raw_documents<br/><i>markdown extraction · incremental</i>"]:::extraction
+    owner["docs_by_owner<br/><i>SQL · full</i>"]:::transform
+    tests{{"tests"}}
+    files --> raw --> owner
+    raw -.- tests
+    owner -.- tests
+    classDef source fill:#d9770622,stroke:#d97706,stroke-width:2px
+    classDef extraction fill:#10b98122,stroke:#10b981,stroke-width:2px
+    classDef transform fill:#8b5cf622,stroke:#8b5cf6,stroke-width:2px
+    classDef serve fill:#3b82f622,stroke:#3b82f6,stroke-width:2px
+```
+
 Want to see a finished project before you build one? The
 [Quickstart](../../README.md#quickstart) scaffolds a complete demo in three
 commands. This tutorial is the slower path: you build each piece yourself.
@@ -223,7 +240,16 @@ stel run
 ```
 
 This time the summary for `raw_documents` reads processed 1, skipped 1. stel
-fingerprints each document, so the unchanged onboarding page was skipped. On
+fingerprints each document, so the unchanged onboarding page was skipped:
+
+```mermaid
+flowchart LR
+    doc["each document<br/>in the source"] --> fp{"fingerprint<br/>changed?"}
+    fp -- "yes, or new" --> ex["extract it again,<br/>replace its rows"]
+    fp -- no --> skip["skip it"]
+    gone["a document no longer<br/>in the source"] --> del["delete its rows"]
+```
+ On
 two files that saves nothing. On ten thousand PDFs sent to an LLM, it is the
 difference between paying for one document and paying for all of them.
 `docs_by_owner` is a `full` model, so it is rebuilt every run, and the

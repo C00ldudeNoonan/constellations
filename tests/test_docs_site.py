@@ -478,6 +478,32 @@ def test_the_site_builds_from_the_staged_copy_and_runs_no_hooks() -> None:
     assert stage_at < workflow.index("zensical build --strict")
 
 
+# -- the site's look (issue #1048) --------------------------------------------
+
+
+def test_the_site_draws_mermaid_and_wears_the_ui_stylesheet(staged: Path) -> None:
+    """The docs' diagrams are ```mermaid fences, which GitHub draws and the site
+    draws only through superfences' custom fence. Dropping the fence, or the
+    stylesheet, from mkdocs.yml still builds: it just renders every diagram as
+    code, or the stock theme. The staged copy must carry what the theme names."""
+    config = yaml.safe_load((ROOT / "mkdocs.yml").read_text(encoding="utf-8"))
+    superfences = next(
+        ext["pymdownx.superfences"]
+        for ext in config["markdown_extensions"]
+        if isinstance(ext, dict) and "pymdownx.superfences" in ext
+    )
+    assert {"name": "mermaid", "class": "mermaid"}.items() <= superfences["custom_fences"][
+        0
+    ].items()
+    named = [*config["extra_css"], config["theme"]["logo"], config["theme"]["favicon"]]
+    for asset in named:
+        assert (staged / asset).read_bytes() == (ROOT / "docs" / asset).read_bytes(), asset
+    stylesheet = (ROOT / "docs" / "assets" / "stel.css").read_text(encoding="utf-8")
+    ui = (ROOT / "src" / "stel" / "templates" / "docs" / "base.html").read_text(encoding="utf-8")
+    for color in ("#fafafa", "#1a1a1a", "#2563eb"):
+        assert color in stylesheet and color in ui, color
+
+
 # -- another host (issue #1031): Vercel serves the site from its domain's root --
 
 

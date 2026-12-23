@@ -63,6 +63,9 @@ REFERENCE_OVERVIEW = f"{REFERENCE_PAGES}/index.md"
 # Files under docs/ that staging leaves off the site. A link to one points at
 # GitHub instead, where it still exists.
 GITHUB_ONLY = frozenset({"docs/adr/0000-template.md"})
+# The site's stylesheet and images (#1048), copied as they are: mkdocs.yml
+# names them under this folder.
+ASSETS = "assets"
 
 # An inline Markdown link or image: `[text](target)` or `![alt](target "title")`.
 # Reference-style definitions (`[id]: target`) are matched separately.
@@ -149,7 +152,20 @@ def stage(root: Path, out: Path, nav: list[Any] | None) -> list[str]:
             anchors=split.anchors,
         )
         target.write_text(rewritten, encoding="utf-8")
+    _copy_assets(docs / ASSETS, out / ASSETS)
     return sorted(pages)
+
+
+def _copy_assets(source: Path, target: Path) -> None:
+    """Copy the site's stylesheet and images, refusing a link: they are served
+    as they are, so one must be a file in this repository."""
+    for path in sorted(source.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"docs_site: {path} is a link; the site's assets must be files")
+        if path.is_file():
+            copied = target / path.relative_to(source)
+            copied.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, copied)
 
 
 def _published_pages(docs: Path) -> list[str]:

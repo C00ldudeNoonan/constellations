@@ -162,18 +162,22 @@ def test_the_label_chain_reaches_the_eval_expected_shape(tmp_path: Path) -> None
 
     rows = _rows(
         project,
-        "SELECT context_id, expected_label, session_id, exchange_ordinal, id_space "
+        "SELECT context_id, expected_label, session_id, exchange_ordinal, id_space, "
+        "context_scope "
         'FROM "transcripts".transcripts.classification_label_candidates',
     )
 
     assert rows
-    for context_id, label, session_id, ordinal, id_space in rows:
+    for context_id, label, session_id, ordinal, id_space, scope in rows:
         assert context_id, "a candidate with no key cannot join to predictions"
         assert str(label).strip(), "an empty label is not a candidate"
         # Provenance survives to the row a human would promote from.
         assert session_id
         assert isinstance(ordinal, int)
         assert id_space == "context_id"
+        # The fixture landings predate transcript/v1.2, so no scope was
+        # recorded: null, never a guess (#1043).
+        assert scope is None
 
 
 def test_no_eval_reads_the_candidates(tmp_path: Path) -> None:

@@ -112,7 +112,7 @@ def project(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def serve(project: Path) -> Iterator[_Client]:
-    httpd = ui_server(project, port=0, sentences=False)
+    httpd = ui_server(project, port=0, sentences=False, previews=False)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -395,11 +395,11 @@ def test_refuses_to_start_without_a_target_directory(tmp_path: Path) -> None:
     project.mkdir()
     (project / "stel_project.yml").write_text("name: bare\n", encoding="utf-8")
     with pytest.raises(UiError, match="stel compile"):
-        ui_server(project, port=0, sentences=False)
+        ui_server(project, port=0, sentences=False, previews=False)
 
 
 def test_binds_loopback_only(project: Path) -> None:
-    httpd = ui_server(project, port=0, sentences=False)
+    httpd = ui_server(project, port=0, sentences=False, previews=False)
     try:
         assert httpd.server_address[0] == "127.0.0.1"
     finally:

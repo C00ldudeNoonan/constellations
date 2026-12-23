@@ -19,6 +19,9 @@ and only beside a bundle that validates (`star_map.py`). The UI never runs the
 export.
 
 Imports of the context service are lazy: only `--sentences` pays for them.
+`--previews` is the one other warehouse read: a model page then shows sample
+rows through the active adapter (`model_preview.py`, ADR-0086), and only that
+flag imports the adapter and the profile.
 """
 from __future__ import annotations
 
@@ -59,6 +62,7 @@ from .star_map import (
 
 if TYPE_CHECKING:
     from .mcp_server.service import ContextService
+    from .model_preview import PreviewReader
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +102,12 @@ _STAR_MAP_POLICY = {
         "frame-ancestors 'none'"
     )
 }
+
+# The `Sec-Fetch-Site` values a model page reads a preview for: a link inside
+# the UI, or the operator typing the address. A page on another site can still
+# load the URL (pages are not same-origin only), but not make it query the
+# warehouse, which on BigQuery bills bytes (ADR-0086).
+_PREVIEW_FETCH_SITES = frozenset({"same-origin", "none"})
 
 
 class UiError(Exception):
@@ -217,7 +227,10 @@ def _jinja_env() -> Environment:
 
 
 def _ui_handler(
-    state: UiState, static: StaticTree, sentences: ContextService | None
+    state: UiState,
+    static: StaticTree,
+    sentences: ContextService | None,
+    previews: PreviewReader | None,
 ) -> type[LoopbackHandler]:
     env = _jinja_env()
 
@@ -274,10 +287,24 @@ def _ui_handler(
                 self.refuse(HTTPStatus.NOT_FOUND, "no such path")
                 return
             template, context = page
+            if template == "model.html":
+                context = {**context, **self._preview(context["model"]["name"])}
             body = env.get_template(template).render(
                 ui_project=state.project_name, ui_token=state.status()["token"], **context
             )
             self.send_body(HTTPStatus.OK, "text/html; charset=utf-8", body.encode("utf-8"))
+
+        def _preview(self, name: str) -> dict[str, Any]:
+            # Imported here: only `--previews` pays for the preview module's caps.
+            if previews is None:
+                return {"preview_state": "off"}
+            from .model_preview import PREVIEW_CELL_CHARS, PREVIEW_ROW_LIMIT
+
+            limits = {"preview_rows": PREVIEW_ROW_LIMIT, "preview_cell_chars": PREVIEW_CELL_CHARS}
+            if self.headers.get("Sec-Fetch-Site") not in _PREVIEW_FETCH_SITES:
+                return {"preview_state": "not_same_origin", **limits}
+            found = previews.preview(name, state.status()["token"])
+            return {"preview_state": "on", "preview": found, **limits}
 
         def _source(self, name: str, query: str, *, health: bool) -> None:
             # Imported here: only an operator who asked for sentences pays for
@@ -468,15 +495,17 @@ def ui_server(
     *,
     port: int,
     sentences: bool,
+    previews: bool,
     target: str | None = None,
     profiles_dir: Path | None = None,
 ) -> LoopbackServer:
     """Bind the UI on loopback. Reads the project config, opens no warehouse
-    unless `sentences` is set, which builds the governed `ContextService` (ADR-0079).
+    unless `sentences` is set, which builds the governed `ContextService` (ADR-0079),
+    or `previews`, which reads sample rows on a model page (ADR-0086).
 
-    `target` and `profiles_dir` only matter with `sentences`.
+    `target` and `profiles_dir` only matter with `sentences` or `previews`.
     """
-    project, _, _ = load_project(project_dir)
+    project, _, models = load_project(project_dir)
     target_dir = resolve_within_project(
         project.target_path, project_dir, surface="The target directory"
     )
@@ -488,17 +517,28 @@ def ui_server(
         live_reader=LiveRunReader(target_dir),
         history_reader=RunHistoryReader(target_dir),
     )
-    handler_for = _ui_handler
     static = StaticTree(_STATIC_DIR)
+    reader: PreviewReader | None = None
+    if previews:
+        from .model_preview import preview_reader
+
+        # Resolves the profile now, so a bad target fails here; connects to nothing.
+        reader = preview_reader(
+            project_dir, project, models, target=target, profiles_dir=profiles_dir
+        )
+
+    def handler_for(service: ContextService | None) -> type[LoopbackHandler]:
+        return _ui_handler(state, static, service, reader)
+
     if not sentences:
-        return _UiServer((LOOPBACK_HOST, port), handler_for(state, static, None), None)
+        return _UiServer((LOOPBACK_HOST, port), handler_for(None), None)
     from .mcp_server.service import ContextService
 
     service = ContextService.from_project(project_dir, target=target, profiles_dir=profiles_dir)
     try:
         # Credential errors surface now, not on a reader's first click (#365).
         service.warm_up()
-        return _UiServer((LOOPBACK_HOST, port), handler_for(state, static, service), service)
+        return _UiServer((LOOPBACK_HOST, port), handler_for(service), service)
     except BaseException:
         service.close()
         raise
@@ -509,14 +549,22 @@ def serve_ui(
     *,
     port: int,
     sentences: bool,
+    previews: bool,
     target: str | None,
     profiles_dir: Path | None,
 ) -> None:
     """Serve the operator UI on loopback. Blocking; Ctrl-C to stop."""
     httpd = ui_server(
-        project_dir, port=port, sentences=sentences, target=target, profiles_dir=profiles_dir
+        project_dir,
+        port=port,
+        sentences=sentences,
+        previews=previews,
+        target=target,
+        profiles_dir=profiles_dir,
     )
     note = "; sentences on, reads the warehouse and writes the query log" if sentences else ""
+    if previews:
+        note += "; previews on, model pages read sample rows from the warehouse"
     serve_until_interrupted(
         httpd,
         f"stel ui at http://{LOOPBACK_HOST}:{httpd.server_port}/  "

@@ -2179,6 +2179,32 @@ to see the plan first."""
         """
         return self.read_table(table, limit=0)
 
+    def read_table_sample(
+        self, table: str, *, columns: Sequence[str], limit: int
+    ) -> pl.DataFrame:
+        """At most `limit` rows of `table`, with only `columns`, in no set order.
+
+        The read `stel ui --previews` shows on a model page (issue #1036,
+        ADR-0086). Projected in the query rather than after it, so a column
+        the caller withholds never leaves the warehouse; `limit` bounds the
+        query itself. One SELECT, no state, no DDL. SQL adapters inherit this;
+        an adapter without tabular reads refuses it by capability.
+        """
+        self.require_capability(
+            WarehouseCapability.TABULAR_READS,
+            operation="sampling materialized table rows",
+        )
+        if not columns:
+            raise AdapterError("Table sample needs at least one column")
+        if len(columns) != len(set(columns)):
+            raise AdapterError("Table sample columns contain duplicate names")
+        if not 1 <= limit <= 1000:
+            raise AdapterError("Table sample limit must be between 1 and 1000")
+        projection = ", ".join(self.quote_ident(column) for column in columns)
+        return self.query_df(
+            f"SELECT {projection} FROM {self.table_ref(table)} LIMIT {int(limit)}"
+        )
+
     def relation_ref(self, qualified: str) -> str:
         """Validated, quoted reference for a relation outside stel's schema.
 

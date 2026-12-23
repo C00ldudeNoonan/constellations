@@ -151,3 +151,24 @@ def test_an_alias_shared_without_a_cycle_is_kept(tmp_path: Path) -> None:
     assert result.errors == []
     assert result.warnings == {}
     assert _rows(project, "tags") == {"shared.md": ("[[1, 2], [1, 2]]",)}
+
+
+def test_a_cycle_under_a_key_the_model_does_not_keep_changes_no_row(tmp_path: Path) -> None:
+    """The cycle check runs on what the projection keeps: a model that keeps
+    only `title` published it before #970 for a document whose unkept `tags`
+    was cyclic, and still does, with no warning."""
+    model = (
+        "version: 2\nmodels:\n  - name: raw_docs\n    source: ref('docs')\n"
+        "    extraction:\n      backend: markdown\n"
+        "      options:\n        frontmatter_fields: [title]\n"
+        "    materialization: full\n"
+    )
+    project = _project(
+        tmp_path, ".md", model, {"bad.md": b"---\ntitle: bad\ntags: &t [*t]\n---\nhi\n"}
+    )
+
+    (result,) = run_project(project, profiles_dir=project)
+
+    assert result.errors == []
+    assert result.warnings == {}
+    assert _rows(project, "title, body")["bad.md"] == ("bad", "hi\n")

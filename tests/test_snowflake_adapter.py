@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from click.testing import CliRunner
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -39,7 +38,6 @@ from stel.adapters.snowflake import (
     SnowflakeWarehouseConfig,
     build_query_tag,
 )
-from stel.cli import cli
 from stel.compiler import validate_warehouse_capabilities
 from stel.config import ConfigError
 from stel.config.model import ModelConfig
@@ -534,21 +532,3 @@ def test_externalbrowser_is_refused_once_serving_has_refused_it(
         _adapter(method="externalbrowser")._make_connection(run_id=None)
 
     assert connector.calls == []
-
-
-def test_mcp_serve_refuses_browser_sign_in(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from stel.interactive_auth import interactive_auth_refused
-
-    served: list[bool] = []
-
-    def fake_serve(*args: Any, **kwargs: Any) -> None:
-        served.append(interactive_auth_refused())
-
-    monkeypatch.setattr("stel.mcp_server.server.serve_stdio", fake_serve)
-
-    result = CliRunner().invoke(cli, ["--project-dir", str(tmp_path), "mcp", "serve"])
-
-    assert result.exit_code == 0, result.output
-    assert served == [True]

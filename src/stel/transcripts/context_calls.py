@@ -18,10 +18,11 @@ privilege one deployment's spelling and miss every other.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from ..append_log import query_fingerprint
-from ..mcp_server.contracts import MCP_CONTEXT_SCHEMA_VERSION
+from ..mcp_server.contracts import MCP_CONTEXT_SCHEMA_VERSION, MCPErrorCode
 from .events import ContextCall
 
 # The tool whose calls carry a (query, returned ids) judgment. `get_document`
@@ -33,6 +34,14 @@ SEARCH_TOOL = "search_context"
 # v2 bump still parses: the fields this module reads (ids, results, error) are
 # the same in both versions (issue #812).
 _RECOGNISED_SCHEMA_VERSIONS = frozenset({MCP_CONTEXT_SCHEMA_VERSION, "mcp_context/v1"})
+
+# The only values copied out of a result body are ids and an error code, so
+# each is checked against the shape stel's server produces: a 32-character
+# lowercase hex id (`agent_context.make_chunk_id` / `make_context_id`) and an
+# `MCPErrorCode` value. Anything else is result text, and result text is
+# dropped (issue #972).
+_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+_ERROR_CODES = frozenset(code.value for code in MCPErrorCode)
 
 
 def parse_context_call(
@@ -58,10 +67,10 @@ def parse_context_call(
         if not isinstance(row, dict):
             continue
         context_id = row.get("context_id")
-        if isinstance(context_id, str) and context_id:
+        if _is_id(context_id):
             context_ids.append(context_id)
         chunk_id = row.get("chunk_id")
-        if isinstance(chunk_id, str) and chunk_id:
+        if _is_id(chunk_id):
             chunk_ids.append(chunk_id)
     query = args.get("query")
     query_text = query if isinstance(query, str) else None
@@ -81,7 +90,10 @@ def parse_context_call(
         # A failed call returned nothing because it failed, not because the
         # corpus had no match; only a successful empty result is a zero
         # result (Codex review).
-        zero_results=error_code is None and not context_ids and not chunk_ids,
+        # Rows whose ids were refused still came back, so the count of rows,
+        # not of kept ids, decides whether the retrieval was empty. Only a
+        # mapping is a row: a bare string or number in `results` is not one.
+        zero_results=error_code is None and not any(isinstance(row, dict) for row in rows),
         error_code=error_code,
     )
 
@@ -112,9 +124,13 @@ def _error_code(payload: dict[str, Any]) -> str | None:
         return None
     if isinstance(error, dict):
         code = error.get("code")
-        if isinstance(code, str) and code:
+        if isinstance(code, str) and code in _ERROR_CODES:
             return code
     return "unknown"
+
+
+def _is_id(value: Any) -> bool:
+    return isinstance(value, str) and _ID_PATTERN.fullmatch(value) is not None
 
 
 def _is_search_tool(tool_name: str) -> bool:

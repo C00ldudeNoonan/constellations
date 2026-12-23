@@ -14,8 +14,11 @@ from typing import Any
 
 import duckdb
 import pytest
+from pypdf import PageObject
+from pypdf.errors import PdfReadError
 
 from stel.backends import get_backend
+from stel.backends.pdf_backend import UnreadablePdfError
 from stel.synth.pdf_writer import Line, write_pdf
 from stel.synth.words import SYNTHETIC_NOW
 
@@ -296,22 +299,34 @@ def test_pdf_extraction_is_deterministic(transcript_pdf: Path) -> None:
 
 
 def test_corrupt_pdf_raises_cleanly(tmp_path: Path) -> None:
-    from pypdf.errors import PdfReadError
-
     p = tmp_path / "corrupt.pdf"
     p.write_bytes(b"%PDF-1.7 this is not really a pdf")
-    with pytest.raises(PdfReadError):
+    with pytest.raises(UnreadablePdfError) as raised:
         get_backend("pdf").extract(p, {})
+    assert isinstance(raised.value.__cause__, PdfReadError)
 
 
 def test_empty_file_as_pdf_raises_cleanly(tmp_path: Path) -> None:
-    from pypdf.errors import PdfReadError
-
     p = tmp_path / "empty.pdf"
     p.write_bytes(b"")
-    with pytest.raises(PdfReadError):
+    with pytest.raises(UnreadablePdfError) as raised:
         get_backend("pdf").extract(p, {})
+    assert isinstance(raised.value.__cause__, PdfReadError)
 
+
+
+def test_a_failing_page_is_named_by_exception_type_only(
+    transcript_pdf: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page whose text extraction raises warns without the exception's text,
+    which can quote the page's content stream (issue #968)."""
+    def fail(self: object, *args: object, **kwargs: object) -> str:
+        raise ValueError("page content CANARY")
+
+    monkeypatch.setattr(PageObject, "extract_text", fail)
+    result = get_backend("pdf").extract(transcript_pdf, {})
+    assert "page 0: extraction failed (ValueError)" in result.warnings
+    assert not any("CANARY" in w for w in result.warnings)
 
 # ─── parser identity ────────────────────────────────────────────────────────
 

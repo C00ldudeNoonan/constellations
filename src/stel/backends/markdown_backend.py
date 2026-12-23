@@ -99,8 +99,11 @@ class MarkdownBackend(BaseBackend):
 
         try:
             fm = yaml.load("\n".join(lines[1:end_idx]), Loader=_FrontmatterLoader) or {}
-        except yaml.YAMLError as e:
-            warnings.append(f"Invalid frontmatter YAML: {e}")
+        except Exception as e:
+            # Not only `YAMLError`: a tagged scalar PyYAML cannot build
+            # (`!!int`, `!!float`, `!!bool` over text) raises the builtin's
+            # own error, whose message quotes the value (issue #968).
+            warnings.append(_frontmatter_error(e))
             return {}, "\n".join(lines[end_idx + 1 :]).lstrip("\n")
 
         if not isinstance(fm, dict):
@@ -109,6 +112,23 @@ class MarkdownBackend(BaseBackend):
 
         body = "\n".join(lines[end_idx + 1 :]).lstrip("\n")
         return fm, body
+
+
+def _frontmatter_error(error: Exception) -> str:
+    """Name a frontmatter parse failure by type and position, never by content.
+
+    PyYAML's message prints the offending line with a caret under it, and its
+    ``problem`` text quotes tokens from the document (an undefined alias, an
+    unknown tag) -- and warnings reach ``run_results.json`` and the CLI
+    (issue #968). The position is enough to find the line in the file.
+    """
+    kind = type(error).__name__
+    mark = getattr(error, "problem_mark", None)
+    if mark is None:
+        return f"Invalid frontmatter YAML ({kind})"
+    # The mark counts from the first line inside the fence; the file's line 1
+    # is the opening `---`.
+    return f"Invalid frontmatter YAML ({kind}) at line {mark.line + 2}, column {mark.column + 1}"
 
 
 def _contains_itself(value: Any) -> bool:

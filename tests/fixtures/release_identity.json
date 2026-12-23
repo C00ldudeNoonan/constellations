@@ -176,7 +176,12 @@
     {
       "case": "backend:markdown",
       "field": "extraction.backend_implementation",
-      "reason": "#970 made the markdown backend drop cyclic frontmatter with a warning instead of aborting the run, which changes no row published before. #997 made it write unquoted frontmatter dates and timestamps as ISO 8601 text, which does: reprocess models whose frontmatter has them (`--full-refresh` where the column was typed by inference), and run `stel adopt --select <model>` for the rest."
+      "reason": "#970 made the markdown backend drop cyclic frontmatter with a warning instead of aborting the run, and #968 made it report a parse failure by exception type and position instead of the parser's message; neither changes a row published before. #997 made it write unquoted frontmatter dates and timestamps as ISO 8601 text, which does: reprocess models whose frontmatter has them (`--full-refresh` where the column was typed by inference), and run `stel adopt --select <model>` for the rest."
+    },
+    {
+      "case": "backend:pdf",
+      "field": "extraction.backend_implementation",
+      "reason": "#968 made the pdf backend report a parse failure by exception type and position instead of the parser's message; the rows it extracts are unchanged, so after upgrading run `stel plan` and `stel adopt --select <model>` for the pdf backend models rather than reprocessing."
     }
   ]
 }

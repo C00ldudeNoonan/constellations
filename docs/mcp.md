@@ -721,6 +721,144 @@ The server also opens the warehouse once at startup, so a broken credential
 setup fails at boot with a real error instead of surfacing as per-call
 `timeout` errors mid-session.
 
+## A personal project beside a group server
+
+Working notes, drafts and half-formed analysis do not belong in a group's
+governed index, and you may still want an agent to search them next to it.
+That works today with no new feature: run a second stel project of your own on
+a local DuckDB file, serve it over stdio, and attach it to the same MCP client
+as the group's server. The client then holds two stel servers. Nothing merges
+them; [the limits](#what-this-does-not-do) below say what that costs.
+
+**1. Build a personal project.** Any project with a search index over
+`agent_context/v1` relations will do (see [Prepare a
+project](#prepare-a-project)). The demo template is the shortest way to one
+that needs no credentials:
+
+```bash
+stel init notes --template demo
+```
+
+Put your notes in `notes/data/docs/`, replacing the demo's documents or beside
+them. That source reads markdown, and each file needs the frontmatter the
+template's `raw_docs` model declares, with `kind` one of `postmortem`,
+`runbook` or `release_note` until you edit its `accepted_values` test:
+
+```markdown
+---
+title: "Draft: pool sizing idea"
+kind: runbook
+team: me
+published_at: "2026-12-01"
+---
+
+Half-formed: the connection pool exhausted alerts might be a retry storm
+from the zebra batch job. Not ready to share.
+```
+
+Quote `published_at`. An unquoted date is read as a date rather than a string,
+and the run fails on it. Then build:
+
+```bash
+stel --project-dir notes build
+```
+
+Everything lands in `notes/target/warehouse.duckdb`, on your disk.
+
+**2. Attach both servers to your client.** Yours runs as a child process of
+the client, over stdio, as you. The group's is a URL its operator gives you,
+served as [Serving over a network](#serving-over-a-network) describes:
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "stel",
+      "args": ["--project-dir", "/path/to/notes", "mcp", "serve"],
+      "env": {"STEL_MCP_PRINCIPAL_ID": "me"}
+    },
+    "group": {
+      "type": "http",
+      "url": "https://stel.example/mcp"
+    }
+  }
+}
+```
+
+How your client signs in to the group server is between it and that server:
+with [token verification](#verifying-tokens-instead-of-trusting-a-proxy) and
+[discovery](#discovery-letting-clients-find-the-authorization-server) a
+spec-compliant client finds the authorization server from the URL alone. You
+hold no warehouse credential for the group, and need none.
+
+**3. Ask.** Both servers offer the same five tools, which the client keeps
+apart by the names you gave them. `list_context_models` on each says what it
+holds; `search_context` on each returns that server's hits.
+
+### Trying it on one machine
+
+A second demo project can stand in for the group:
+
+```bash
+stel init group --template demo
+stel --project-dir group build
+stel --project-dir group mcp serve --transport streamable-http --host 127.0.0.1 --port 8000 --trust-proxy-principal-headers
+```
+
+Nothing authenticating sits in front of this stand-in, so the client states
+its own identity in the header a proxy would set. That is acceptable on
+loopback for a trial and is not authentication anywhere else:
+
+```json
+{
+  "mcpServers": {
+    "group": {
+      "type": "http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": {"X-Stel-Principal-Id": "me@example.com"}
+    }
+  }
+}
+```
+
+Ask both for `connection pool exhausted`. The `notes` server ranks the draft
+above first; the `group` server has never seen it. A test runs every `stel`
+command in this section and both configurations.
+
+### What this does not do
+
+- **Two result lists, never one.** Each server ranks its own documents. Nothing
+  interleaves the lists, removes a document both hold, or makes a score from
+  one comparable with a score from the other. Reading them together is the
+  agent's work.
+- **The client chooses the server.** stel routes nothing. An agent that asks
+  only the group server has not searched your notes, and its answer will not
+  say so. Name the servers plainly and tell the agent what each one holds.
+- **A question sent to the group server is recorded there** when its operator
+  has turned on the [query log](reference.md#append-only-logs): one row per
+  call with your principal, your client's name, the tool, a fingerprint of the
+  query, and the ids of the chunks returned. The fingerprint is the same for
+  the same question, so repeats are visible. The query text is stored only if
+  the operator also set `capture_query_text`. Your own project writes no query
+  log unless you turn one on.
+- **Your documents stay local; what the agent writes does not.** The stdio
+  server opens no network listener and sends nothing to the group server. The
+  client, though, holds both, and an agent that pastes a passage from your
+  notes into a query for the group server has sent that passage to the group.
+- **Close the client before you rebuild, with this template.** The demo keeps
+  its search index inside the warehouse file. Once the stdio server has
+  answered a search it holds that file, and a `stel run` or `stel build` in
+  another terminal fails with DuckDB's file-in-use error until the client
+  disconnects. A project whose index is a LanceDB store, such as
+  `examples/agent_context_from_builtin_pipeline/`, can be rebuilt while it is
+  being served.
+
+One search over both, with each hit labelled personal or group, is not built.
+It is tracked under the personal-context theme (ALE-1142); this recipe is its
+first step (issue #986, ALE-1144). `stel init --template personal` scaffolds a
+project made for a notes folder; see [Or start a personal context
+store](reference.md#or-start-a-personal-context-store).
+
 ## Protocol and SDK compatibility
 
 The server is a [FastMCP](https://gofastmcp.com) server (`fastmcp` 4.x, as

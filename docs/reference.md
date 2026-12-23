@@ -7489,9 +7489,54 @@ Recognition keys on the response's own `mcp_context/v2` marker rather than on
 the MCP server's name, which is operator-chosen in client configuration: a
 tool named like stel's that answers something else is not treated as one.
 Query *text* stays out unless `--capture-context-queries` is passed, the same
-separate opt-in `capture_query_text` is for the query log. Documents carrying
-`context_calls` declare `transcript/v1.1`; the field is additive and `v1`
-documents remain valid.
+separate opt-in `capture_query_text` is for the query log.
+
+**Each returned id carries a scope** (issue #1017): `personal`, `group` or
+`unknown`. `returned_context_scopes` and `returned_chunk_scopes` line up with
+`returned_context_ids` and `returned_chunk_ids`, one scope per id. The value is
+the response's own `scope` label (ADR-0082). stel servers do not send that
+label yet, and one with no group server attached never will; a label that is
+missing, null or anything else is recorded as `unknown`. Treat an `unknown` id
+as one that may be the group's.
+
+**Calls that read context without searching land in `context_reads`**, apart
+from `context_calls`, so they are never judged as retrievals:
+
+| Tool | Why it is recorded |
+|---|---|
+| `get_document` | Returns a document's text. The ids asked for land as `requested_document_id` and `requested_document_version_id`, null if they were not stel ids |
+| `get_context_lineage` | Returns a record's source, citation and entities |
+| `get_entity_neighbors` | Returns entities, relations and the citations behind them |
+| `search_context` | Only when its result could not be read, so it cannot be a `context_calls` entry |
+
+Each entry has the tool, the model, the returned document, version, context and
+chunk ids, one `scope` for all of them (these responses carry one label), and
+the `error_code` of a failed call. No text, title, attribute or search term
+lands. `list_context_models` returns no context id and is not recorded.
+
+`ids_status`, on both kinds of entry, says whether the record can be relied on
+to name everything the call returned:
+
+| `ids_status` | Meaning |
+|---|---|
+| `complete` | Every returned id is listed. A failed call that returned nothing is complete |
+| `partial` | Something came back whose id was missing or not a stel id |
+| `unreadable` | There was a result, but not a whole stel response: cut short, saved to a file by the harness, or a plain-text error |
+| `no_result` | The transcript holds no result for the call |
+
+An unreadable or missing result has no contract marker, so such a call is
+recorded on its tool name, unless its arguments or its result's own
+`schema_version` show it was another server's tool. A same-named tool from
+another server can therefore appear as `unreadable`.
+
+Two kinds of read leave no entry. A subagent's calls are not in the record,
+because sidechain records never land; the tool that started it is still in
+`tools_used`. Neither is anything read before the first prompt.
+
+These fields make the document `transcript/v1.2`. The change is additive: `v1`
+and `v1.1` documents remain valid, and there `context_reads`, `ids_status` and
+the scopes are null, meaning not recorded. An empty `context_reads` means the
+exchange made no such call.
 
 `sync` skips any transcript modified within `--min-idle-seconds`
 (default 300): that file is a live session, and its sealed exchanges land on
@@ -7515,7 +7560,7 @@ deterministic embeddings → a governed search index with `harness`,
 
 `stel.transcripts.transforms.retrieval_judgments` turns the captured context
 calls into one candidate row per returned id (#329 phase 3, issue #380). Point
-it at the model holding `transcript/v1.1` rows:
+it at the model holding `transcript/v1.1` (or later) rows:
 
 ```yaml
 transform:

@@ -24,6 +24,7 @@ from .codex import parse_codex
 from .context_calls import cited_ids
 from .contract import (
     TranscriptContextCall,
+    TranscriptContextRead,
     TranscriptDocument,
     TranscriptExchange,
     is_plain_session_id,
@@ -31,6 +32,7 @@ from .contract import (
 from .events import (
     AssistantProse,
     ContextCall,
+    ContextRead,
     ParsedSession,
     SessionEvent,
     ToolCall,
@@ -263,6 +265,7 @@ def _build_exchange(
     # citation is evidence only when the prose naming an id came *after* the
     # call that returned it (issue #380).
     context_calls: list[tuple[int, ContextCall]] = []
+    context_reads: list[ContextRead] = []
     prose_positions: list[tuple[int, str]] = []
     if prompt.timestamp is not None:
         timestamps.append(prompt.timestamp)
@@ -283,8 +286,10 @@ def _build_exchange(
             if event.ok is False:
                 tool_errors += 1
             tool_lines.append(_tool_line(event))
-            if event.context is not None:
+            if isinstance(event.context, ContextCall):
                 context_calls.append((position, event.context))
+            elif isinstance(event.context, ContextRead):
+                context_reads.append(event.context)
     if tool_lines:
         lines.extend(["", *tool_lines])
     if files_touched:
@@ -303,6 +308,7 @@ def _build_exchange(
         tools_used=tuple(sorted(tools_used)),
         files_touched=tuple(sorted(files_touched)),
         context_calls=_context_calls(context_calls, prose_positions),
+        context_reads=tuple(_context_read(read) for read in context_reads),
     )
     return exchange, "\n".join(lines)
 
@@ -330,9 +336,28 @@ def _context_calls(
                 cited_context_ids=cited_ids(following, call.returned_context_ids),
                 zero_results=call.zero_results,
                 error_code=call.error_code,
+                returned_context_scopes=call.returned_context_scopes,
+                returned_chunk_scopes=call.returned_chunk_scopes,
+                ids_status=call.ids_status,
             )
         )
     return tuple(records)
+
+
+def _context_read(read: ContextRead) -> TranscriptContextRead:
+    return TranscriptContextRead(
+        tool=read.tool,
+        model=read.model,
+        requested_document_id=read.requested_document_id,
+        requested_document_version_id=read.requested_document_version_id,
+        returned_document_ids=read.returned_document_ids,
+        returned_document_version_ids=read.returned_document_version_ids,
+        returned_context_ids=read.returned_context_ids,
+        returned_chunk_ids=read.returned_chunk_ids,
+        scope=read.scope,
+        ids_status=read.ids_status,
+        error_code=read.error_code,
+    )
 
 
 def _heading_text(prompt: str) -> str:

@@ -77,6 +77,10 @@ default permissions; stel forces owner-only mode on its cache files, not on
 the warehouse. The index lives in the warehouse file, and a server that has
 answered a search keeps that file open, so stop the server before `stel run`.
 
+This template is also the quickest way to a project of your own notes served
+next to a group's governed context: see [A personal project beside a group
+server](mcp.md#a-personal-project-beside-a-group-server).
+
 ## Optional dependencies
 
 The core install stays lean. Add only the feature groups a project uses:

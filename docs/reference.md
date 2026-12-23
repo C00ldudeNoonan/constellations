@@ -68,7 +68,10 @@ search carries relevance until you switch to a hosted provider; the project's
 A note needs no frontmatter and no headings.
 
 The profile has one target, `target/personal.duckdb`, and names no shared
-warehouse. Every row is marked not public under the tenant `personal`, so the
+warehouse. `stel_project.yml` sets `personal: true`, so it stays that way: a
+target pointed at a shared warehouse or store is
+[refused](#a-personal-project-keeps-its-data-local) before stel reads a note.
+Every row is marked not public under the tenant `personal`, so the
 MCP server returns notes only to a caller started with
 `STEL_MCP_TENANT_ID=personal`. The search index itself has no per-row policy
 filter (`access: public`, which is why `stel search` needs no identity), so
@@ -254,7 +257,7 @@ a jump box, a container with other tenants) another account can read
 whatever the server shows: `target/` artifacts, the warehouse path and last
 run's errors, and, under `stel ui --sentences` or `concept-cloud --serve`,
 governed sentences fetched with the operator's credentials and logged under
-their name. Run these servers only on a machine whose other users you would
+their name, and under `stel ui --previews`, sample rows of every model. Run these servers only on a machine whose other users you would
 let read those, or not at all there.
 
 ### Trust model & filesystem boundaries
@@ -529,7 +532,7 @@ stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
-stel ui [--port N] [--sentences]                         # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences)
+stel ui [--port N] [--sentences] [--previews]            # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
@@ -1721,6 +1724,42 @@ under `mcp-upstream` (`url`, `token_env`, `timeout_seconds`), which only a stdio
 `stel mcp serve` uses: its catalog lists both sides, and one search can cover
 both. `stel search` stays local. `token_env` follows the same rule as `api_key_env`. See
 [One server that reads the group too](mcp.md#one-server-that-reads-the-group-too).
+
+### A personal project keeps its data local
+
+`personal: true` in `stel_project.yml` declares that the project's data stays
+on this machine. The `personal` template sets it.
+
+```yaml
+# stel_project.yml
+name: mine
+profile: mine
+personal: true
+```
+
+With it set, every command that resolves the profile refuses the target, with
+a configuration error (exit 2), when:
+
+- its warehouse is not a local DuckDB file: a MotherDuck `md:` path, BigQuery,
+  Snowflake or any other adapter; or
+- any retrieval store on the target, not only `default`, is not local: a
+  LanceDB `path` on an object store (`s3://`, `gs://`, ...), or a LanceDB
+  `mirror` on one, since a mirror copies every served generation. A store type
+  that does not declare itself local is refused too.
+
+The check runs when the profile is resolved, before sources are read,
+credentials are looked up, or a warehouse or store is opened, so nothing is
+written to the shared target. The message names `personal: true`, the profile
+and target, and the adapter or store type; it never prints a path or a
+credential. The inline `duckdb:` block of a project with no `profile:` is
+checked the same way.
+
+The setting lives in project YAML rather than in the profile because it
+describes the project's data, while the profile is the per-target file that
+gets repointed; a guard kept there is lost in the same edit that adds a shared
+target (ADR-0085). It governs storage only: an LLM or embedding provider the
+profile names still receives text, and a local file on a synced or network
+folder is outside what stel can see. To share the project, remove the line.
 
 ### Bounding DuckDB's memory
 
@@ -7639,6 +7678,64 @@ and `v1.1` documents remain valid, and there `context_reads`, `ids_status` and
 the scopes are null, meaning not recorded. An empty `context_reads` means the
 exchange made no such call.
 
+**Each document records its repository and workflows** (issue #1038), so a sharing
+rule (ADR-0083) can match a session by `repo` and `workflow`.
+
+`repository.identity` is a lowercase host and path, such as
+`github.com/acme/platform`. The HTTPS and SSH remotes of one repository give
+the same value (`https://github.com/acme/platform.git`,
+`git@github.com:acme/platform.git` and `ssh://git@github.com:22/acme/platform`
+all do). Any user, password, token and port in the remote URL is dropped before
+the value exists, and the URL itself never lands. A remote that is not a plain
+host and path, such as a local path or a URL with a query string, is
+`unrecognized_remote` rather than stored as written.
+
+`repository.source` says how the value was obtained:
+
+| `source` | Where it came from |
+|---|---|
+| `transcript` | The remote Codex recorded in `session_meta` when the session started |
+| `checkout` | The git config of the session's working directory, read when the transcript was converted. A Claude Code transcript records no remote, so this is the only source for it. It describes the directory as it is now: one moved, deleted or re-pointed since gives a different answer |
+
+The checkout read parses the repository's own `config` file, following a
+worktree's `.git` file to it, and runs no git command, since the directory is
+named by the transcript. It does not apply global config, `include` files or
+`insteadOf` rewrites. With several remotes it takes `origin`, so a fork's
+checkout records the fork.
+
+`identity` is set only when `repository.status` is `known`. Every other status
+is unknown, and a rule that matches on the repository treats it as possibly
+any repository:
+
+| `status` | Meaning |
+|---|---|
+| `known` | `identity` is set |
+| `no_directory` | The transcript records no working directory; `source` is null |
+| `missing_directory` | The directory no longer exists, or is not an absolute path on this machine |
+| `not_a_repository` | The directory is in no git checkout |
+| `no_remote` | The checkout, or Codex's record, has no remote |
+| `several_remotes` | Several remotes and none is `origin` |
+| `unrecognized_remote` | The remote is not a plain host and path |
+| `unreadable` | The git config could not be read, is a symlink, or includes another file that may hold the remote |
+| `several_repositories` | The session's working directories do not all give the same answer, including when one of them can no longer be read |
+
+`workflows` lists what the session ran, each kind and name once, with the
+`exchange_ordinal` it first appeared in:
+
+| `kind` | Claude Code | Codex |
+|---|---|---|
+| `scheduled` | A scheduled task's prompt, `<scheduled-task name="...">`; its local `file` path is not kept | An automation's session (`thread_source: automation`), named by the prompt's `Automation ID` |
+| `slash_command` | A prompt that opens with `<command-name>`. A skill the person runs by its slash name lands here: the transcript does not tell the two apart. The command's arguments are not kept | Not shown in rollouts |
+| `skill` | The agent loading a skill with the `Skill` tool | Not shown in rollouts |
+
+A `name` that is not a plain identifier (letters, digits, `:`, `.`, `_` and `-`)
+is null: the workflow ran, under an unknown name. An empty `workflows` means
+the transcript showed none. A Codex rollout without `thread_source` cannot show
+an automation, so its `workflows` is null rather than empty.
+
+These fields make the document `transcript/v1.3`. `v1` to `v1.2` documents
+remain valid, with `repository` and `workflows` null, meaning not recorded.
+
 `sync` skips any transcript modified within `--min-idle-seconds`
 (default 300): that file is a live session, and its sealed exchanges land on
 a later pass. Landing writes are atomic and named `{harness}-{session_id}.json`,
@@ -7915,7 +8012,7 @@ run results under `target-path`:
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
 - **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
-  8765; `--port` and `--sentences` are the only options), served through the same `stel.loopback` core
+  8765; `--port`, `--sentences` and `--previews` are the only options), served through the same `stel.loopback` core
   as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
   `/history.html` and `/runs/<invocation_id>.html` (past runs, below),
@@ -7961,6 +8058,44 @@ run results under `target-path`:
   serve, or that was exported without one, answers 404 and shows no button. Maps
   exported before this flag existed ask the old root paths: re-run
   `stel concept-cloud` to get the button in the UI (ADR-0079).
+
+  **`stel ui --previews`** adds a "Sample rows" section to each model page: the
+  model's column names and types and up to 20 of its rows, in no particular
+  order. It is off by default, and without it the section says how to turn it
+  on and nothing connects to the warehouse. With it, the profile (`--target`,
+  `--profiles-dir`) is resolved at startup, and each model page view reads
+  through the profile's adapter: a zero-row schema probe, then one `SELECT`
+  of the shown columns with a `LIMIT`, on a connection opened for the read
+  and closed after it, creating no schema or state (ADR-0086). The rules:
+
+  - **Withheld columns are never selected.** For a `redact_pii` model, only its
+    `keep_fields` may be read, and never its raw `text_field` beside a redacted
+    `output_field` (even with `retain_input_text: true`), an `entities_field`
+    holding raw matches (`include_raw_text: true`) or a `drop_fields` column.
+    The page names what it withheld. Nothing else declares a withheld column:
+    a model that carries a raw sensitive column through shows it, so project
+    or drop it in the model itself.
+  - **Capped and escaped.** At most 20 rows, 50 columns (the rest are counted,
+    not read) and 200 characters a cell (cut with `…`); `null` and binary
+    values are labelled, never rendered. Every value is HTML-escaped, and no
+    script touches it. Row values are never logged or written to `target/`.
+  - **Read only for the operator's own page loads.** A request whose
+    `Sec-Fetch-Site` is `same-origin` (a link in the UI) or `none` (the address
+    typed in) reads; any other, a page on another site included, gets the
+    model page without a read.
+  - **Read once per change.** A model's preview is kept until an artifact
+    under `target/` changes, so the page's reloads during a run do not query
+    again.
+  - **Where it does not work.** A search index has no warehouse table to
+    preview. An adapter without table reads (Snowflake today) shows that
+    previews are not supported on it, and connects nothing. A table that does
+    not exist yet says to run `stel run`. On DuckDB a preview needs the file:
+    while a run holds it the section shows the adapter's "held by another
+    process" message, and a `stel run` started at the same instant as a preview
+    can be refused the same way. On BigQuery the query bills the shown
+    columns' bytes despite the `LIMIT`; the profile's `maximum_bytes_billed`
+    applies. A failure shows the adapter's own message, or only the
+    exception's type for a native error.
 
   `/live.html` (and `/api/live`) follows the newest file under `target/runs/`,
   so a `stel run` or `stel build` started in another terminal shows up without a

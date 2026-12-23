@@ -25,6 +25,20 @@ these is dropped whole, wherever it appears in a user turn's text:
 
 A record flagged `isCompactSummary` is dropped entirely: it is a
 model-written summary of the turns before it, tool output included.
+
+Workflows (issue #1038), as Claude Code writes them:
+
+* a scheduled task's prompt opens with `<scheduled-task name="..."
+  file="...">` and its record has `origin.subkind: scheduled-trigger`. Only
+  the name is kept; `file` is a local path;
+* a slash command's prompt opens with `<command-message>` and
+  `<command-name>/<name></command-name>`. Its `<command-args>` are not a
+  workflow name and are not read here;
+* the agent loading a skill is a `Skill` tool call whose `input.skill` names
+  it.
+
+The transcript records the working directory (`cwd`) but no git remote, so
+the repository is read from the checkout at conversion (see `repository`).
 """
 from __future__ import annotations
 
@@ -42,8 +56,10 @@ from .events import (
     SessionEvent,
     ToolCall,
     UserTurn,
+    WorkflowStart,
     file_arguments,
     parse_timestamp,
+    workflow_name,
 )
 
 HARNESS: Harness = "claude-code"
@@ -65,6 +81,17 @@ _OUTPUT_WRAPPERS = (
 _OUTPUT_OPEN = re.compile(r"<(?:" + "|".join(_OUTPUT_WRAPPERS) + r")>")
 _OUTPUT_CLOSE = re.compile(r"</(?:" + "|".join(_OUTPUT_WRAPPERS) + r")>")
 
+# Harness-injected reminders can precede a scheduled task's own tag.
+_LEADING_REMINDERS = re.compile(r"^(?:\s*<system-reminder>.*?</system-reminder>)*\s*", re.S)
+_SCHEDULED_TAG = re.compile(r"<scheduled-task\b([^>]*)>")
+_SCHEDULED_NAME = re.compile(r'\bname="([^"]*)"')
+_COMMAND = re.compile(
+    r"^\s*(?:<command-message>[^<]*</command-message>\s*)?"
+    r"<command-name>([^<]*)</command-name>"
+)
+_SCHEDULED_SUBKIND = "scheduled-trigger"
+_SKILL_TOOL = "Skill"
+
 
 def parse_claude_code(
     path: Path, *, capture_query: bool = False
@@ -74,6 +101,7 @@ def parse_claude_code(
     session_id: str | None = None
     project_path: str | None = None
     git_branch: str | None = None
+    directories: list[str] = []
     results = _tool_results(entries)
     events: list[SessionEvent] = []
     for entry in entries:
@@ -88,8 +116,11 @@ def parse_claude_code(
             continue
         if session_id is None and isinstance(entry.get("sessionId"), str):
             session_id = entry["sessionId"]
-        if project_path is None and isinstance(entry.get("cwd"), str):
-            project_path = entry["cwd"]
+        cwd = entry.get("cwd")
+        if isinstance(cwd, str) and cwd and cwd not in directories:
+            directories.append(cwd)
+        if project_path is None and isinstance(cwd, str):
+            project_path = cwd
         if git_branch is None and isinstance(entry.get("gitBranch"), str):
             git_branch = entry["gitBranch"]
         timestamp = parse_timestamp(entry.get("timestamp"))
@@ -101,6 +132,9 @@ def parse_claude_code(
             text = _user_text(content)
             if text:
                 events.append(UserTurn(text=text, timestamp=timestamp))
+                workflow = _prompt_workflow(entry, content, timestamp)
+                if workflow is not None:
+                    events.append(workflow)
             continue
         events.extend(
             _assistant_events(
@@ -116,6 +150,51 @@ def parse_claude_code(
         project_path=project_path,
         git_branch=git_branch,
         events=tuple(events),
+        directories=tuple(directories),
+        repository=None,
+        records_workflows=True,
+    )
+
+
+def _prompt_workflow(
+    entry: dict[str, Any], content: Any, timestamp: Any
+) -> WorkflowStart | None:
+    """The scheduled task or slash command a user prompt opens with."""
+    text = _raw_text(content)
+    origin = entry.get("origin")
+    scheduled_trigger = (
+        isinstance(origin, dict) and origin.get("subkind") == _SCHEDULED_SUBKIND
+    )
+    body = _LEADING_REMINDERS.sub("", text, count=1)
+    tag = _SCHEDULED_TAG.match(body)
+    if scheduled_trigger or tag is not None:
+        if tag is None:
+            tag = _SCHEDULED_TAG.search(text)
+        name = _SCHEDULED_NAME.search(tag.group(1)) if tag is not None else None
+        return WorkflowStart(
+            kind="scheduled",
+            name=workflow_name(name.group(1)) if name is not None else None,
+            timestamp=timestamp,
+        )
+    command = _COMMAND.match(text)
+    if command is not None:
+        return WorkflowStart(
+            kind="slash_command", name=workflow_name(command.group(1)), timestamp=timestamp
+        )
+    return None
+
+
+def _raw_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n\n".join(
+        block["text"]
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
     )
 
 
@@ -241,6 +320,15 @@ def _assistant_events(
             payload: Any = None
             if isinstance(use_id, str) and use_id in results:
                 ok, result_bytes, payload = results[use_id]
+            if name == _SKILL_TOOL:
+                skill = args_dict.get("skill")
+                events.append(
+                    WorkflowStart(
+                        kind="skill",
+                        name=workflow_name(skill) if isinstance(skill, str) else None,
+                        timestamp=timestamp,
+                    )
+                )
             events.append(
                 ToolCall(
                     name=name,

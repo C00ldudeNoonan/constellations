@@ -4632,13 +4632,14 @@ def transcripts_convert(
     """Convert specific transcript files (assumed final, e.g. from a
     SessionEnd hook). The harness is detected per file."""
     from .transcripts import InvalidSessionIdError, convert_file
+    from .transcripts.reading import TranscriptReadError
 
     for path in paths:
         try:
             landed = convert_file(
                 path, out_dir, capture_query=capture_context_queries
             )
-        except InvalidSessionIdError as error:
+        except (InvalidSessionIdError, TranscriptReadError, OptionalDependencyError) as error:
             raise click.ClickException(str(error)) from error
         if landed is None:
             raise click.ClickException(
@@ -4689,7 +4690,11 @@ def transcripts_sync(
     min_idle_seconds: float | None,
     capture_context_queries: bool,
 ) -> None:
-    """Scan the harness directories and convert every settled transcript."""
+    """Scan the harness directories and convert every settled transcript.
+
+    Reads Claude Code's `*.jsonl` and Codex's `*.jsonl` and `*.jsonl.zst`
+    rollouts (compressed ones need the `zstd` extra before Python 3.14),
+    following no symlink."""
     from .transcripts import (
         DEFAULT_MIN_IDLE_SECONDS,
         default_claude_dir,
@@ -4717,6 +4722,19 @@ def transcripts_sync(
         )
         for path in result.rejected:
             click.echo(f"  {path}", err=True)
+    if result.unreadable:
+        click.echo(
+            f"could not read {len(result.unreadable)} transcript(s):", err=True
+        )
+        for error in result.unreadable:
+            click.echo(f"  {error}", err=True)
+    if result.needs_zstd:
+        click.echo(
+            f"left {len(result.needs_zstd)} compressed Codex rollout(s) (.jsonl.zst) "
+            "unread: reading them needs the optional zstd module. Install it with: "
+            "pip install 'stel[zstd]'",
+            err=True,
+        )
 
 
 @cli.command()

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from ..paths import entry_is_link
 from .claude_code import parse_claude_code
 from .codex import parse_codex
 from .context_calls import cited_ids
@@ -40,6 +41,12 @@ from .events import (
     UserTurn,
     WorkflowStart,
 )
+from .reading import (
+    TranscriptReadError,
+    is_compressed,
+    open_transcript,
+    zstd_available,
+)
 from .repository import repository_from_checkouts
 
 # Reduction caps. Prompt bodies carry pasted content — the main way secrets
@@ -51,6 +58,11 @@ _HEADING_CHAR_CAP = 100
 # Default idle threshold for `sync`: a transcript modified more recently than
 # this is treated as a live session and skipped (issue #360 §3).
 DEFAULT_MIN_IDLE_SECONDS = 300
+
+# What `sync` reads from each harness directory. Codex writes its rollouts
+# zstd-compressed (ALE-1204); Claude Code writes plain JSONL only.
+_CLAUDE_SUFFIXES = (".jsonl",)
+_CODEX_SUFFIXES = (".jsonl", ".jsonl.zst")
 
 
 class InvalidSessionIdError(ValueError):
@@ -71,15 +83,22 @@ class InvalidSessionIdError(ValueError):
 
 @dataclass(frozen=True)
 class SyncResult:
-    """What `sync_transcripts` wrote, and which transcripts it refused."""
+    """What `sync_transcripts` wrote, and which transcripts it refused.
+
+    `unreadable` holds the transcripts that could not be read within their
+    bounds, with the error naming each and why. `needs_zstd` holds the
+    compressed rollouts left unread because no zstd module is installed.
+    """
 
     written: tuple[Path, ...]
     rejected: tuple[Path, ...]
+    unreadable: tuple[TranscriptReadError, ...]
+    needs_zstd: tuple[Path, ...]
 
 
 def detect_harness(path: Path) -> str | None:
     """Which parser understands this file, from its first parseable line."""
-    with path.open(encoding="utf-8") as handle:
+    with open_transcript(path) as handle:
         for line in handle:
             line = line.strip()
             if not line:
@@ -162,7 +181,8 @@ def convert_file(
     is not a recognized transcript or holds no conversation.
 
     Raises `InvalidSessionIdError` when the transcript's session id could not
-    safely name a landing file.
+    safely name a landing file, and `TranscriptReadError` when a compressed
+    transcript could not be read within its bounds.
     """
     session = parse_transcript(path, capture_query=capture_query)
     if session is None:
@@ -204,20 +224,35 @@ def sync_transcripts(
     A file modified more recently than `min_idle_seconds` is a live session
     still being appended; its sealed exchanges will land on a later sync. A
     transcript whose session id cannot name a landing file is skipped and
-    reported in `rejected`, so one bad file does not stop the others.
+    reported in `rejected`, one that cannot be read within its bounds in
+    `unreadable`, so one bad file does not stop the others.
+
+    Discovery follows no symlink or junction, to a file or a directory: a link
+    under a harness directory could otherwise point the sync at any file the
+    operator can read.
     """
     candidates: list[Path] = []
     if claude_dir is not None and claude_dir.is_dir():
-        candidates.extend(sorted(claude_dir.glob("*/*.jsonl")))
+        candidates.extend(_transcript_files(claude_dir, _CLAUDE_SUFFIXES, depth=2))
     if codex_dir is not None and codex_dir.is_dir():
-        candidates.extend(sorted(codex_dir.rglob("*.jsonl")))
+        candidates.extend(_transcript_files(codex_dir, _CODEX_SUFFIXES, depth=None))
+    can_decompress = zstd_available()
     cutoff = time.time() - min_idle_seconds
     written: list[Path] = []
     rejected: list[Path] = []
+    unreadable: list[TranscriptReadError] = []
+    needs_zstd: list[Path] = []
     for path in candidates:
         if path.stat().st_mtime > cutoff:
             continue
-        session = parse_transcript(path, capture_query=capture_query)
+        if is_compressed(path) and not can_decompress:
+            needs_zstd.append(path)
+            continue
+        try:
+            session = parse_transcript(path, capture_query=capture_query)
+        except TranscriptReadError as error:
+            unreadable.append(error)
+            continue
         if session is None:
             continue
         if not is_plain_session_id(session.session_id):
@@ -226,7 +261,12 @@ def sync_transcripts(
         document = build_document(session)
         if document is not None:
             written.append(write_landing_document(document, out_dir))
-    return SyncResult(written=tuple(written), rejected=tuple(rejected))
+    return SyncResult(
+        written=tuple(written),
+        rejected=tuple(rejected),
+        unreadable=tuple(unreadable),
+        needs_zstd=tuple(needs_zstd),
+    )
 
 
 def default_claude_dir() -> Path:
@@ -235,6 +275,41 @@ def default_claude_dir() -> Path:
 
 def default_codex_dir() -> Path:
     return Path(os.path.expanduser("~")) / ".codex" / "sessions"
+
+
+def _transcript_files(
+    root: Path, suffixes: tuple[str, ...], *, depth: int | None
+) -> list[Path]:
+    """Regular files under `root` whose names end in one of `suffixes`, sorted.
+
+    `depth` is how many levels below `root` a file sits (Claude Code's
+    `<project>/<session>.jsonl` is 2), or None for any depth. Links are
+    skipped, never followed.
+    """
+    found: list[Path] = []
+    pending: list[tuple[Path, int]] = [(root, 0)]
+    while pending:
+        directory, level = pending.pop()
+        subdirectories, files = _scan(directory, suffixes)
+        if depth is None or level + 1 == depth:
+            found.extend(files)
+        if depth is None or level + 1 < depth:
+            pending.extend((sub, level + 1) for sub in subdirectories)
+    return sorted(found)
+
+
+def _scan(directory: Path, suffixes: tuple[str, ...]) -> tuple[list[Path], list[Path]]:
+    subdirectories: list[Path] = []
+    files: list[Path] = []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry_is_link(entry):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                subdirectories.append(Path(entry.path))
+            elif entry.is_file(follow_symlinks=False) and entry.name.endswith(suffixes):
+                files.append(Path(entry.path))
+    return subdirectories, files
 
 
 def _exchange_groups(

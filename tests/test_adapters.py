@@ -196,6 +196,21 @@ def test_typed_table_read_reports_missing_capability(
         adapter.read_table("widgets")
 
 
+def test_a_table_sample_is_projected_and_bounded_in_the_query(tmp_path: Path) -> None:
+    """`stel ui --previews` relies on both (issue #1036): a withheld column is
+    never selected, and the LIMIT is the query's, not the frame's."""
+    with create_adapter(_wh(tmp_path / "t.duckdb")) as adapter:
+        adapter.materialize_full(
+            "widgets",
+            pl.DataFrame({"x": [1, 2, 3], 'odd "name"': ["a", "b", "c"], "secret": ["s"] * 3}),
+        )
+        sample = adapter.read_table_sample("widgets", columns=["x", 'odd "name"'], limit=2)
+        assert sample.columns == ["x", 'odd "name"'] and sample.height == 2
+        for columns, limit in (([], 1), (["x", "x"], 1), (["x"], 0), (["x"], 1001)):
+            with pytest.raises(AdapterError):
+                adapter.read_table_sample("widgets", columns=columns, limit=limit)
+
+
 def test_state_upsert_and_fetch(tmp_path: Path) -> None:
     with create_adapter(_wh(tmp_path / "t.duckdb")) as adapter:
         adapter.upsert_state(

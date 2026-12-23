@@ -257,7 +257,7 @@ a jump box, a container with other tenants) another account can read
 whatever the server shows: `target/` artifacts, the warehouse path and last
 run's errors, and, under `stel ui --sentences` or `concept-cloud --serve`,
 governed sentences fetched with the operator's credentials and logged under
-their name. Run these servers only on a machine whose other users you would
+their name, and under `stel ui --previews`, sample rows of every model. Run these servers only on a machine whose other users you would
 let read those, or not at all there.
 
 ### Trust model & filesystem boundaries
@@ -532,7 +532,7 @@ stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
-stel ui [--port N] [--sentences]                         # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences)
+stel ui [--port N] [--sentences] [--previews]            # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
@@ -8012,7 +8012,7 @@ run results under `target-path`:
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
 - **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
-  8765; `--port` and `--sentences` are the only options), served through the same `stel.loopback` core
+  8765; `--port`, `--sentences` and `--previews` are the only options), served through the same `stel.loopback` core
   as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
   `/history.html` and `/runs/<invocation_id>.html` (past runs, below),
@@ -8058,6 +8058,44 @@ run results under `target-path`:
   serve, or that was exported without one, answers 404 and shows no button. Maps
   exported before this flag existed ask the old root paths: re-run
   `stel concept-cloud` to get the button in the UI (ADR-0079).
+
+  **`stel ui --previews`** adds a "Sample rows" section to each model page: the
+  model's column names and types and up to 20 of its rows, in no particular
+  order. It is off by default, and without it the section says how to turn it
+  on and nothing connects to the warehouse. With it, the profile (`--target`,
+  `--profiles-dir`) is resolved at startup, and each model page view reads
+  through the profile's adapter: a zero-row schema probe, then one `SELECT`
+  of the shown columns with a `LIMIT`, on a connection opened for the read
+  and closed after it, creating no schema or state (ADR-0086). The rules:
+
+  - **Withheld columns are never selected.** For a `redact_pii` model, only its
+    `keep_fields` may be read, and never its raw `text_field` beside a redacted
+    `output_field` (even with `retain_input_text: true`), an `entities_field`
+    holding raw matches (`include_raw_text: true`) or a `drop_fields` column.
+    The page names what it withheld. Nothing else declares a withheld column:
+    a model that carries a raw sensitive column through shows it, so project
+    or drop it in the model itself.
+  - **Capped and escaped.** At most 20 rows, 50 columns (the rest are counted,
+    not read) and 200 characters a cell (cut with `…`); `null` and binary
+    values are labelled, never rendered. Every value is HTML-escaped, and no
+    script touches it. Row values are never logged or written to `target/`.
+  - **Read only for the operator's own page loads.** A request whose
+    `Sec-Fetch-Site` is `same-origin` (a link in the UI) or `none` (the address
+    typed in) reads; any other, a page on another site included, gets the
+    model page without a read.
+  - **Read once per change.** A model's preview is kept until an artifact
+    under `target/` changes, so the page's reloads during a run do not query
+    again.
+  - **Where it does not work.** A search index has no warehouse table to
+    preview. An adapter without table reads (Snowflake today) shows that
+    previews are not supported on it, and connects nothing. A table that does
+    not exist yet says to run `stel run`. On DuckDB a preview needs the file:
+    while a run holds it the section shows the adapter's "held by another
+    process" message, and a `stel run` started at the same instant as a preview
+    can be refused the same way. On BigQuery the query bills the shown
+    columns' bytes despite the `LIMIT`; the profile's `maximum_bytes_billed`
+    applies. A failure shows the adapter's own message, or only the
+    exception's type for a native error.
 
   `/live.html` (and `/api/live`) follows the newest file under `target/runs/`,
   so a `stel run` or `stel build` started in another terminal shows up without a

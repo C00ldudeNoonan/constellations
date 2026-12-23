@@ -186,6 +186,19 @@ mixed with floats become floats, and booleans mixed with integers become `1` and
 `0`. Declare `data_type` where documents may disagree. A list or mapping is
 stored as JSON text.
 
+A column name is text, so the `markdown` backend keeps only frontmatter keys
+that are strings. YAML reads an unquoted number, boolean or null key (`2026:`,
+`1.5:`, `true:`, `~:`) as that type (an unquoted date key is already text, as
+above); with no `frontmatter_fields` projection
+such a key is dropped with the warning `Frontmatter key is not a string (an
+unquoted number, boolean or null) and is dropped; quote it to keep it`, and
+the document's other fields and body are kept. Quote the key (`"2026": x`) to
+keep it as a column. The key is dropped rather than turned into text because
+`1` and `"1"` would then be one column; with both present, the quoted key
+keeps its value. A projected model never reads such a key and is not warned.
+Keys inside a nested list or mapping are written to its JSON text as JSON
+writes them.
+
 ## Security Notes
 
 stel projects are local code-and-data projects. Only run projects you trust:

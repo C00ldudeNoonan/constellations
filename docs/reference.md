@@ -7392,7 +7392,11 @@ documents remain valid.
 (default 300): that file is a live session, and its sealed exchanges land on
 a later pass. Landing writes are atomic and named `{harness}-{session_id}.json`,
 so a grown session rewrites exactly one document and content-hash-based
-extraction reprocesses only it. Both parsers are tolerant by contract —
+extraction reprocesses only it. The session id is read from inside the
+transcript, so it must be a plain identifier (letters, digits, `-` and `_`, at
+most 128 characters; both harnesses write UUIDs): `convert` refuses any other
+with an error naming the file, and `sync` skips that file, lists it on stderr
+and carries on with the rest. Both parsers are tolerant by contract —
 unknown record types and torn tail lines skip rather than fail, since neither
 harness versions its transcript format.
 

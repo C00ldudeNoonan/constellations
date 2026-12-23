@@ -460,6 +460,13 @@ class SnowflakeAdapter(WarehouseAdapter):
 
     def _connect_arguments(self, *, run_id: str | None) -> dict[str, Any]:
         cfg = self._cfg
+        # The host comes from `account` alone. The connector reads
+        # connections.toml, and its default-connection variables, only for a
+        # `connection_name`, a `connections_file_path` or a bare `connect()`,
+        # so none of those, nor `host` or `server_url`, is ever passed (SF-10,
+        # issue #1028). `client_store_temporary_credential` is set rather
+        # than left to the connector's default: only a browser sign-in yields
+        # an ID token worth caching in the OS credential store.
         arguments: dict[str, Any] = {
             "account": cfg.account,
             "user": cfg.user,
@@ -468,6 +475,7 @@ class SnowflakeAdapter(WarehouseAdapter):
             "application": "stel",
             "paramstyle": "qmark",
             "session_parameters": {"QUERY_TAG": build_query_tag(run_id)},
+            "client_store_temporary_credential": cfg.method == "externalbrowser",
         }
         if cfg.warehouse is not None:
             arguments["warehouse"] = cfg.warehouse

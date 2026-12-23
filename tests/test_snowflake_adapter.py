@@ -4,8 +4,9 @@ Configuration, credentials and connector construction run against a fake
 connector, so the default suite needs no Snowflake account and no
 `snowflake-connector-python` behaviour beyond import. What these tests defend:
 the adapter declares nothing, no secret or credential variable name reaches a
-repr, dump, error or log, password and MFA are refused, and a browser sign-in
-never starts where nobody can complete it.
+repr, dump, error or log, password and MFA are refused, a browser sign-in
+never starts where nobody can complete it, and the connector is never handed
+anything that lets it pick a host other than the profile's account.
 """
 from __future__ import annotations
 
@@ -432,6 +433,61 @@ def test_pat_and_oauth_pass_the_token_with_their_own_authenticator(
     assert (oauth["authenticator"], oauth["token"]) == ("oauth", SECRET)
     assert pat_file["token_file_path"] == str((tmp_path / "pat.txt").resolve())
     assert "token" not in pat_file
+
+
+_CONNECTOR_RESOLVED_ARGUMENTS = ("connection_name", "connections_file_path", "host", "server_url")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"private_key_path": "rsa.p8"},
+        {"method": "pat", "token": _ref()},
+        {"method": "oauth", "token": _ref()},
+        {"method": "externalbrowser"},
+    ],
+)
+def test_the_host_comes_from_the_profile_account_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: dict[str, Any]
+) -> None:
+    """SF-10 (issue #1028): the connector loads connections.toml and its
+    `SNOWFLAKE_DEFAULT_CONNECTION_NAME` only for a `connection_name`, a
+    `connections_file_path` or a bare `connect()`, so stel never passes one,
+    nor a `host` that would outrank `account`, and a profile cannot ask."""
+    connector = _FakeConnector()
+    _install(monkeypatch, connector)
+    _tty(monkeypatch, interactive=True)
+    monkeypatch.setenv(ENV_NAME, SECRET)
+
+    _adapter(tmp_path, **extra)._make_connection(run_id=None)
+
+    (call,) = connector.calls
+    assert call["account"] == "myorg-myaccount"
+    assert [name for name in _CONNECTOR_RESOLVED_ARGUMENTS if name in call] == []
+    for name in _CONNECTOR_RESOLVED_ARGUMENTS:
+        with pytest.raises(AdapterError, match=name):
+            _config(**extra, **{name: "elsewhere.example.com"})
+
+
+def test_only_a_browser_sign_in_caches_its_token_in_the_os_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Set explicitly, not left to the connector's default of caching for every
+    method (issue #1028): a key, a PAT or an OAuth token is already a
+    credential the operator holds, so nothing more is written for it."""
+    connector = _FakeConnector()
+    _install(monkeypatch, connector)
+    _tty(monkeypatch, interactive=True)
+    monkeypatch.setenv(ENV_NAME, SECRET)
+
+    _adapter(method="externalbrowser")._make_connection(run_id=None)
+    _adapter(method="oauth", token=_ref())._make_connection(run_id=None)
+    _adapter(method="pat", token=_ref())._make_connection(run_id=None)
+
+    browser, oauth, pat = connector.calls
+    assert browser["client_store_temporary_credential"] is True
+    assert oauth["client_store_temporary_credential"] is False
+    assert pat["client_store_temporary_credential"] is False
 
 
 def test_query_tag_carries_a_run_id_and_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:

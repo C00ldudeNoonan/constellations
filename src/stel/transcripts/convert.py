@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from .contract import (
     TranscriptContextCall,
     TranscriptDocument,
     TranscriptExchange,
+    is_plain_session_id,
 )
 from .events import (
     AssistantProse,
@@ -44,6 +46,30 @@ _HEADING_CHAR_CAP = 100
 # Default idle threshold for `sync`: a transcript modified more recently than
 # this is treated as a live session and skipped (issue #360 §3).
 DEFAULT_MIN_IDLE_SECONDS = 300
+
+
+class InvalidSessionIdError(ValueError):
+    """A transcript's session id cannot name a landing file (issue #966).
+
+    The message names the transcript file and never the id: the id is text
+    from inside the file, chosen by whoever wrote it.
+    """
+
+    def __init__(self, source: Path | str) -> None:
+        super().__init__(
+            f"Transcript {source} has a session id that is not a plain identifier "
+            "(letters, digits, '-' and '_', at most 128 characters); "
+            "refusing to name a landing file from it."
+        )
+        self.source = source
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    """What `sync_transcripts` wrote, and which transcripts it refused."""
+
+    written: tuple[Path, ...]
+    rejected: tuple[Path, ...]
 
 
 def detect_harness(path: Path) -> str | None:
@@ -122,10 +148,16 @@ def convert_file(
     path: Path, out_dir: Path, *, capture_query: bool = False
 ) -> Path | None:
     """Convert one transcript into the landing directory; None when the file
-    is not a recognized transcript or holds no conversation."""
+    is not a recognized transcript or holds no conversation.
+
+    Raises `InvalidSessionIdError` when the transcript's session id could not
+    safely name a landing file.
+    """
     session = parse_transcript(path, capture_query=capture_query)
     if session is None:
         return None
+    if not is_plain_session_id(session.session_id):
+        raise InvalidSessionIdError(path)
     document = build_document(session)
     if document is None:
         return None
@@ -133,6 +165,10 @@ def convert_file(
 
 
 def write_landing_document(document: TranscriptDocument, out_dir: Path) -> Path:
+    # The contract already holds this rule; a document built with
+    # `model_construct` skips validation, so the write checks again.
+    if not is_plain_session_id(document.session_id):
+        raise InvalidSessionIdError(document.source_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{document.harness}-{document.session_id}.json"
     payload = document.model_dump_json(indent=2)
@@ -151,11 +187,13 @@ def sync_transcripts(
     codex_dir: Path | None,
     min_idle_seconds: float,
     capture_query: bool = False,
-) -> list[Path]:
+) -> SyncResult:
     """Convert every settled transcript under the harness directories.
 
     A file modified more recently than `min_idle_seconds` is a live session
-    still being appended; its sealed exchanges will land on a later sync.
+    still being appended; its sealed exchanges will land on a later sync. A
+    transcript whose session id cannot name a landing file is skipped and
+    reported in `rejected`, so one bad file does not stop the others.
     """
     candidates: list[Path] = []
     if claude_dir is not None and claude_dir.is_dir():
@@ -164,13 +202,20 @@ def sync_transcripts(
         candidates.extend(sorted(codex_dir.rglob("*.jsonl")))
     cutoff = time.time() - min_idle_seconds
     written: list[Path] = []
+    rejected: list[Path] = []
     for path in candidates:
         if path.stat().st_mtime > cutoff:
             continue
-        landed = convert_file(path, out_dir, capture_query=capture_query)
-        if landed is not None:
-            written.append(landed)
-    return written
+        session = parse_transcript(path, capture_query=capture_query)
+        if session is None:
+            continue
+        if not is_plain_session_id(session.session_id):
+            rejected.append(path)
+            continue
+        document = build_document(session)
+        if document is not None:
+            written.append(write_landing_document(document, out_dir))
+    return SyncResult(written=tuple(written), rejected=tuple(rejected))
 
 
 def default_claude_dir() -> Path:

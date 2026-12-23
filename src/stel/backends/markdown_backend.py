@@ -44,6 +44,13 @@ class MarkdownBackend(BaseBackend):
                 fields[key] = frontmatter.get(key)
         else:
             fields.update(frontmatter)
+        # Checked after the projection, so a cycle under a key the model does
+        # not keep leaves the row it published before unchanged (issue #970).
+        if _contains_itself(fields):
+            warnings.append(
+                "Frontmatter YAML is cyclic: an alias refers to a value that contains it"
+            )
+            fields = dict.fromkeys(wanted) if wanted else {}
 
         # Dynamic frontmatter is unknowable during compile. Derived fields
         # intentionally win so their documented meaning remains deterministic.
@@ -83,3 +90,50 @@ class MarkdownBackend(BaseBackend):
 
         body = "\n".join(lines[end_idx + 1 :]).lstrip("\n")
         return fm, body
+
+
+def _contains_itself(value: Any) -> bool:
+    """Whether a loaded YAML value reaches itself through its own containers.
+
+    YAML anchors let a list or mapping hold an alias to itself (`tags: &t [*t]`),
+    and PyYAML builds that as a genuinely cyclic Python object. Nothing
+    downstream can serialise one -- `json.dumps` raised `Circular reference
+    detected` while the run built its rows, outside the per-document error
+    boundary, and failed every model in the run (issue #970) -- so it is
+    refused here, where it is still one document's problem.
+
+    A depth-first walk that marks a container finished once every child has
+    been walked, so a value shared through many aliases (a DAG, not a cycle)
+    is visited once rather than once per path to it.
+    """
+    on_path: set[int] = set()
+    finished: set[int] = set()
+    # (container, iterator over its children); a container is on the path
+    # from the moment it is pushed until its iterator is exhausted.
+    stack: list[tuple[Any, Any]] = []
+
+    def children(container: Any) -> Any:
+        return iter(container.values() if isinstance(container, dict) else container)
+
+    if not isinstance(value, dict | list):
+        return False
+    on_path.add(id(value))
+    stack.append((value, children(value)))
+    while stack:
+        container, pending = stack[-1]
+        child = next(pending, _DONE)
+        if child is _DONE:
+            stack.pop()
+            on_path.discard(id(container))
+            finished.add(id(container))
+            continue
+        if not isinstance(child, dict | list) or id(child) in finished:
+            continue
+        if id(child) in on_path:
+            return True
+        on_path.add(id(child))
+        stack.append((child, children(child)))
+    return False
+
+
+_DONE = object()

@@ -504,10 +504,16 @@ class BigQueryWarehouseConfig(WarehouseConfig):
 
     # ─── auth (dbt-bigquery parity) ───────────────────────────────────────
     method: AuthMethod | None = None
+    # A path field takes a path or an exact `{{ env_var('NAME') }}`, which
+    # `prepare_profile_input` has already turned into a reference. Path is
+    # tried first, left to right: in Pydantic's default smart mode a bare
+    # word such as `rsa_key` matched the reference branch's environment-name
+    # check and was read as a variable (issue #1003, ALE-1070).
     keyfile: Path | CredentialReference | None = Field(
         default=None,
         repr=False,
         exclude=True,
+        union_mode="left_to_right",
     )
     keyfile_json: CredentialReference | None = Field(
         default=None,

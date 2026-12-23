@@ -43,6 +43,7 @@ from stel.cli import cli
 from stel.compiler import validate_warehouse_capabilities
 from stel.config import ConfigError
 from stel.config.model import ModelConfig
+from stel.credentials import CredentialReference
 from stel.interactive_auth import refuse_interactive_auth
 
 ENV_NAME = "DISTINCTIVE_SNOWFLAKE_SECRET_VARIABLE"
@@ -284,6 +285,23 @@ def test_relative_paths_resolve_against_the_project_directory(tmp_path: Path) ->
     config = _config(private_key_path="keys/rsa.p8").absolutize(tmp_path)
 
     assert config.private_key_path == (tmp_path / "keys" / "rsa.p8").resolve()
+
+
+@pytest.mark.parametrize("field_name", ["private_key_path", "token_file_path"])
+def test_a_bare_word_in_a_path_field_is_a_path_not_a_variable(
+    field_name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #1003 (ALE-1070): `rsa_key` used to be read as an env-var name.
+
+    A variable of that name is set, so the old reading would have silently
+    used its value; only `{{ env_var('NAME') }}` is a reference.
+    """
+    monkeypatch.setenv("rsa_key", SECRET)
+    config = _config(**{field_name: "rsa_key"})
+
+    assert getattr(config.absolutize(tmp_path), field_name) == (tmp_path / "rsa_key").resolve()
+    referenced = _config(**{field_name: _ref("rsa_key")})
+    assert isinstance(getattr(referenced, field_name), CredentialReference)
 
 
 # ─── redaction ────────────────────────────────────────────────────────────

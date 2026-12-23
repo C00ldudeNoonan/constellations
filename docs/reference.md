@@ -4834,6 +4834,10 @@ index is.** The server keeps the retrieval store open, not the warehouse:
 - **`duckdb` store in the warehouse file:** the index and the warehouse are one
   file. Once the server has answered a search it holds that file until it exits,
   and a rebuild needs the server stopped first.
+- **`duckdb` store in a file of its own:** the server holds the index file in the
+  same way. The run builds the models before the index, then stops at the search
+  model with `code=duckdb_database_locked`. Stop the server and run again to
+  publish the index.
 
 A stel command that needs a DuckDB warehouse file another process has open exits
 1 with `code=duckdb_warehouse_locked`. Stop the process that has it open (the MCP

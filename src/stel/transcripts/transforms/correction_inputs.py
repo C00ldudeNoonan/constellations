@@ -30,6 +30,12 @@ the harness chose to capture it -- `transcript/v1` makes text optional and the
 converter keeps what it was given (#329 rule 1). A fingerprint-only corpus
 produces no rows rather than degraded ones.
 
+**Scope.** A personal server's search can merge the group's hits into its own
+(ADR-0082), so an id here may belong to either index. `candidate_context_scopes`
+pairs each id with the transcript's label for it (#1043): a correction keyed to
+a group id cannot be checked against the personal index. An id both sides
+returned appears once per side.
+
 Nothing here decides anything: it shapes input. The classifier proposes, and
 per #329 rule 2 a human promotes.
 """
@@ -56,6 +62,10 @@ _HEADING = re.compile(r"^## \[(\d+)\] (.*)$", re.MULTILINE)
 # and promotion has to reconcile against the target rather than assume.
 ID_SPACE = "context_id"
 
+# The labels a personal server puts on a hit (ADR-0082); anything else reads as
+# `unknown`, as the converter reads it.
+_LABELLED_SCOPES = frozenset({"personal", "group"})
+
 _SCHEMA: dict[str, pl.DataType] = {
     "input_id": pl.String(),
     "source_document_id": pl.String(),
@@ -69,6 +79,9 @@ _SCHEMA: dict[str, pl.DataType] = {
     "exchange_text": pl.String(),
     "id_space": pl.String(),
     "candidate_context_ids": pl.String(),
+    # One entry per id above, in order: `personal`, `group`, `unknown`, or null
+    # where the document recorded no scopes (older than transcript/v1.2).
+    "candidate_context_scopes": pl.String(),
     "observed_at": pl.String(),
 }
 
@@ -134,8 +147,8 @@ def _document_rows(document: Mapping[str, Any]) -> list[dict[str, Any]]:
         correcting_ordinal = int(correcting["ordinal"])
         # Ids come from the exchange that produced the claim, not the one that
         # corrects it. See the module docstring.
-        context_ids = _touched_context_ids(answered)
-        if not context_ids:
+        touched = _touched_context_ids(answered)
+        if not touched:
             continue
         text = "\n\n".join(
             part
@@ -170,34 +183,54 @@ def _document_rows(document: Mapping[str, Any]) -> list[dict[str, Any]]:
                 # A JSON array rather than a list column: extraction backends
                 # disagree about nested types, and a string crosses every
                 # warehouse unchanged.
-                "candidate_context_ids": json.dumps(context_ids),
+                "candidate_context_ids": json.dumps([value for value, _ in touched]),
+                "candidate_context_scopes": json.dumps([scope for _, scope in touched]),
                 "observed_at": _text(correcting.get("started_at")),
             }
         )
     return rows
 
 
-def _touched_context_ids(exchange: Mapping[str, Any]) -> list[str]:
-    """Ids this exchange retrieved, cited ones first.
+def _touched_context_ids(exchange: Mapping[str, Any]) -> list[tuple[str, str | None]]:
+    """Ids this exchange retrieved, with their scopes, cited ones first.
 
     Both are candidate subjects for a correction: an agent can be wrong about
     a chunk it read without quoting its id. Failed calls contribute nothing --
-    they returned nothing to be wrong about.
+    they returned nothing to be wrong about. An id is listed once per scope it
+    came back from, so a merged search's two sides stay apart (#1043).
     """
-    cited: list[str] = []
-    returned: list[str] = []
+    cited: list[tuple[str, str | None]] = []
+    returned: list[tuple[str, str | None]] = []
     for call in _sequence(exchange.get("context_calls")):
         if not isinstance(call, Mapping) or call.get("error_code") is not None:
             continue
-        cited.extend(_text(value) for value in _sequence(call.get("cited_context_ids")))
-        returned.extend(
-            _text(value) for value in _sequence(call.get("returned_context_ids"))
-        )
-    ordered: list[str] = []
-    for value in [*cited, *returned]:
-        if value and value not in ordered:
-            ordered.append(value)
+        ids = [_text(value) for value in _sequence(call.get("returned_context_ids"))]
+        scopes = _aligned_scopes(call.get("returned_context_scopes"), len(ids))
+        pairs = list(zip(ids, scopes, strict=True))
+        named = {_text(value) for value in _sequence(call.get("cited_context_ids"))}
+        cited.extend(pair for pair in pairs if pair[0] in named)
+        returned.extend(pairs)
+    ordered: list[tuple[str, str | None]] = []
+    for pair in [*cited, *returned]:
+        if pair[0] and pair not in ordered:
+            ordered.append(pair)
     return ordered
+
+
+def _aligned_scopes(value: Any, count: int) -> list[str | None]:
+    """One scope per returned id, or all null when none can be paired.
+
+    The same reading as `retrieval_judgments`: null is "not recorded", and a
+    list that does not align with the ids is treated as unrecorded rather than
+    paired wrongly.
+    """
+    scopes = _sequence(value)
+    if len(scopes) != count:
+        return [None] * count
+    return [
+        scope if isinstance(scope, str) and scope in _LABELLED_SCOPES else "unknown"
+        for scope in scopes
+    ]
 
 
 def _exchange_sections(text: str) -> dict[int, str]:

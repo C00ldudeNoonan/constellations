@@ -199,6 +199,17 @@ keeps its value. A projected model never reads such a key and is not warned.
 Keys inside a nested list or mapping are written to its JSON text as JSON
 writes them.
 
+YAML aliases (`*name`) and merge keys (`<<: *name`) repeat a value without
+writing it out again, so a few hundred bytes of frontmatter can stand for
+gigabytes. The `markdown` backend counts the frontmatter with every alias
+written out before it builds it, and refuses one that comes to more than ten
+times its own length or 100,000 characters, whichever is larger: the
+frontmatter is dropped, as invalid YAML is, with the warning `Frontmatter YAML
+aliases expand past the size limit (10 times the frontmatter, or 100,000
+characters) and are dropped`, and the body is kept. Frontmatter without
+aliases never reaches the limit. The check covers the whole frontmatter, so a
+`frontmatter_fields` projection does not exempt a key it leaves out.
+
 ## Security Notes
 
 stel projects are local code-and-data projects. Only run projects you trust:
@@ -3101,6 +3112,13 @@ entries carry `source: "style"`. `heading_selectors` names headings
 explicitly (`source: "selector"`), with selector order setting the level;
 its matches win over the heuristic, and semantic heading tags always work.
 A selector that matches nothing logs a warning on the run.
+
+A nested table is flattened into the cells of every table around it, so its
+text is repeated once per enclosing level. With `include_structure` a document
+whose tables nest more than 16 deep, or whose table cells come to more than ten
+times the document's HTML or 1,000,000 characters (whichever is larger), fails
+on its own with `HtmlStructureLimitError`; the other documents are extracted.
+Without `include_structure` neither limit applies.
 
 ## Streaming large corpora
 

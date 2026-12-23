@@ -10,10 +10,29 @@ from .options import MarkdownBackendOptions
 from .registry import register
 
 
+class _FrontmatterLoader(yaml.SafeLoader):
+    """`yaml.SafeLoader`, with every date and timestamp as ISO 8601 text.
+
+    A column's type is inferred from the documents built together, so one
+    typed `date` beside another document's text, quoted date or timestamp
+    failed the whole run, and a date mapping key could not be serialised
+    (issue #997). Converting as YAML is constructed reaches values and keys at
+    any depth, and keeps aliases shared.
+    """
+
+
+def _timestamp_text(loader: _FrontmatterLoader, node: yaml.ScalarNode) -> str:
+    return loader.construct_yaml_timestamp(node).isoformat()
+
+
+_FrontmatterLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_text)
+
+
 @register(options_model=MarkdownBackendOptions)
 class MarkdownBackend(BaseBackend):
     """Reads `.md` files. YAML frontmatter (between `---` fences) becomes fields;
-    the rest is the body. Options:
+    the rest is the body. An unquoted YAML date or timestamp becomes ISO 8601
+    text. Options:
 
         frontmatter_fields: [a, b, ...]   # optional projection
         include_body: bool (default true)
@@ -79,7 +98,7 @@ class MarkdownBackend(BaseBackend):
             return {}, content
 
         try:
-            fm = yaml.safe_load("\n".join(lines[1:end_idx])) or {}
+            fm = yaml.load("\n".join(lines[1:end_idx]), Loader=_FrontmatterLoader) or {}
         except Exception as e:
             # Not only `YAMLError`: a tagged scalar PyYAML cannot build
             # (`!!int`, `!!float`, `!!bool` over text) raises the builtin's

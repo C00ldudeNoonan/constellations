@@ -175,7 +175,7 @@ def test_a_caller_without_the_personal_tenant_reads_no_note(built: Path) -> None
 def test_a_note_needs_no_heading_and_same_named_notes_stay_apart(tmp_path: Path) -> None:
     """What a real notes folder looks like: subfolders, a file with no `# `
     title, two files that share a name, and frontmatter with an unquoted
-    date, which crashes a model that projects it as a field."""
+    date."""
     project = _scaffold(tmp_path)
     notes = project / "notes"
     (notes / "work").mkdir()

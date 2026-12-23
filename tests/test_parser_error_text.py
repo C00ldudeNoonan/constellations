@@ -96,6 +96,29 @@ CASES = [
         f"---\ntitle: *{CANARY}\n---\nbody\n".encode(),
         "Invalid frontmatter YAML (ComposerError) at line 2, column 8",
     ),
+    # A tagged scalar PyYAML cannot build raises a builtin error, not a
+    # `YAMLError`, and the builtin's message quotes the value (issue #968).
+    (
+        "markdown-int-tag",
+        "markdown",
+        ".md",
+        f"---\ntitle: !!int {CANARY}\n---\nbody\n".encode(),
+        "Invalid frontmatter YAML (ValueError)",
+    ),
+    (
+        "markdown-float-tag",
+        "markdown",
+        ".md",
+        f"---\ntitle: !!float {CANARY}\n---\nbody\n".encode(),
+        "Invalid frontmatter YAML (ValueError)",
+    ),
+    (
+        "markdown-bool-tag",
+        "markdown",
+        ".md",
+        f"---\ntitle: !!bool {CANARY}\n---\nbody\n".encode(),
+        "Invalid frontmatter YAML (KeyError)",
+    ),
     (
         "json-invalid",
         "json",
@@ -173,12 +196,14 @@ def test_a_failing_parse_does_not_quote_the_document(
     )
 
     run_results = (project / "target" / "run_results.json").read_text(encoding="utf-8")
-    assert CANARY not in run_results
-    assert CANARY not in result.output
-    assert CANARY not in result.stderr
+    # Case-folded: PyYAML lowercases a `!!float` or `!!bool` value before the
+    # builtin quotes it.
+    assert CANARY.lower() not in run_results.lower()
+    assert CANARY.lower() not in result.output.lower()
+    assert CANARY.lower() not in result.stderr.lower()
     # In a real process a record that no handler takes falls to Python's
     # last-resort handler, i.e. the CLI's stderr; under pytest the capture
     # handler on the root logger takes it instead, so look there.
-    assert CANARY not in caplog.text
+    assert CANARY.lower() not in caplog.text.lower()
     if reported is not None:
         assert reported in run_results

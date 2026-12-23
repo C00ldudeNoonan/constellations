@@ -73,7 +73,10 @@ class MarkdownBackend(BaseBackend):
 
         try:
             fm = yaml.safe_load("\n".join(lines[1:end_idx])) or {}
-        except yaml.YAMLError as e:
+        except Exception as e:
+            # Not only `YAMLError`: a tagged scalar PyYAML cannot build
+            # (`!!int`, `!!float`, `!!bool` over text) raises the builtin's
+            # own error, whose message quotes the value (issue #968).
             warnings.append(_frontmatter_error(e))
             return {}, "\n".join(lines[end_idx + 1 :]).lstrip("\n")
 
@@ -85,7 +88,7 @@ class MarkdownBackend(BaseBackend):
         return fm, body
 
 
-def _frontmatter_error(error: yaml.YAMLError) -> str:
+def _frontmatter_error(error: Exception) -> str:
     """Name a frontmatter parse failure by type and position, never by content.
 
     PyYAML's message prints the offending line with a caret under it, and its

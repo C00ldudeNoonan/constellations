@@ -205,3 +205,100 @@ def test_an_exchange_without_context_calls_contributes_nothing() -> None:
     )
 
     assert _run(frame).height == 0
+
+
+# ─── scope: which index a hit came from (#1043, ALE-1200) ───────────────────
+#
+# Since #1027 one `search_context` call on a personal server can return hits
+# from the personal store and the group server together. The transcript labels
+# each returned id (`returned_context_scopes`, #1018), but `model` names only
+# the personal side, and the group model the call named is not recorded.
+
+
+def test_a_group_hit_is_never_attributed_to_the_personal_model() -> None:
+    """A group hit promoted under the personal model's name becomes a golden
+    expecting an id the personal index does not hold: its recall reads lower
+    than it is (#1043, effect 1)."""
+    out = _run(_frame(_call(returned_context_scopes=["personal", "group"])))
+
+    by_id = {row["context_id"]: row for row in out.iter_rows(named=True)}
+    assert by_id[_CTX_A]["scope"] == "personal"
+    assert by_id[_CTX_A]["context_model"] == "context_search"
+    assert by_id[_CTX_B]["scope"] == "group"
+    assert by_id[_CTX_B]["context_model"] is None
+
+
+def test_the_same_id_from_both_scopes_keeps_distinct_child_keys() -> None:
+    """`candidate_id` is the incremental child key. Both stores returning one
+    `context_id` in a single call wrote two rows on one key (#1043, effect 2);
+    a repeat within one scope is one observation and stays one row."""
+    out = _run(
+        _frame(
+            _call(
+                returned_context_ids=[_CTX_A, _CTX_A, _CTX_A],
+                returned_chunk_ids=[],
+                returned_context_scopes=["personal", "group", "group"],
+            )
+        )
+    )
+
+    assert out.height == 2
+    assert out["candidate_id"].n_unique() == out.height
+    assert sorted(out["scope"].to_list()) == ["group", "personal"]
+
+
+def test_a_combined_search_with_no_personal_hits_says_nothing_of_the_personal_model() -> None:
+    """The personal side matched nothing and the group answered (#1043,
+    effect 3). The transcript cannot tell that from a `scope: group` search,
+    whose `model` names the group's model, so no row is attributed to `model`
+    and no `zero_result` is invented for it: a false negative is worse than a
+    missing one."""
+    out = _run(_frame(_call(returned_context_scopes=["group", "group"])))
+
+    assert out.height == 2
+    assert out["judgment"].to_list() == ["cited", "returned_not_cited"]
+    assert out["context_model"].to_list() == [None, None]
+    assert out["scope"].to_list() == ["group", "group"]
+
+
+def test_a_document_older_than_v1_2_keeps_every_hit_on_its_model() -> None:
+    """Before transcript/v1.2 no scope was recorded. Such a document predates
+    the combined search, so every hit is the named model's, and `scope` is
+    null for "not recorded", never a guess."""
+    out = _run(_frame(_call()))
+
+    assert out["context_model"].to_list() == ["context_search", "context_search"]
+    assert out["scope"].to_list() == [None, None]
+
+
+def test_an_unlabelled_hit_is_the_models_only_when_no_hit_is_labelled() -> None:
+    """A server without `mcp-upstream` labels nothing, so all-`unknown` is the
+    ordinary single-store search and its hits are `model`'s. A personal server
+    labels every hit, so an `unknown` beside a label could be either side."""
+    plain = _run(_frame(_call(returned_context_scopes=["unknown", "unknown"])))
+    mixed = _run(_frame(_call(returned_context_scopes=["personal", "unknown"])))
+
+    assert plain["context_model"].to_list() == ["context_search", "context_search"]
+    assert plain["scope"].to_list() == ["unknown", "unknown"]
+    by_id = {row["context_id"]: row for row in mixed.iter_rows(named=True)}
+    assert by_id[_CTX_A]["context_model"] == "context_search"
+    assert by_id[_CTX_B]["context_model"] is None
+    assert by_id[_CTX_B]["scope"] == "unknown"
+
+
+def test_scopes_that_do_not_align_with_the_ids_are_not_read() -> None:
+    """The contract refuses misaligned scopes, but this transform reads rows a
+    backend rendered, not validated models. Misaligned scopes cannot say which
+    id is which, so the call reads as unlabelled rather than mis-paired."""
+    out = _run(_frame(_call(returned_context_scopes=["group"])))
+
+    assert out["scope"].to_list() == [None, None]
+    assert out["context_model"].to_list() == ["context_search", "context_search"]
+
+
+def test_scopes_survive_a_json_scalarizing_backend() -> None:
+    out = _run(
+        _frame(_call(returned_context_scopes=["personal", "group"]), as_json=True)
+    )
+
+    assert out["scope"].to_list() == ["personal", "group"]

@@ -1722,6 +1722,11 @@ local file. Point `path:` at a `md:` database and supply the service token:
   logs, or generated dbt sources, and is revealed only at connection. If you
   omit it, DuckDB reads its own `motherduck_token` environment variable.
 - `token` is only valid on a `md:` path; a local DuckDB file needs none.
+- A connection MotherDuck refuses stops the command with
+  `code=motherduck_connect_failed` and what to check: that the token is set and
+  valid, that the database in `path` exists in that account, and that the
+  machine can reach MotherDuck. DuckDB's own message is not shown, because it
+  can carry the database name, account detail or authentication text.
 
 Because MotherDuck runs the DuckDB engine, the full capability set
 (transactions, atomic replace, incremental merge, paged state, SQL models,

@@ -132,6 +132,40 @@ arrive JSON-shaped: a `date` or `timestamp` attribute is an ISO string.
 `stel search`. It is the only control over what leaves the governed boundary,
 so an attribute declared for filtering alone should say so.
 
+## The catalog with a group upstream
+
+On a personal server whose target sets
+[`mcp-upstream`](mcp.md#one-server-that-reads-the-group-too),
+`list_context_models` covers both sides:
+
+- Each entry's `scope` is `personal` or `group`. Names are never prefixed or
+  merged, so the two sides may each have a model of the same name.
+- Your models come first, in name order, then the group's, in the group's. The
+  cursor crosses from one side to the other; pass it back unchanged, as with any
+  other. The group is asked only once your own models are exhausted.
+- `scopes` has one entry per side the page asked: `scope`, `status` (`answered`
+  or `missing`), `result_count` and `error`. `model`, `degraded` and
+  `entity_scope_applied` are for a search and keep their defaults here.
+
+A group that does not answer is never an error response. The page holds your
+models, `next_cursor` is null, and the `group` entry in `scopes` is `missing`
+with the reason:
+
+| What happened | `error.code` | Retryable |
+| --- | --- | --- |
+| No connection, a TLS failure, a redirect, an HTTP error, or a reply that is not `mcp_context/v2` | `capability_unavailable` | yes |
+| No reply within `mcp-upstream`'s `timeout_seconds` | `timeout` | yes |
+| The token was refused (HTTP 401 or 403), or its variable is unset | `missing_principal` | no |
+| The group's rate limit at the HTTP layer (429) | `busy` | yes |
+| A reply larger than this server's `--max-response-bytes` | `response_limit` | no |
+| The group's own tool error | the group's code and message | as the group said |
+
+Each call makes one attempt. The group's own message is cut at 500 characters;
+every other message is stel's fixed text.
+
+Without `mcp-upstream`, `scope` is null and `scopes` is empty. Both fields are
+additive within `mcp_context/v2`.
+
 ## Entity neighborhoods
 
 `search_context` finds the passages that mention an entity. `get_entity_neighbors`

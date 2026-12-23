@@ -89,6 +89,10 @@ class BusinessFilter(BaseModel):
         return self
 
 
+# Which side of a personal server an entry came from (ADR-0082).
+type ContextScope = Literal["personal", "group"]
+
+
 class EntityExpansion(StrEnum):
     """How far a declared term scope reaches past the term itself (issue #628).
 
@@ -180,6 +184,25 @@ class AppliedEntityScope(BaseModel):
     results_excluded: int = 0
 
 
+class ScopeReport(BaseModel):
+    """What one scope contributed to a response that asked it (ADR-0082).
+
+    `missing` is how an unreachable or refusing group server shows: the call
+    still answers from the other scope, and `error` says why this one did not.
+    """
+
+    model_config = _STRICT_CONFIG
+
+    scope: ContextScope
+    # The model asked, for a search; null for the catalog, which names none.
+    model: str | None = None
+    status: Literal["answered", "missing"]
+    result_count: int = 0
+    degraded: bool = False
+    entity_scope_applied: AppliedEntityScope | None = None
+    error: ToolError | None = None
+
+
 class ContextField(BaseModel):
     model_config = _STRICT_CONFIG
 
@@ -218,6 +241,9 @@ class ContextModelSummary(BaseModel):
     freshness: str
     last_successful_materialization: datetime | None
     entity_types: tuple[str, ...] = ()
+    # Null from a server with no `mcp-upstream`. Additive within
+    # `mcp_context/v2`, like `scopes` below (ADR-0008, ADR-0082).
+    scope: ContextScope | None = None
 
 
 class ListContextModelsRequest(BaseModel):
@@ -235,6 +261,8 @@ class ListContextModelsResponse(BaseModel):
     models: tuple[ContextModelSummary, ...] = ()
     next_cursor: str | None = None
     error: ToolError | None = None
+    # One entry per scope this page asked; empty with no `mcp-upstream`.
+    scopes: tuple[ScopeReport, ...] = ()
 
 
 type SearchDetail = Literal["lean", "full"]

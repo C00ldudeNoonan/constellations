@@ -850,7 +850,8 @@ command in this section and both configurations.
   the operator also set `capture_query_text`. Your own project writes no query
   log unless you turn one on.
 - **Your documents stay local; what the agent writes does not.** The stdio
-  server opens no network listener and sends nothing to the group server. The
+  server opens no network listener and, without `mcp-upstream`, sends nothing to
+  the group server. The
   client, though, holds both, and an agent that pastes a passage from your
   notes into a query for the group server has sent that passage to the group.
 - **Close the client before you rebuild, with this template.** The demo keeps
@@ -863,9 +864,66 @@ command in this section and both configurations.
 
 One search over both, with each hit labelled personal or group, is not built.
 It is tracked under the personal-context theme (ALE-1142); this recipe is its
-first step (issue #986, ALE-1144). `stel init --template personal` scaffolds a
+first step (issue #986, ALE-1144), and [one server that lists both
+catalogs](#one-server-that-reads-the-group-too) is the second. `stel init --template personal` scaffolds a
 project made for a notes folder; see [Start a personal context
 store](reference.md#start-a-personal-context-store).
+
+## One server that reads the group too
+
+A personal server can call the group's server itself, as an MCP client, with
+your own token. Name it on the target in your personal project's
+`profiles.yml`:
+
+```yaml
+notes:
+  target: dev
+  outputs:
+    dev:
+      warehouse: {type: duckdb, path: ./target/warehouse.duckdb}
+      mcp-upstream:
+        url: https://stel.example/mcp
+        token_env: STEL_GROUP_TOKEN   # the variable's name, not the token
+        timeout_seconds: 10           # default; greater than 0, at most 60
+```
+
+Then serve it over stdio as before, with `STEL_GROUP_TOKEN` set in the server's
+environment. Today this joins the **catalog**: `list_context_models` lists your
+models first and then the group's, each labelled with a `scope` of `personal`
+or `group`. The other four tools still read your project only; one search over
+both sides is the next step (ALE-1150). What the catalog returns, page by page
+and when the group does not answer, is in [the
+reference](mcp-reference.md#the-catalog-with-a-group-upstream).
+
+- **`url`** is the server's final address, `https` only. `http` is accepted for
+  `localhost`, `127.0.0.1` and `::1`. User information, a query or a fragment is
+  refused when the profile loads. stel follows no redirect, not even one that
+  adds or drops a trailing slash, because the token goes only to the address
+  you named.
+- **stdio only.** A target with `mcp-upstream` is refused on `streamable-http`
+  and `sse` and by the FastMCP Gateway entrypoint: one token would answer every
+  caller as its owner.
+- **`timeout_seconds` must be less than `stel mcp serve --timeout-seconds`**
+  (default 30). The server refuses to start otherwise, because a slow group
+  server would end the whole request and lose your own results with it.
+- **The token is not refreshed.** stel sends what the variable held when the
+  server started. When it expires, the group's side is reported missing with
+  `missing_principal` on every call until you restart the server with a new one.
+- **It starts with no network.** The group is first contacted by the first call
+  that asks it, so a wrong `url` or token shows in that response, not at startup.
+- **Proxy variables are ignored** for this connection (`HTTPS_PROXY` and the
+  like, and `.netrc`): the group server must be reachable directly.
+  `SSL_CERT_FILE` is honoured, for a group server behind a private CA.
+
+**What leaves your machine.** For a catalog call: your token, the page size and
+cursor, and that the client is `stel` and its version. The group's
+[query log](reference.md#append-only-logs) records the call under your principal
+when its operator has turned the log on. Nothing about your own models,
+documents or query log is sent. The token and the variable's name are in no log,
+artifact or error message.
+
+Why it is built this way, and what was ruled out, is in
+[ADR-0082](adr/0082-a-personal-server-reads-the-groups-context-as-an-mcp-client-and-interleaves-by-rank.md).
 
 ## Reference
 

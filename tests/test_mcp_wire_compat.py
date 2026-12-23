@@ -85,7 +85,7 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
     "list_context_models": {
         "arguments": {"limit": 20, "cursor": None, "schema_version": "mcp_context/v2"},
         "required": [],
-        "result": ["schema_version", "models", "next_cursor", "error"],
+        "result": ["schema_version", "models", "next_cursor", "error", "scopes"],
     },
     "search_context": {
         "arguments": {

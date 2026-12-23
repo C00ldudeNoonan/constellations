@@ -40,6 +40,7 @@ from .config.profile import (
     AppendLogConfig,
     EmbeddingProfileConfig,
     LLMConfig,
+    McpUpstreamConfig,
     ProfileConfig,
     QueryLogConfig,
     RunLogConfig,
@@ -102,6 +103,8 @@ class ResolvedProfile:
     # Opt-in append-only histories for this target (issues #306, #329).
     run_log: RunLogConfig | None = None
     mcp_query_log: QueryLogConfig | None = None
+    # The group server a stdio MCP server may read (issue #1016, ADR-0082).
+    mcp_upstream: McpUpstreamConfig | None = None
     # The cost guard's threshold (issue #586); requires an enabled run log.
     confirm_cost_above_usd: float | None = None
 
@@ -243,6 +246,7 @@ def resolve_profile(
         retrieval=retrieval,
         run_log=selected.run_log,
         mcp_query_log=selected.mcp_query_log,
+        mcp_upstream=selected.mcp_upstream,
         confirm_cost_above_usd=selected.confirm_cost_above_usd,
         source_paths=selected.source_paths,
         profiles_path=profiles_path,
@@ -562,6 +566,16 @@ def _interpolate_env_vars(value: Any, path: Path) -> Any:
                 raise ProfileError(
                     f"{path}: llm.api_key_env must name an environment variable "
                     "directly; do not interpolate its secret value with env_var()."
+                )
+            if (
+                key == "token_env"
+                and isinstance(item, str)
+                and _ENV_VAR_RE.search(item)
+            ):
+                raise ProfileError(
+                    f"{path}: mcp-upstream.token_env must name an environment "
+                    "variable directly; do not interpolate its secret value with "
+                    "env_var()."
                 )
             out[key] = _interpolate_env_vars(item, path)
         return out

@@ -1688,6 +1688,11 @@ not wrap it in `env_var()`. stel deliberately rejects secret-value
 interpolation in this field so validation errors and resolved configuration
 cannot contain the key.
 
+A target may also name one group MCP server to read beside its own context,
+under `mcp-upstream` (`url`, `token_env`, `timeout_seconds`), which only a stdio
+`stel mcp serve` uses. `token_env` follows the same rule as `api_key_env`. See
+[One server that reads the group too](mcp.md#one-server-that-reads-the-group-too).
+
 ### Bounding DuckDB's memory
 
 DuckDB sizes its buffer pool from **host** RAM — about 80% of it. Inside a

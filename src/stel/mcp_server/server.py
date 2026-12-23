@@ -128,7 +128,12 @@ def create_mcp_server(
         cursor: str | None = None,
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> ListContextModelsResponse:
-        """List only the governed context models available to the caller."""
+        """List only the governed context models available to the caller.
+
+        When this server also reads a group's context server, its own models
+        come first and then the group's, each labelled by `scope` (`personal`
+        or `group`), and `scopes` says whether each side answered.
+        """
         with serving_request(ctx.request_context):
             return service.list_context_models(
                 ListContextModelsRequest(
@@ -314,6 +319,11 @@ def serve_stdio(
         enforce_warehouse_identity=enforce_warehouse_identity,
         settings=settings,
     )
+    try:
+        _reject_slow_upstream(service)
+    except ValueError:
+        service.close()
+        raise
     _run(service, transport="stdio")
 
 
@@ -394,7 +404,7 @@ def network_service(
         )
     _reject_process_wide_identity(principal_resolver, transport)
     _reject_unverified_token_identity(principal_resolver, token_verifier)
-    return ContextService.from_project(
+    service = ContextService.from_project(
         project_dir,
         target=target,
         profiles_dir=profiles_dir,
@@ -406,6 +416,45 @@ def network_service(
         settings=settings,
         principal_resolver=principal_resolver,
     )
+    try:
+        _reject_upstream_over_network(service, transport)
+    except ValueError:
+        service.close()
+        raise
+    return service
+
+
+def _reject_slow_upstream(service: ContextService) -> None:
+    """Refuse an upstream timeout the server's own deadline would cut short.
+
+    The group half failing is reported beside the personal half (ADR-0082).
+    With a longer upstream timeout the whole request would expire first, and
+    the personal half would be lost with it.
+    """
+    group = service.group_context
+    if group is None:
+        return
+    limit = service.settings.timeout_seconds
+    if group.timeout_seconds >= limit:
+        raise ValueError(
+            f"mcp-upstream timeout_seconds ({group.timeout_seconds:g}) must be less "
+            f"than the server's --timeout-seconds ({limit:g}): otherwise a slow "
+            "group server ends the whole request, and the personal results with it."
+        )
+
+
+def _reject_upstream_over_network(service: ContextService, transport: str) -> None:
+    """Refuse `mcp-upstream` where one token would answer many callers.
+
+    The same mistake as a process-wide principal (issue #392), one hop away:
+    every caller would read the group's context as the token's owner.
+    """
+    if service.group_context is not None:
+        raise ValueError(
+            f"This target sets mcp-upstream, which transport {transport!r} cannot "
+            "serve: its one token would answer every caller as its owner. Serve "
+            "it over stdio, or remove mcp-upstream from the target."
+        )
 
 
 def _reject_process_wide_identity(principal_resolver: Any, transport: str) -> None:

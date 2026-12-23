@@ -1959,6 +1959,8 @@ def test_serve_stdio_warms_up_before_the_transport_starts(
     events: list[str] = []
 
     class StubService:
+        group_context = None  # no `mcp-upstream`, so nothing to refuse
+
         def warm_up(self) -> None:
             events.append("warm_up")
 

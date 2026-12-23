@@ -365,6 +365,8 @@ each row again before returning it.
 
 ## Where to go next
 
+- The same shape over your own notes, ready-made:
+  [A personal context store](../reference.md#start-a-personal-context-store).
 - Serve many callers over HTTP, with verified tokens:
   [Serving over a network](../mcp.md#serving-over-a-network).
 - Why the contract exists and what each column means:

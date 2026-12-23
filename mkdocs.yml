@@ -69,7 +69,8 @@ nav:
   # per `## ` section; scripts/docs_site.py fails the build if one is left out.
   - Home: index.md
   - Get started:
-      - Your first pipeline: reference/you-have-a-folder-of-files-get-them-into-your-warehouse.md
+      - Your first pipeline: tutorials/first-pipeline.md
+      - A personal context store: reference/start-a-personal-context-store.md
       - Examples: reference/examples-in-this-repo.md
   - How-to guides:
       - Plan and run a change: reference/planning-a-change-stel-plan.md
@@ -90,6 +91,7 @@ nav:
       - Explore a star map: reference/star-map-visualization.md
   - Reference:
       - reference/index.md
+      - Optional dependencies: reference/optional-dependencies.md
       - Command line:
           - The CLI: reference/the-cli.md
           - Selectors: reference/selectors.md
@@ -110,7 +112,7 @@ nav:
           - Embeddings: reference/embedding-models.md
           - LLM transformations: reference/llm-transformation-models.md
           - Built-in text preprocessing: reference/built-in-text-preprocessing.md
-          - Classic text and document ML: reference/classic-text-and-document-ml.md
+          - Classic text and document ML: classic-ml.md
           - Matrix expansion (for_each): reference/matrix-model-expansion-for_each.md
           - Classification evals: reference/classification-eval-models.md
           - Relation extraction evals: reference/relation-extraction-eval-models.md
@@ -118,6 +120,7 @@ nav:
       - Serving:
           - Search indexes: reference/search-indexes-local-proof-of-concept.md
           - DuckDB-native search: reference/duckdb-native-search.md
+          - MCP server: mcp-reference.md
       - Outputs:
           - Artifacts: reference/artifacts.md
           - Append-only logs: reference/append-only-logs.md
@@ -130,14 +133,12 @@ nav:
       - What stel does: reference/what-stel-actually-does.md
       - Security model: reference/security-notes.md
       - Serving readiness: reference/serving-readiness-and-coordination.md
-      - Memory and corpus size: reference/memory-and-corpus-size.md
+      - Memory and corpus size: architecture/bounded-memory.md
       - Benchmarks: reference/benchmarks.md
-      - Classic ML: classic-ml.md
       - "SaaS context: land, then render": saas-context.md
       - Compatibility: compatibility.md
       - Architecture:
           - Adapter capabilities: architecture/adapter-capabilities.md
-          - Bounded memory: architecture/bounded-memory.md
           - Idempotent re-entry: architecture/idempotent-reentry.md
           - Provider abstraction: architecture/provider-abstraction.md
           - Semantic retrieval: architecture/semantic-retrieval.md

@@ -48,52 +48,7 @@ selectors + tests + artifacts pattern, applied to unstructured data.
 
 ---
 
-## You have a folder of files. Get them into your warehouse.
-
-```bash
-# Install from PyPI with the PDF parser used below
-uv add 'stel[pdf]'
-
-# 1. Scaffold a project for whatever shape your data is
-uv run stel init my_project --template pdf      # or json, markdown, html
-
-# 2. Drop your files into ./my_project/data/pdfs/  (or wherever the source points)
-
-# 3. Run it
-cd my_project
-uv run stel run
-
-# 4. Query the result
-duckdb target/stel.duckdb -c "SELECT * FROM my_project.raw_pdf_text LIMIT 5"
-```
-
-That's the whole loop. Everything else (selectors, profiles, tests, LLM
-extraction, dbt handoff) is opt-in on top.
-
-### Or start from a working project
-
-`stel init <name> --template demo` scaffolds a project that brings its own
-documents instead of waiting for yours: postmortems, runbooks, release notes,
-and support tickets from a made-up company. `stel build` runs it with no
-credentials and no network calls beyond DuckDB fetching its `vss` and `fts`
-extensions once, and writes everything to `target/warehouse.duckdb`: the
-tables, the incremental state, and the search index (see
-[DuckDB-native search](#duckdb-native-search)).
-
-The project is ordinary stel, so reading it is reading a worked example of
-most of this reference: markdown and JSON extraction, heading-attributed
-chunks, `agent_context/v1` wrappers, a `vocabularies:` block driving
-`link_entities` and `extract_relations`, a SQL model, a public search index,
-and the inputs `stel concept-cloud` and `stel mcp serve` need. Its embeddings
-come from the offline `deterministic` provider, so text search carries its
-relevance; its `README.md` says where to swap in a real provider. That README
-walks through each command, and a test runs every `stel` command in it.
-
-The same template is the quickest way to a project of your own notes served
-next to a group's governed context: see [A personal project beside a group
-server](mcp.md#a-personal-project-beside-a-group-server).
-
-### Or start a personal context store
+## Start a personal context store
 
 `stel init <name> --template personal` scaffolds a search index over your own
 notes: every markdown file under the project's `notes/` folder, built into one
@@ -122,7 +77,11 @@ default permissions; stel forces owner-only mode on its cache files, not on
 the warehouse. The index lives in the warehouse file, and a server that has
 answered a search keeps that file open, so stop the server before `stel run`.
 
-### Optional dependencies
+This template is also the quickest way to a project of your own notes served
+next to a group's governed context: see [A personal project beside a group
+server](mcp.md#a-personal-project-beside-a-group-server).
+
+## Optional dependencies
 
 The core install stays lean. Add only the feature groups a project uses:
 
@@ -2477,19 +2436,11 @@ and carries nothing else. Identity-scoped serving is refused on this adapter.
 
 ### SaaS context: land, then render
 
-Notion, Confluence, Linear, Slack, and Drive are not sources stel fetches.
-They arrive through your EL tool as landed tables, and stel reads those with
-`warehouse://`. What a connector lands is block rows — one row per block with
-a parent pointer and a position — which is the raw material for a document,
-not a document. `stel.text.transforms.render_blocks` is the missing half: it
-consumes a vendor-neutral block contract (`page_id`, `parent_block_id`,
-`position`, `type`, `text`) and emits one ordered markdown document per page,
-with real heading levels and nesting, so `chunk:` with `headings:` attributes
-every chunk to its section. Pages are the incremental parents and blocks a
-reference keyed to their page, so an edited block re-renders only its page.
-The position, the recipe, and why there is no `notion://` scheme are in
-[SaaS context: land, then render](saas-context.md); the worked proof is
-[`examples/notion_landed_pages`](../examples/notion_landed_pages/).
+Notion, Confluence, Linear, Slack, and Drive are not sources stel fetches: your
+EL tool lands them as tables, and stel reads those with `warehouse://`.
+`stel.text.transforms.render_blocks` turns landed block rows back into one
+markdown document per page. The recipe and the reasoning are in
+[SaaS context: land, then render](saas-context.md).
 
 ## GCS sources
 
@@ -4254,7 +4205,7 @@ the index was last activated and leaves the age unjudged, as `fresh`; it
 reports `unknown` only when there is no activation on record at all. Nothing
 refuses a query on this basis — it is a signal for the caller, and
 `stel serving status` is the operator's fuller view. See
-[How current an index is](mcp.md#how-current-an-index-is).
+[How current an index is](mcp-reference.md#how-current-an-index-is).
 
 ### Segmented search groups
 
@@ -4840,7 +4791,7 @@ The MCP `search_context` tool accepts the same overlap operator for user
 attributes, with a nonempty JSON array in the filter's `value`.
 `list_context_models` advertises only `array_contains_any` for an
 `array[string]` field; scalar fields retain their scalar operators. See
-[MCP filtering](mcp.md#limits-and-errors) for a request example.
+[MCP filtering](mcp-reference.md#limits-and-errors) for a request example.
 
 Every declared `data_type` is filterable, temporal types included:
 
@@ -6162,49 +6113,6 @@ set. `keep_fields` and `drop_fields` are mutually exclusive, and unknown
 projection fields fail loudly. Other upstream columns are otherwise retained,
 so use `keep_fields` for a relation that must exclude names, email addresses,
 or other sensitive source columns.
-
-## Classic text and document ML
-
-Classic ML is a first-class stel lane alongside LLM/RAG work. The `ml:`
-model block executes deterministic text/document workflows and persists their
-artifacts; shipped providers cover Count/TF-IDF/hashing features and Naive
-Bayes classification. Additional regression, clustering, topic-model, and NLP
-providers remain roadmap work.
-
-`ml:` scores locally only; it has no remote-endpoint provider. To use a model
-deployed elsewhere, serve it behind an OpenAI-compatible API and use `vllm`, or call
-it from a Python transform (see [ADR-0054](adr/0054-ml-scores-locally-a-remote-scorer-is-not-yet-an-ml-provider.md)).
-
-```yaml
-- name: ticket_tfidf
-  depends_on: [ref('raw_tickets')]
-  ml:
-    task: features
-    mode: fit_transform
-    provider: builtin.tfidf
-    text_field: body
-    artifact:
-      path: target/artifacts/ticket_tfidf
-    metrics: [vocabulary_size]
-    options:
-      ngram_range: [1, 2]
-      max_features: 50000
-```
-
-Executable feature providers are `builtin.count`, `builtin.tfidf`, and
-`builtin.hashing`. They write long-form sparse feature tables with stable
-`row_id`, `term`, `term_index`, `count`, `tf`, `idf`, `tfidf`, and `value`
-columns where applicable. Fitted vocabulary providers persist
-`target/artifacts/<model>/metadata.json` plus `vocabulary.json`; hashing is
-stateless and persists metadata only.
-
-Common options include `analyzer: word | char | char_wb`, `ngram_range`,
-`min_df`, `max_df`, `max_features`, `stop_words`, `binary`, `n_features`, and
-`alternate_sign`. See `docs/classic-ml.md` for the full design contract.
-
-The first supervised provider is `builtin.naive_bayes`, which trains a
-deterministic text classifier from `text_field` and `label_field`, persists a
-model artifact, and materializes prediction rows with scores/probabilities.
 
 ## Classification eval models
 
@@ -7819,42 +7727,6 @@ stel tables are dbt sources, they wire natively into the `dagster-dbt`
 integration — see
 [`docs/orchestration-dagster.md`](orchestration-dagster.md) (use
 `emit-dbt-sources --dagster-meta` to pin the Dagster asset keys).
-
-## Memory and corpus size
-
-stel targets a bounded-memory contract: for every model kind, peak memory
-follows the flush window, the per-parent unit, and the number of distinct keys
-— never the corpus in bytes. The intent is that corpus size is bounded by
-warehouse capacity rather than process memory.
-
-Size the key term when you size a container. Chunk and embed no longer hold a
-key set to reconcile deletions: the warehouse evaluates the anti-join and
-yields only the keys to delete, one bounded page at a time, so an unchanged
-corpus surfaces nothing and emptying the upstream entirely still costs a page
-rather than the corpus. The exception is an `id_field` whose type the engine
-does not cast to text identically to Python — booleans, floats, temporals —
-which reconcile in Python instead and do hold the id domain, because a
-mismatched comparison there would report every row as removed and delete it.
-Use a string or integer id to stay on the bounded path. What remains of the key term is the
-incremental state a stage compares fingerprints against, and — on a resuming
-embed — the map from state key to the target's typed id, which exists because a
-state key is a string and the id column need not be. Both scale with row count
-rather than row width, which is what makes a large corpus finish at all, but
-neither is constant.
-
-It holds today for extraction, transform (incremental), chunk, embed, and
-search publication. It does **not** yet hold for `llm:`
-([#424](https://github.com/C00ldudeNoonan/constellations/issues/424)), which
-still reads its whole upstream and its whole existing target — so size that one
-against your corpus until it lands. Some stages read whole tables by contract and always will:
-classic ML training fits a single matrix, a transform full refresh needs every
-parent, and `concept-cloud` builds one artifact from several models at once.
-
-The invariant, what it costs a stage to hold it, and what enforces it are in
-[`docs/architecture/bounded-memory.md`](architecture/bounded-memory.md).
-
-On DuckDB, remember that the engine sizes its own buffer pool separately — see
-[Bounding DuckDB's memory](#bounding-duckdbs-memory).
 
 ## Benchmarks
 

@@ -26,6 +26,7 @@ from stel.mcp_server.authorization import (
     StaticPrincipalResolver,
 )
 from stel.mcp_server.contracts import (
+    CitationDescriptor,
     ContextModelSummary,
     GetContextLineageRequest,
     GetContextLineageResponse,
@@ -38,31 +39,43 @@ from stel.mcp_server.contracts import (
     RetrievalCapability,
     SearchContextRequest,
     SearchContextResponse,
+    SearchContextResult,
     ToolError,
 )
 from stel.mcp_server.grants import Grant, GrantAuthorizationProvider, StaticGrantStore
 from stel.mcp_server.server import create_mcp_server
-from stel.mcp_server.service import ContextServerSettings, ContextService
+from stel.mcp_server.service import (
+    ContextSearch,
+    ContextServerSettings,
+    ContextService,
+)
 from stel.mcp_server.upstream import GroupContext
+from stel.search import SearchOutcome
 from tests.test_mcp_server import (
     CHUNK_ALLOWED_1,
+    CHUNK_ALLOWED_2,
     CONTEXT_ALLOWED_1,
+    CONTEXT_ALLOWED_2,
     DOC_ALLOWED,
     VERSION_ALLOWED,
     FakeRepository,
     FakeSearch,
     _artifact_catalog,
     _fixture_rows,
+    _hit,
 )
 
 __all__ = [
     "CHUNK_ALLOWED_1",
     "CONTEXT_ALLOWED_1",
+    "CONTEXT_ALLOWED_2",
     "DOC_ALLOWED",
     "GROUP_TOKEN",
     "VERSION_ALLOWED",
     "FakeGroupContext",
     "ScriptedServer",
+    "TwoHitSearch",
+    "group_hit",
     "group_model",
     "group_server",
     "personal_service",
@@ -90,15 +103,69 @@ def group_model(name: str) -> ContextModelSummary:
     )
 
 
+def group_hit(number: int, **fields: Any) -> SearchContextResult:
+    """One hit, whose ids and snippet carry `number`."""
+    values: dict[str, Any] = {
+        "rank": number,
+        "score": 0.5,
+        "document_id": f"{number:032x}",
+        "document_version_id": f"{number:032x}",
+        "context_id": f"{number:032x}",
+        "chunk_id": f"{number:032x}",
+        "snippet": f"hit {number}",
+        "snippet_truncated": False,
+        "source_version": "v1",
+        "entities": (),
+        "citation": CitationDescriptor(),
+    }
+    return SearchContextResult(**(values | fields))
+
+
+class TwoHitSearch(FakeSearch):
+    """Finds both chunks the personal caller may read, after `delay` seconds."""
+
+    def __init__(self, *, delay: float = 0.0, error: Exception | None = None) -> None:
+        super().__init__()
+        self._delay = delay
+        self._error = error
+
+    def execute(self, *args: Any, **kwargs: Any) -> SearchOutcome:
+        time.sleep(self._delay)
+        if self._error is not None:
+            raise self._error
+        return SearchOutcome(
+            results=(
+                _hit(CONTEXT_ALLOWED_1, DOC_ALLOWED, CHUNK_ALLOWED_1, rank=1),
+                _hit(CONTEXT_ALLOWED_2, DOC_ALLOWED, CHUNK_ALLOWED_2, rank=2),
+            ),
+            degraded=False,
+            safe_error_code=None,
+        )
+
+
 class FakeGroupContext(GroupContext):
-    """Lists `models`, a page at a time, or fails every call with `error`."""
+    """Lists `models`, a page at a time, or fails every call with `error`.
+
+    The other four tools answer with the reply they are given, and `asked` is
+    every request of theirs, so a test can say that nothing was sent.
+    """
 
     def __init__(
         self,
         *names: str,
         error: ToolError | None = None,
         timeout_seconds: float = 10.0,
+        search: SearchContextResponse | None = None,
+        document: GetDocumentResponse | None = None,
+        lineage: GetContextLineageResponse | None = None,
+        neighbors: GetEntityNeighborsResponse | None = None,
     ) -> None:
+        self._search = search or SearchContextResponse()
+        self._document = document or GetDocumentResponse()
+        self._lineage = lineage or GetContextLineageResponse()
+        self._neighbors = neighbors or GetEntityNeighborsResponse()
+        self.asked: list[Any] = []
+        self.within: list[float] = []
         self.models = tuple(group_model(name) for name in names)
         self.error = error
         self._timeout_seconds = timeout_seconds
@@ -122,21 +189,34 @@ class FakeGroupContext(GroupContext):
             next_cursor=f"at-{end}" if end < len(self.models) else None,
         )
 
-    def search_context(self, request: SearchContextRequest) -> SearchContextResponse:
-        return SearchContextResponse(error=self.error)
+    def search_context(
+        self, request: SearchContextRequest, *, within_seconds: float
+    ) -> SearchContextResponse:
+        self.asked.append(request)
+        self.within.append(within_seconds)
+        return SearchContextResponse(error=self.error) if self.error else self._search
 
     def get_document(self, request: GetDocumentRequest) -> GetDocumentResponse:
-        return GetDocumentResponse(error=self.error)
+        self.asked.append(request)
+        return GetDocumentResponse(error=self.error) if self.error else self._document
 
     def get_context_lineage(
         self, request: GetContextLineageRequest
     ) -> GetContextLineageResponse:
-        return GetContextLineageResponse(error=self.error)
+        self.asked.append(request)
+        return (
+            GetContextLineageResponse(error=self.error) if self.error else self._lineage
+        )
 
     def get_entity_neighbors(
         self, request: GetEntityNeighborsRequest
     ) -> GetEntityNeighborsResponse:
-        return GetEntityNeighborsResponse(error=self.error)
+        self.asked.append(request)
+        return (
+            GetEntityNeighborsResponse(error=self.error)
+            if self.error
+            else self._neighbors
+        )
 
 
 def personal_service(
@@ -145,12 +225,13 @@ def personal_service(
     settings: ContextServerSettings | None = None,
     repository: FakeRepository | None = None,
     principal_resolver: PrincipalResolver | None = None,
+    context_search: ContextSearch | None = None,
 ) -> ContextService:
     """A service with two models of its own: `context_search`, `public_search`."""
     return ContextService(
         catalog=_artifact_catalog(with_public_model=True),
         repository=repository or FakeRepository(_fixture_rows()),
-        context_search=FakeSearch(),
+        context_search=context_search or FakeSearch(),
         principal_resolver=principal_resolver
         or StaticPrincipalResolver(
             Principal(

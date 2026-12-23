@@ -146,6 +146,15 @@ QUERY_LOG_SCHEMA: dict[str, Any] = {
     # request used to log nothing at all, which made the log silent about
     # exactly the traffic an operator most wants to see.
     "error_code": pl.String,
+    # A personal server that reads a group's (ADR-0082). `scope` is which side
+    # the call addressed, null on a server with no `mcp-upstream`. Every column
+    # above describes this server's own retrieval, so on a `group` row the ones
+    # about a model or an outcome are null. The group's answer is a count or an
+    # error code from the contract's enum: no id, text or message of its own.
+    "scope": pl.String,
+    "group_model": pl.String,
+    "group_result_count": pl.Int64,
+    "group_error_code": pl.String,
 }
 
 

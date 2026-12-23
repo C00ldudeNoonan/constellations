@@ -288,7 +288,7 @@ tests, and post-extract hooks, and remote sources (`gs://…`, `gdrive://…`) r
 your ambient credentials allow — review projects you didn't write before
 running them.
 
-### Derive fields before warehouse publication
+## Derive fields before warehouse publication
 
 When a source object is an envelope around a large payload, use a project-local
 `post_extract` hook to derive the useful representation before stel builds a
@@ -433,7 +433,7 @@ OpenAI-compatible endpoints. See the [vLLM provider guide](vllm.md) for
 server startup, profile configuration, authentication, timeout, model-name,
 and concurrency recommendations.
 
-### LLM credentials
+## LLM credentials
 
 `api_key_env` selects an environment-variable reference, never a secret.
 Runtime resolves the exact profile-owned reference and passes an opaque value
@@ -3994,7 +3994,7 @@ my_project:
             path: ./target/lancedb
 ```
 
-#### What a cloud store costs to read from outside the cloud
+### What a cloud store costs to read from outside the cloud
 
 A `gs://`, `s3://` or `az://` store is read over the network on every build and
 every query. When the processes reading it run outside that provider's network
@@ -4012,7 +4012,7 @@ the store wants to be local, with a copy to the bucket for durability and for
 restoring onto another host. That is what `identity:` and `mirror:` below make
 possible.
 
-#### A store's identity, and moving a store
+### A store's identity, and moving a store
 
 A store is identified by a fingerprint, and the search model's publication
 state, its serving-ledger row and its publisher lock are all keyed on it. By
@@ -4062,7 +4062,7 @@ can tell — it will read one's publication state against the other. The derived
 default is what protects a profile that declares nothing, which is why it stays
 the default.
 
-#### A mirror: a copy of every served generation
+### A mirror: a copy of every served generation
 
 A LanceDB store with a local primary can keep a second copy in object storage:
 
@@ -4123,7 +4123,7 @@ already has; and it checks that what it produced is the served generation
 before reporting success. A store restored to a different path without a
 declared `identity:` is a different store, and the restore says so.
 
-#### Bounding LanceDB's caches
+### Bounding LanceDB's caches
 
 LanceDB keeps an index cache and a metadata cache whose own defaults are large
 — documented as equivalent to 6 GB and 1 GB. Nothing in a container makes those
@@ -4161,7 +4161,7 @@ These are execution settings, not identity: changing one does not alter the
 store's descriptor, so it cannot reclassify a published collection or strand
 its incremental state.
 
-#### Retrying the index build
+### Retrying the index build
 
 The index build is the last step of a publish that may have been writing rows
 for hours, and a single transient object-store error there would otherwise
@@ -5346,7 +5346,7 @@ configuration`), because the retained index was never built for it. A
 rebuild forced by `--full-refresh`, where the configuration is unchanged,
 keeps serving normally.
 
-#### Migrating the serving scope
+### Migrating the serving scope
 
 The serving scope is keyed on the *logical* collection. Earlier versions keyed
 it on the physical collection, which cannot survive a logical collection having
@@ -5370,7 +5370,7 @@ refused while query leases are outstanding (let readers finish, or run
 `stel serving recover`), and refused if the destination scope already holds a
 published ledger row rather than picking a winner between two publications.
 
-#### Activating a complete generation without re-reading the corpus
+### Activating a complete generation without re-reading the corpus
 
 A publish that writes every row and then cannot finish — an index build that
 fails, a process killed before activation, a read session that ends before
@@ -7930,31 +7930,21 @@ src/stel/
 
 ## Roadmap
 
-The live plan is maintained in GitHub issues tagged
-[`roadmap`](https://github.com/C00ldudeNoonan/constellations/issues?q=is%3Aissue+label%3Aroadmap).
-Already shipped: the warehouse adapter seam, DuckDB and
-BigQuery, GCS sources, recursive/token chunk models, layout-preserving HTML/PDF
-metadata, PII redaction, the first classic-ML providers, and search indexes
-stored in DuckDB or LanceDB.
+The backlog is kept in Linear. Each piece of work gets a GitHub issue when it
+starts, so [open issues](https://github.com/C00ldudeNoonan/constellations/issues)
+show what is in flight, and the
+[changelog](https://github.com/C00ldudeNoonan/constellations/blob/master/CHANGELOG.md)
+shows what has shipped.
 
-Active platform work is limited to DuckDB/MotherDuck, BigQuery/GCP, and
-Snowflake. LanceDB remains the reference retrieval store; additional hosted
-retrieval adapters and unrelated warehouse/provider integrations are not on
-the current roadmap. Retrieval evaluation remains active work. Incremental
-state stays adapter-owned. Rust, PyO3, and Metaxy remain explicitly deferred.
+The scope new work stays inside:
 
-The accepted [semantic retrieval architecture](architecture/semantic-retrieval.md)
-defines the `search:` DAG resource, `RetrievalStore` boundary, typed filters,
-incremental publication state, and serving-resource artifacts. The local
-LanceDB publication and portable Python/`stel search` query surfaces ship
-with generation-fenced readiness, publish/query leases, explicit recovery,
-governed policy-prefilter queries (issue #152), and bounded paged
-publication-state reconciliation (issue #153) inside their documented
-single-host boundary. Atomic full replacement and distributed-store fencing
-remain unsupported and fail closed; no hosted retrieval adapter is currently
-planned.
+- **Warehouses:** DuckDB and MotherDuck, BigQuery, and
+  [Snowflake](https://github.com/C00ldudeNoonan/constellations/issues/187).
+  Other warehouses are not planned.
+- **Retrieval:** LanceDB is the reference store, beside the DuckDB store. No
+  hosted retrieval adapter is planned.
+- **Language:** Python only. Rust and PyO3 are out of scope.
 
-The versioned [agent context contract](architecture/agent-context-v1.md)
-defines the document registry, chunk, and dbt-entity link grains used to carry
-bitemporal validity, policy, freshness, provenance, and exact citations from
-warehouse models into governed retrieval projections.
+Two accepted designs set the direction for serving: the
+[semantic retrieval architecture](architecture/semantic-retrieval.md) and the
+[agent context contract](architecture/agent-context-v1.md).

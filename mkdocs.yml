@@ -79,6 +79,7 @@ nav:
       - Experiment with variants: reference/experimenting-with-variants.md
       - Import an ontology: reference/importing-an-ontology.md
       - Stream a large corpus: reference/streaming-large-corpora.md
+      - Derive fields before publication: reference/derive-fields-before-warehouse-publication.md
       - Change a published index: reference/changing-a-published-indexs-configuration.md
       - Recover a BigQuery writer claim: reference/bigquery-writer-claim-recovery.md
       - Upgrade a pre-rename warehouse: reference/upgrading-a-warehouse-built-before-the-rename.md
@@ -102,6 +103,7 @@ nav:
           - MotherDuck: reference/motherduck.md
           - BigQuery: reference/bigquery.md
           - Vertex AI embeddings: reference/vertex-ai-embeddings.md
+          - LLM credentials: reference/llm-credentials.md
       - Sources:
           - Warehouse tables: reference/warehouse-table-sources.md
           - GCS: reference/gcs-sources.md

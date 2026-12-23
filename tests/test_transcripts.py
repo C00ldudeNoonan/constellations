@@ -19,6 +19,7 @@ from stel.transcripts import (
     detect_harness,
     parse_transcript,
     sync_transcripts,
+    write_landing_document,
 )
 
 _SID_CLAUDE = "0f5a2c1e-1111-4aaa-8bbb-000000000001"
@@ -417,8 +418,11 @@ def test_a_hostile_session_id_names_no_landing_file(
 ) -> None:
     """The session id comes from inside the transcript, so it is untrusted
     input and must not steer the landing write (issue #966, audit PARSE-04):
-    `x/../../victim` wrote, and overwrote, a `.json` outside `--out`."""
-    victim = tmp_path / "victim.json"
+    `x/../../victim` wrote, and overwrote, a `.json` outside `--out`. The
+    victim sits where that id resolves, beside `out`, so an overwrite fails
+    the content check and not only the file listing."""
+    victim = tmp_path / "work" / "victim.json"
+    victim.parent.mkdir()
     victim.write_text("original", encoding="utf-8")
     source = _write_jsonl(
         tmp_path / "in" / "t.jsonl", _with_session_id(harness_lines(), sid, session_id)
@@ -438,6 +442,24 @@ def test_a_hostile_session_id_names_no_landing_file(
 
     assert victim.read_text(encoding="utf-8") == "original"
     assert sorted(tmp_path.rglob("*.json")) == [victim]
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_the_landing_write_refuses_an_unvalidated_session_id(tmp_path: Path) -> None:
+    """`write_landing_document` is public, and a document made with
+    `model_copy` or `model_construct` skips the contract's validation, so the
+    write checks the id itself (issue #966)."""
+    session = parse_transcript(_write_jsonl(tmp_path / "in" / "t.jsonl", _claude_lines()))
+    assert session is not None
+    document = build_document(session)
+    assert document is not None
+    hostile = document.model_copy(update={"session_id": "x/../../victim"})
+    out = tmp_path / "work" / "out"
+
+    with pytest.raises(InvalidSessionIdError):
+        write_landing_document(hostile, out)
+
+    assert not list(tmp_path.rglob("*.json"))
     assert not list(tmp_path.rglob("*.tmp"))
 
 

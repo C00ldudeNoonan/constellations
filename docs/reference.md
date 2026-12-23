@@ -241,6 +241,22 @@ CLI cannot manufacture that authorization context and serves public indexes
 only. Profiles select resources but are not an identity or authorization
 service.
 
+### Local servers assume a single-user machine
+
+`stel ui`, `stel docs serve` and `stel concept-cloud --serve` bind
+`127.0.0.1` and check `Host`, `Origin` and, on data endpoints,
+`Sec-Fetch-Site`. Those checks stop a web page in your browser from reading
+them. They do not identify the caller: there is no token, cookie or
+password, so **any process on the machine can call them**, as the operator
+who started the command. On a single-user workstation that is the same trust
+the operator's own files already have. On a shared host (a multi-user server,
+a jump box, a container with other tenants) another account can read
+whatever the server shows: `target/` artifacts, the warehouse path and last
+run's errors, and, under `stel ui --sentences` or `concept-cloud --serve`,
+governed sentences fetched with the operator's credentials and logged under
+their name. Run these servers only on a machine whose other users you would
+let read those, or not at all there.
+
 ### Trust model & filesystem boundaries
 
 Paths declared in **project YAML** ship with a repo, so they are confined to
@@ -2518,6 +2534,28 @@ terminal, under `stel mcp serve` and under the FastMCP Gateway entrypoint.
 Password and MFA authentication are not
 supported and are refused by name. The session `QUERY_TAG` is `stel:run=<id>`
 and carries nothing else. Identity-scoped serving is refused on this adapter.
+
+**Browser sign-in caches its token.** With `externalbrowser`, stel sets the
+connector's `client_store_temporary_credential` on, so the ID token Snowflake
+returns is cached for your OS account (the connector uses the OS credential
+store, or its own `credential_cache_v2.json` file under the user cache
+directory, which `SF_TEMPORARY_CREDENTIAL_CACHE_DIR` moves), and later runs
+reuse it instead of opening a browser each time. Anyone who can act as your OS
+account can use that token until it expires; remove the cache entry to drop it
+sooner. Every other method sets it off: a key, a PAT or an OAuth token is
+already a credential you hold, so the connector writes nothing for it.
+
+**The host comes from `account`, nothing else.** The connector derives the host
+it sends credentials to from `account`. It also reads `connections.toml` (under
+`SNOWFLAKE_HOME`) and the `SNOWFLAKE_DEFAULT_CONNECTION_NAME` variable, but only
+when it is given a connection name, a connections-file path, or no options at
+all. stel passes none of those, nor a `host` or `server_url`, and the profile
+cannot set them. Checked against `snowflake-connector-python` 5.3.0, with a
+local proxy recording where it connected: a `connections.toml` default naming
+another host, `SNOWFLAKE_DEFAULT_CONNECTION_NAME`, and `SNOWFLAKE_HOST` or
+`SNOWFLAKE_ACCOUNT` in the environment all left the target at
+`<account>.snowflakecomputing.com`. Proxy variables (`HTTPS_PROXY`) still
+apply, as they do to every HTTP client; they are the operator's environment.
 
 ### SaaS context: land, then render
 
@@ -7809,7 +7847,7 @@ run results under `target-path`:
   with no `run_finished`; `pid` and `host` let a reader on the same machine
   show whether the writer is still alive, for display only (ADR-0019). The
   newest 20 files are kept (the oldest is removed when a new one is created),
-  `stel clean` removes them, and a file is created only once a run actually
+  and are what `stel ui`'s run history shows, `stel clean` removes them, and a file is created only once a run actually
   starts, so a command refused by validation leaves none. A write failure
   stops the file with one warning and never fails the run. The default stderr
   ledger is unchanged (there is no "started" line). A new key on an event is
@@ -7880,10 +7918,12 @@ run results under `target-path`:
   8765; `--port` and `--sentences` are the only options), served through the same `stel.loopback` core
   as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
+  `/history.html` and `/runs/<invocation_id>.html` (past runs, below),
   `/plan.html` (`plan.json`) and `/pending.html` (`pending.json`); the docs
   templates are reused. JSON endpoints, each requiring `Sec-Fetch-Site: same-origin`:
   `/api/status`, `/api/project`, `/api/models`, `/api/models/<name>`,
-  `/api/lineage`, `/api/run`, `/api/plan`, `/api/pending`, `/api/star_maps`,
+  `/api/lineage`, `/api/run`, `/api/runs`, `/api/runs/<invocation_id>`,
+  `/api/plan`, `/api/pending`, `/api/star_maps`,
   `/api/star_maps/<name>` (the bundle). A page whose artifact
   has not been written shows which command writes it, and an endpoint answers 404.
   Pages poll `/api/status` every two seconds and reload when an artifact's
@@ -7942,6 +7982,25 @@ run results under `target-path`:
   number in an event that is negative or too large for a float is shown as
   missing. A malformed artifact, the live file included, answers an error
   page, never a dropped connection or a traceback.
+
+  `/history.html` (and `/api/runs`) lists past runs, newest first, one row per
+  run-event file kept under `target/runs/`: start time, command, target,
+  outcome (`succeeded`, `failed`, or for a run with no `run_finished` the live
+  page's running / stopped without finishing / not finished), duration, and
+  models built, failed and skipped (the run's own `run_finished` counts, or
+  for an unfinished run the models' last statuses). Each row opens
+  `/runs/<invocation_id>.html` (and `/api/runs/<invocation_id>`), the same view
+  as the live page for that run; it refetches itself only while the run may
+  still be going. The history is the event files and nothing else, so it is
+  bounded the same way: the newest 20 runs (`run` and `build`, each re-run of
+  `run --watch` included), the oldest removed when a new run starts, all of
+  them removed by `stel clean`; the UI writes nothing of its own, and reads at
+  most the newest 20 files even if more were placed there. A run is named by the
+  32 hex digits in its file's name, never by the text inside the file, and
+  every field is escaped. The page reads no warehouse, so it does not show runs
+  older than the kept files or runs recorded only in the warehouse run log;
+  those are the opt-in warehouse pages, not yet built (ALE-1012). It does not
+  reload when a new run starts: reload it, or watch `/live.html`.
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on

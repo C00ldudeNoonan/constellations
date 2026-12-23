@@ -45,12 +45,18 @@ sources:
 }
 
 
-def _build(tmp_path: Path, values: list[str | None], data_type: str | None = None) -> None:
-    """Run one projected `published_at` per document; None leaves the key out."""
+def _build(
+    tmp_path: Path,
+    values: list[str | None],
+    data_type: str | None = None,
+    *,
+    options: str = "{frontmatter_fields: [published_at]}",
+) -> None:
+    """Run one `published_at` per document; None leaves the key out."""
     model = (
         "version: 2\nmodels:\n  - name: raw_notes\n    source: ref('docs')\n"
         "    extraction:\n      backend: markdown\n"
-        "      options: {frontmatter_fields: [published_at]}\n"
+        f"      options: {options}\n"
         "    materialization: full\n"
     )
     if data_type is not None:
@@ -151,3 +157,13 @@ def test_a_column_type_comes_from_every_document(
     column_type, values = _column(tmp_path)
 
     assert (column_type, values[0], values[-1]) == expected
+
+
+def test_an_unprojected_key_first_seen_late_is_kept(tmp_path: Path) -> None:
+    """With nothing projected the columns are whatever keys the batch holds, and
+    polars dropped one that first appeared after document 100."""
+    _build(tmp_path, [None] * 100 + ["2026-12-01"], options="{}")
+
+    column_type, values = _column(tmp_path)
+
+    assert (column_type, values[0], values[-1]) == ("VARCHAR", None, "2026-12-01")

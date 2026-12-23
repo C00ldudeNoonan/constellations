@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "sh scripts/vercel_docs.sh install",
+  "buildCommand": "sh scripts/vercel_docs.sh build",
+  "outputDirectory": "site",
+  "trailingSlash": true,
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- docs README.md mkdocs.yml scripts/docs_site.py scripts/vercel_docs.sh vercel.json pyproject.toml uv.lock"
+}

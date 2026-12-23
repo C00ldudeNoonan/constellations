@@ -241,6 +241,22 @@ CLI cannot manufacture that authorization context and serves public indexes
 only. Profiles select resources but are not an identity or authorization
 service.
 
+### Local servers assume a single-user machine
+
+`stel ui`, `stel docs serve` and `stel concept-cloud --serve` bind
+`127.0.0.1` and check `Host`, `Origin` and, on data endpoints,
+`Sec-Fetch-Site`. Those checks stop a web page in your browser from reading
+them. They do not identify the caller: there is no token, cookie or
+password, so **any process on the machine can call them**, as the operator
+who started the command. On a single-user workstation that is the same trust
+the operator's own files already have. On a shared host (a multi-user server,
+a jump box, a container with other tenants) another account can read
+whatever the server shows: `target/` artifacts, the warehouse path and last
+run's errors, and, under `stel ui --sentences` or `concept-cloud --serve`,
+governed sentences fetched with the operator's credentials and logged under
+their name. Run these servers only on a machine whose other users you would
+let read those, or not at all there.
+
 ### Trust model & filesystem boundaries
 
 Paths declared in **project YAML** ship with a repo, so they are confined to
@@ -2517,6 +2533,28 @@ terminal, under `stel mcp serve` and under the FastMCP Gateway entrypoint.
 Password and MFA authentication are not
 supported and are refused by name. The session `QUERY_TAG` is `stel:run=<id>`
 and carries nothing else. Identity-scoped serving is refused on this adapter.
+
+**Browser sign-in caches its token.** With `externalbrowser`, stel sets the
+connector's `client_store_temporary_credential` on, so the ID token Snowflake
+returns is cached for your OS account (the connector uses the OS credential
+store, or its own `credential_cache_v2.json` file under the user cache
+directory, which `SF_TEMPORARY_CREDENTIAL_CACHE_DIR` moves), and later runs
+reuse it instead of opening a browser each time. Anyone who can act as your OS
+account can use that token until it expires; remove the cache entry to drop it
+sooner. Every other method sets it off: a key, a PAT or an OAuth token is
+already a credential you hold, so the connector writes nothing for it.
+
+**The host comes from `account`, nothing else.** The connector derives the host
+it sends credentials to from `account`. It also reads `connections.toml` (under
+`SNOWFLAKE_HOME`) and the `SNOWFLAKE_DEFAULT_CONNECTION_NAME` variable, but only
+when it is given a connection name, a connections-file path, or no options at
+all. stel passes none of those, nor a `host` or `server_url`, and the profile
+cannot set them. Checked against `snowflake-connector-python` 5.3.0, with a
+local proxy recording where it connected: a `connections.toml` default naming
+another host, `SNOWFLAKE_DEFAULT_CONNECTION_NAME`, and `SNOWFLAKE_HOST` or
+`SNOWFLAKE_ACCOUNT` in the environment all left the target at
+`<account>.snowflakecomputing.com`. Proxy variables (`HTTPS_PROXY`) still
+apply, as they do to every HTTP client; they are the operator's environment.
 
 ### SaaS context: land, then render
 

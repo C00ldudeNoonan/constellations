@@ -68,7 +68,10 @@ search carries relevance until you switch to a hosted provider; the project's
 A note needs no frontmatter and no headings.
 
 The profile has one target, `target/personal.duckdb`, and names no shared
-warehouse. Every row is marked not public under the tenant `personal`, so the
+warehouse. `stel_project.yml` sets `personal: true`, so it stays that way: a
+target pointed at a shared warehouse or store is
+[refused](#a-personal-project-keeps-its-data-local) before stel reads a note.
+Every row is marked not public under the tenant `personal`, so the
 MCP server returns notes only to a caller started with
 `STEL_MCP_TENANT_ID=personal`. The search index itself has no per-row policy
 filter (`access: public`, which is why `stel search` needs no identity), so
@@ -1721,6 +1724,42 @@ under `mcp-upstream` (`url`, `token_env`, `timeout_seconds`), which only a stdio
 `stel mcp serve` uses: its catalog lists both sides, and one search can cover
 both. `stel search` stays local. `token_env` follows the same rule as `api_key_env`. See
 [One server that reads the group too](mcp.md#one-server-that-reads-the-group-too).
+
+### A personal project keeps its data local
+
+`personal: true` in `stel_project.yml` declares that the project's data stays
+on this machine. The `personal` template sets it.
+
+```yaml
+# stel_project.yml
+name: mine
+profile: mine
+personal: true
+```
+
+With it set, every command that resolves the profile refuses the target, with
+a configuration error (exit 2), when:
+
+- its warehouse is not a local DuckDB file: a MotherDuck `md:` path, BigQuery,
+  Snowflake or any other adapter; or
+- any retrieval store on the target, not only `default`, is not local: a
+  LanceDB `path` on an object store (`s3://`, `gs://`, ...), or a LanceDB
+  `mirror` on one, since a mirror copies every served generation. A store type
+  that does not declare itself local is refused too.
+
+The check runs when the profile is resolved, before sources are read,
+credentials are looked up, or a warehouse or store is opened, so nothing is
+written to the shared target. The message names `personal: true`, the profile
+and target, and the adapter or store type; it never prints a path or a
+credential. The inline `duckdb:` block of a project with no `profile:` is
+checked the same way.
+
+The setting lives in project YAML rather than in the profile because it
+describes the project's data, while the profile is the per-target file that
+gets repointed; a guard kept there is lost in the same edit that adds a shared
+target (ADR-0085). It governs storage only: an LLM or embedding provider the
+profile names still receives text, and a local file on a synced or network
+folder is outside what stel can see. To share the project, remove the line.
 
 ### Bounding DuckDB's memory
 

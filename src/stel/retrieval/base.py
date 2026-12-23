@@ -82,6 +82,16 @@ class RetrievalStoreConfig(BaseModel):
     def absolutize(self, project_dir: Path) -> RetrievalStoreConfig:
         return self
 
+    def is_local(self) -> bool:
+        """True only when every byte this store writes stays on this machine.
+
+        A project declared `personal: true` refuses any store that is not
+        (issue #1037). False by default, so a store type that has not said
+        where it keeps its data is treated as shared: a personal project
+        fails closed rather than publishing notes somewhere it cannot see.
+        """
+        return False
+
     def mirror_location(self) -> str | None:
         """Where this store keeps its mirror, canonicalized, or None.
 

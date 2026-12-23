@@ -326,6 +326,11 @@ The current implementation boundaries are:
 Extend these boundaries through the existing adapter/provider seams and include
 contract tests for every supported implementation.
 
+A retrieval store's config answers `is_local()`: `True` only when every byte
+the store writes, a mirror included, stays on this machine. It defaults to
+`False`, so a project declared `personal: true` refuses a store type that has
+not said (issue #1037, ADR-0085); override it when the type can be local.
+
 Validating a project is configuration work and imports no dataframe library and
 only the active implementations (issue #823, ADR-0066). Three habits keep it so,
 and `tests/test_cli_import_budget.py` fails, naming the module, when one slips:

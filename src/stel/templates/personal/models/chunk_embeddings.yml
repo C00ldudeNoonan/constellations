@@ -1,0 +1,33 @@
+version: 2
+
+models:
+  - name: chunk_embeddings
+    description: "One vector per passage"
+    depends_on: [ref('document_chunks')]
+    # `deterministic` runs on this machine, sends nothing anywhere and costs
+    # nothing, so the first run needs no API key. It is a hash, not a
+    # language model: it does not capture meaning, and text search (BM25)
+    # carries this project's relevance until you change it.
+    #
+    # To rank by meaning, replace the three lines marked below with a hosted
+    # provider's, set `vector.dimensions` in models/notes_search.yml to the
+    # same number, uncomment `embedding:` in profiles.yml, and run
+    # `stel run --full-refresh`. From then on the text of every passage is
+    # sent to that provider. Read the README section "What the embedding
+    # step sends and costs" first.
+    #
+    #   provider: vertex
+    #   model: text-embedding-005
+    #   dimensions: 768
+    embed:
+      provider: deterministic      # <- replace
+      model: deterministic-v1      # <- replace
+      text_field: text
+      id_field: context_id
+      vector_field: embedding
+      dimensions: 8                # <- replace
+      batch_size: 128
+    materialization: incremental
+    tests:
+      - not_null: [context_id, embedding]
+      - unique: context_id

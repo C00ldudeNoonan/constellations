@@ -1,0 +1,16 @@
+version: 2
+
+models:
+  - name: raw_notes
+    description: "The body of every note, frontmatter stripped"
+    source: ref('notes')
+    extraction:
+      backend: markdown
+    # Edit one note and re-run: only that note is re-extracted, and only its
+    # passages are re-embedded and republished.
+    materialization: incremental
+    fields:
+      - {name: body, data_type: string}
+    tests:
+      - not_null: [body]
+      - unique: source_path

@@ -133,11 +133,20 @@ not published before its judge fails.
 | Backend    | Reads             | Notes                                                                                     |
 |------------|-------------------|-------------------------------------------------------------------------------------------|
 | `json`     | `*.json`          | Projects keys per `options.fields`. Deterministic, no API.                                |
-| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Deterministic, no API.                 |
+| `markdown` | `*.md`            | YAML frontmatter + `body` + optional `word_count`. Invalid or cyclic frontmatter is dropped with a warning. Deterministic, no API. |
 | `pdf`      | `*.pdf`           | Per-page text via pypdf. Warns on empty extracts (likely scanned). Deterministic, no API. |
 | `html`     | `*.html`/`*.htm`  | Body text + CSS selectors + OpenGraph/meta via BeautifulSoup. Deterministic, no API.      |
-| `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`. Deterministic, no API.                      |
+| `email`    | `*.eml`           | from/to/subject/date/body via stdlib `email`; a raw 8-bit header byte reads as U+FFFD. Deterministic, no API. |
 | `llm`      | `*.txt`/`*.md`    | Registered inference provider → structured fields. Provider, model, and protected credential reference come from the active profile. |
+
+A document its parser cannot read is reported by type and position, never by
+its content: a PDF pypdf rejects fails with `UnreadablePdfError: pypdf could not
+parse the PDF (PdfReadError)` (pypdf's exception type in the parentheses), and
+invalid frontmatter warns `Invalid frontmatter YAML (ScannerError) at line 2,
+column 20`, counting lines in the file with the opening `---` as line 1. pypdf's
+own log records quote the file too and are discarded. pypdf's native message
+is available only through `--diagnostics-file`; a frontmatter failure keeps
+only its type and position, so it writes nothing there.
 
 Add a new backend by inheriting from `BaseBackend`, defining a strict Pydantic
 option model, and decorating it with `@register(options_model=...)`. Bare
@@ -7405,7 +7414,11 @@ documents remain valid.
 (default 300): that file is a live session, and its sealed exchanges land on
 a later pass. Landing writes are atomic and named `{harness}-{session_id}.json`,
 so a grown session rewrites exactly one document and content-hash-based
-extraction reprocesses only it. Both parsers are tolerant by contract —
+extraction reprocesses only it. The session id is read from inside the
+transcript, so it must be a plain identifier (letters, digits, `-` and `_`, at
+most 128 characters; both harnesses write UUIDs): `convert` refuses any other
+with an error naming the file, and `sync` skips that file, lists it on stderr
+and carries on with the rest. Both parsers are tolerant by contract —
 unknown record types and torn tail lines skip rather than fail, since neither
 harness versions its transcript format.
 

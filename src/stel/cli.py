@@ -4548,12 +4548,15 @@ def transcripts_convert(
 ) -> None:
     """Convert specific transcript files (assumed final, e.g. from a
     SessionEnd hook). The harness is detected per file."""
-    from .transcripts import convert_file
+    from .transcripts import InvalidSessionIdError, convert_file
 
     for path in paths:
-        landed = convert_file(
-            path, out_dir, capture_query=capture_context_queries
-        )
+        try:
+            landed = convert_file(
+                path, out_dir, capture_query=capture_context_queries
+            )
+        except InvalidSessionIdError as error:
+            raise click.ClickException(str(error)) from error
         if landed is None:
             raise click.ClickException(
                 f"Not a recognized agent transcript with conversation: {path}"
@@ -4611,7 +4614,7 @@ def transcripts_sync(
         sync_transcripts,
     )
 
-    written = sync_transcripts(
+    result = sync_transcripts(
         out_dir=out_dir,
         claude_dir=claude_dir if claude_dir is not None else default_claude_dir(),
         codex_dir=codex_dir if codex_dir is not None else default_codex_dir(),
@@ -4622,7 +4625,15 @@ def transcripts_sync(
         ),
         capture_query=capture_context_queries,
     )
-    click.echo(f"wrote {len(written)} transcript document(s) to {out_dir}")
+    click.echo(f"wrote {len(result.written)} transcript document(s) to {out_dir}")
+    if result.rejected:
+        click.echo(
+            f"skipped {len(result.rejected)} transcript(s) whose session id is not "
+            "a plain identifier:",
+            err=True,
+        )
+        for path in result.rejected:
+            click.echo(f"  {path}", err=True)
 
 
 @cli.command()

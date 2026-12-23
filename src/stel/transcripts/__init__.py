@@ -8,6 +8,7 @@ from .contract import (
 )
 from .convert import (
     DEFAULT_MIN_IDLE_SECONDS,
+    InvalidSessionIdError,
     build_document,
     convert_file,
     default_claude_dir,
@@ -21,6 +22,7 @@ from .convert import (
 __all__ = [
     "DEFAULT_MIN_IDLE_SECONDS",
     "TRANSCRIPT_SCHEMA_VERSION",
+    "InvalidSessionIdError",
     "TranscriptDocument",
     "TranscriptExchange",
     "build_document",

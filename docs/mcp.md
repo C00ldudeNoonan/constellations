@@ -853,9 +853,11 @@ command in this section and both configurations.
   `examples/agent_context_from_builtin_pipeline/`, can be rebuilt while it is
   being served.
 
-One search over both, with each hit labelled personal or group, and a template
-for personal notes are not built. They are tracked under the personal-context
-theme (ALE-1142); this recipe is its first step (issue #986, ALE-1144).
+One search over both, with each hit labelled personal or group, is not built.
+It is tracked under the personal-context theme (ALE-1142); this recipe is its
+first step (issue #986, ALE-1144). `stel init --template personal` scaffolds a
+project made for a notes folder; see [Or start a personal context
+store](reference.md#or-start-a-personal-context-store).
 
 ## Protocol and SDK compatibility
 

@@ -131,3 +131,23 @@ def test_a_declared_data_type_still_makes_a_typed_column(
     _build(tmp_path, values, data_type)
 
     assert _column(tmp_path) == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "expected"),
+    [
+        (None, "2026-12-01", ("VARCHAR", None, "2026-12-01")),
+        ("7", "1.5", ("DOUBLE", "7.0", "1.5")),
+    ],
+    ids=["first-filled-late", "float-after-integers"],
+)
+def test_a_column_type_comes_from_every_document(
+    tmp_path: Path, first: str | None, last: str, expected: tuple[str, str | None, str]
+) -> None:
+    """polars infers from 100 rows by default: the date crashed the run, and
+    the float was stored as 1."""
+    _build(tmp_path, [first] * 100 + [last])
+
+    column_type, values = _column(tmp_path)
+
+    assert (column_type, values[0], values[-1]) == expected

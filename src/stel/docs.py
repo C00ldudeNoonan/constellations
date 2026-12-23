@@ -142,6 +142,8 @@ def read_manifest(path: Path) -> dict[str, Any]:
     if not (
         isinstance(data, dict)
         and isinstance(data.get("generated_at"), str)
+        # Every page's title and footer read it (issue #1021, ALE-1068).
+        and isinstance(data.get("project"), dict)
         and isinstance(data.get("models"), list)
     ):
         raise DocsError(f"{path} is malformed; run `stel compile` to rebuild it")

@@ -1,6 +1,11 @@
 name: __PROJECT_NAME__
 version: "0.1.0"
 profile: __PROJECT_NAME__
+# Keeps this project's notes on this machine: stel refuses to use a
+# target whose warehouse is not a local DuckDB file, or whose search store
+# is not local (MotherDuck, BigQuery, an object store). Remove it only if
+# this project is meant to be shared.
+personal: true
 
 source-paths: ["sources"]
 model-paths: ["models"]

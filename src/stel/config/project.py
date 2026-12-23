@@ -48,6 +48,12 @@ class ProjectConfig(BaseModel):
     name: str
     version: str = "0.1.0"
     profile: str | None = None
+    # A personal project's data stays on this machine (issue #1037, ADR-0085):
+    # profile resolution refuses any target whose warehouse is not a local
+    # DuckDB file or whose retrieval stores are not local. Declared here, not
+    # in the profile, because it describes the project's data, and the
+    # profile is the file that gets pointed at a shared warehouse by mistake.
+    personal: bool = False
     duckdb: DuckDBConfig = Field(default_factory=DuckDBConfig)
     extraction: ExtractionDefaults = Field(default_factory=ExtractionDefaults)
 

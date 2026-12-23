@@ -93,6 +93,7 @@ history (issue #311).
 | [0081](0081-the-docs-site-builds-with-zensical-from-a-staged-copy.md) | The docs site builds with Zensical from a copy staged before each build, because Zensical reads `mkdocs.yml` but runs no hooks | accepted |
 | [0082](0082-a-personal-server-reads-the-groups-context-as-an-mcp-client-and-interleaves-by-rank.md) | A personal stel server reaches the group's context only as an MCP client of the group's server, with the person's own token, on stdio; a merged search names a model on each side and interleaves the two lists by rank, and a missing group scope is reported, never silent | accepted |
 | [0084](0084-a-served-duckdb-index-blocks-a-run-and-the-run-is-refused.md) | A server that has answered a search holds a DuckDB index's file, so `stel run` beside it is refused rather than the server releasing the file; only a non-DuckDB index can be rebuilt while served | accepted; amends 0009 |
+| [0085](0085-personal-is-a-project-declaration-checked-against-every-target.md) | `personal: true` is a project declaration, not a profile key or implied by `mcp-upstream`; profile resolution refuses any target whose warehouse is not a local DuckDB file or whose stores are not all local, before discovery, credentials or any write | accepted |
 
 ## When to write one
 

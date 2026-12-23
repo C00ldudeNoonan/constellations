@@ -1,0 +1,21 @@
+version: 2
+
+# The built-in chunker. A `## ` or `### ` heading opens a section, and each
+# passage records the section it starts in.
+models:
+  - name: passages
+    description: "Heading-attributed passages of every note"
+    depends_on: [ref('document_registry')]
+    chunk:
+      strategy: recursive
+      text_field: text
+      chunk_size: 600
+      # No overlap: every passage starts on a paragraph boundary, so a
+      # citation never opens mid-sentence.
+      chunk_overlap: 0
+      headings:
+        pattern: '^#{2,3} (.+)$'
+    materialization: incremental
+    tests:
+      - not_null: [chunk_id, document_id, text]
+      - unique: chunk_id

@@ -48,6 +48,35 @@ selectors + tests + artifacts pattern, applied to unstructured data.
 
 ---
 
+## Start a personal context store
+
+`stel init <name> --template personal` scaffolds a search index over your own
+notes: every markdown file under the project's `notes/` folder, built into one
+local DuckDB file and served to your own agent with `stel mcp serve`.
+
+```bash
+stel init mine --template personal
+cd mine
+stel run
+stel search --model notes_search --query "drafts" --mode text
+```
+
+It runs with no credentials. Embeddings come from the offline `deterministic`
+provider, which sends nothing off the machine and costs nothing, so text
+search carries relevance until you switch to a hosted provider; the project's
+`README.md` says what that switch sends to the provider and how it is billed.
+A note needs no frontmatter and no headings.
+
+The profile has one target, `target/personal.duckdb`, and names no shared
+warehouse. Every row is marked not public under the tenant `personal`, so the
+MCP server returns notes only to a caller started with
+`STEL_MCP_TENANT_ID=personal`. The search index itself has no per-row policy
+filter (`access: public`, which is why `stel search` needs no identity), so
+serve it over stdio only. The warehouse file is created with your account's
+default permissions; stel forces owner-only mode on its cache files, not on
+the warehouse. The index lives in the warehouse file, and a server that has
+answered a search keeps that file open, so stop the server before `stel run`.
+
 ## Optional dependencies
 
 The core install stays lean. Add only the feature groups a project uses:
@@ -381,7 +410,7 @@ extraction models preflight credentials even if their response cache is warm.
 ## The CLI
 
 ```
-stel init <name> [--template {json,pdf,markdown,html,demo}]  # scaffold a fresh project
+stel init <name> [--template {json,pdf,markdown,html,demo,personal}]  # scaffold a fresh project
 stel seed [--count N] [--type {invoices,posts,...,tickets,emails}]
 stel compile                                             # parse YAML, validate DAG, write manifest.json
 stel graph                                               # Mermaid DAG to stdout

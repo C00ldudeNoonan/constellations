@@ -70,6 +70,9 @@ def _session(*events: Any) -> ParsedSession:
         project_path=None,
         git_branch=None,
         events=tuple(events),
+        directories=(),
+        repository=None,
+        records_workflows=True,
     )
 
 

@@ -27,6 +27,7 @@ from .contract import (
     TranscriptContextRead,
     TranscriptDocument,
     TranscriptExchange,
+    TranscriptWorkflow,
     is_plain_session_id,
 )
 from .events import (
@@ -37,7 +38,9 @@ from .events import (
     SessionEvent,
     ToolCall,
     UserTurn,
+    WorkflowStart,
 )
+from .repository import repository_from_checkouts
 
 # Reduction caps. Prompt bodies carry pasted content — the main way secrets
 # and bulk data would otherwise enter the corpus — so they are truncated with
@@ -112,6 +115,10 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
     Events before the first user turn have no exchange to belong to and are
     dropped — for these harnesses that prefix is injected context, not
     conversation.
+
+    The repository is the one the transcript recorded or, failing that, read
+    from the session's checkouts now (issue #1038), so building a document
+    can read the filesystem.
     """
     groups = _exchange_groups(session.events)
     if not groups:
@@ -133,6 +140,8 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
         source_path=str(session.source_path),
         project_path=session.project_path,
         git_branch=session.git_branch,
+        repository=session.repository or repository_from_checkouts(session.directories),
+        workflows=_workflows(groups) if session.records_workflows else None,
         started_at=min(timestamps) if timestamps else None,
         ended_at=max(timestamps) if timestamps else None,
         exchange_count=len(exchanges),
@@ -238,6 +247,18 @@ def _exchange_groups(
         elif groups:
             groups[-1].append(event)
     return groups
+
+
+def _workflows(groups: list[list[SessionEvent]]) -> tuple[TranscriptWorkflow, ...]:
+    """Each kind and name once, at the first exchange it appeared in."""
+    seen: dict[tuple[str, str | None], TranscriptWorkflow] = {}
+    for ordinal, group in enumerate(groups):
+        for event in group:
+            if isinstance(event, WorkflowStart) and (event.kind, event.name) not in seen:
+                seen[(event.kind, event.name)] = TranscriptWorkflow(
+                    kind=event.kind, name=event.name, exchange_ordinal=ordinal
+                )
+    return tuple(seen.values())
 
 
 def _build_exchange(

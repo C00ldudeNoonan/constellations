@@ -1,0 +1,51 @@
+{% extends "docs/model.html" %}
+{# The docs model page, plus the sample rows only `stel ui --previews` reads
+   (ADR-0086). Every value here is warehouse data: it reaches the page through
+   autoescape only, and no script reads or writes it. #}
+{% block content %}
+{{ super() }}
+{% if model.resource_type != 'search_index' %}
+<h2 id="sample-rows">Sample rows</h2>
+{% if preview_state == 'off' %}
+<p class="muted">
+  Previews are off. Restart with <code>stel ui --previews</code> to show sample
+  rows and column types here: it opens the warehouse for each model page you
+  view, which on DuckDB waits for a running <code>stel run</code> to release the file.
+</p>
+{% elif preview_state == 'not_same_origin' %}
+<p class="muted">
+  The preview is read only for a page opened from this UI or typed into the
+  address bar. Open it from the <a href="/index.html">overview</a>.
+</p>
+{% else %}
+{% if preview.withheld %}
+<p class="muted">
+  Withheld, as the model declares them raw or dropped:
+  {% for name in preview.withheld %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}
+</p>
+{% endif %}
+{% if preview.over_cap %}
+<p class="muted">{{ preview.over_cap | length }} more column(s) not read.</p>
+{% endif %}
+{% if preview.message %}
+<p>{{ preview.message }}</p>
+{% endif %}
+{% if preview.columns %}
+<p class="muted">
+  Up to {{ preview_rows }} rows, in no particular order; a cell is cut at
+  {{ preview_cell_chars }} characters (…).
+</p>
+<table class="preview">
+  <thead>
+    <tr>{% for column in preview.columns %}<th><code>{{ column.name }}</code><br><span class="muted">{{ column.data_type }}</span></th>{% endfor %}</tr>
+  </thead>
+  <tbody>
+  {% for row in preview.rows %}
+    <tr>{% for cell in row %}<td>{% if cell.null %}<span class="muted">null</span>{% else %}{{ cell.text }}{% if cell.truncated %}…{% endif %}{% endif %}</td>{% endfor %}</tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endif %}
+{% endif %}
+{% endblock %}

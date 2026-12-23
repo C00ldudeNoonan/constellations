@@ -49,6 +49,12 @@ agree:
 uv run stel run
 ```
 
+If the search index is a `duckdb` store in the warehouse file, stop the server
+before you run the project again: from its first search until it exits, the
+server holds that file open and `stel run` is refused. A LanceDB store is a
+separate directory and has no such limit. See
+[DuckDB-native search](reference.md#duckdb-native-search).
+
 An exposed search index must descend from `agent_context/v1`
 `document_registry` and `document_chunks` relations. Its `id_field` must be
 `context_id` or `chunk_id`. Optional `context_entity_links` descendants add dbt

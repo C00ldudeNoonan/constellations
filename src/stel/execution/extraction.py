@@ -299,6 +299,16 @@ def _empty_extraction_frame(model: ModelConfig) -> pl.DataFrame:
     return pl.DataFrame(schema=_extraction_schema(model))
 
 
+def _frame_from_chunk(rows: list[dict[str, Any]]) -> pl.DataFrame:
+    """Build a chunk's frame with column types inferred from every row.
+
+    polars looks at the first 100 by default: a field first filled in by
+    document 101 failed the run, a float after 100 integers lost its fraction,
+    and an unprojected key first seen there was dropped (issue #997).
+    """
+    return pl.DataFrame(rows, infer_schema_length=None)
+
+
 def _apply_extraction_contract(
     frame: pl.DataFrame, model: ModelConfig
 ) -> pl.DataFrame:
@@ -805,7 +815,7 @@ def run_extraction_model(
                             )
                             yielded = True
                             yield _apply_extraction_contract(
-                                pl.DataFrame(chunk_rows), model
+                                _frame_from_chunk(chunk_rows), model
                             )
                     if errors:
                         raise _FullExtractionFailed
@@ -920,7 +930,7 @@ def run_extraction_model(
                     progress_task.advance(len(extracted))
                     if not chunk_rows:
                         continue
-                    frame = _apply_extraction_contract(pl.DataFrame(chunk_rows), model)
+                    frame = _apply_extraction_contract(_frame_from_chunk(chunk_rows), model)
                     frame_schema = dict(frame.schema)
                     # Only coalesce flushes that share one schema. A schema-on-read
                     # model can drift within a run; publishing at the boundary keeps

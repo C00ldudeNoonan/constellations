@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol, cast
 
@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..model_checks import ModelCheck
 from ..optional_dependencies import (
     OptionalDependencyError,
     import_optional_dependency,
@@ -27,6 +28,12 @@ from .nlp_registry import (
     register_nlp_provider,
 )
 from .nlp_routing import NLPLanguageRouting, NLPRoute
+from .spacy_models import (
+    missing_spacy_model_message,
+    spacy_download_command,
+    spacy_model_available,
+    spacy_model_language,
+)
 
 
 class NLPError(OptionalDependencyError):
@@ -250,6 +257,79 @@ def _load_spacy(spec: NLPModelSpec) -> NLPProvider:
     return _spacy_provider(spec.model, spec.language, spec.disable)
 
 
+def check_nlp_models(options: NLPBaseOptions) -> list[ModelCheck]:
+    """Every model `options` can route to, checked by its provider's optional
+    `check` hook without loading it (issue #1030, ALE-801).
+
+    Called by `stel compile --check-models` only. A provider without the hook
+    is reported `unchecked`, not failed: its loader still checks the model."""
+    results: list[ModelCheck] = []
+    for label, route, language in options.routes_to_validate():
+        registration = get_nlp_registration(route.provider)
+        subject = f"{label}: {route.provider} model '{route.model}' ({language})"
+        check = registration.check
+        if check is None:
+            results.append(
+                ModelCheck(
+                    subject,
+                    "unchecked",
+                    f"NLP provider '{route.provider}' has no model check; "
+                    "the model is checked when it loads",
+                )
+            )
+            continue
+        spec = NLPModelSpec(model=route.model, language=language, disable=route.disable)
+        problem = _run_provider_check(registration.name, check, spec)
+        if problem is None:
+            results.append(ModelCheck(subject, "ready", "installed"))
+        else:
+            results.append(ModelCheck(subject, "problem", problem))
+    return results
+
+
+def _run_provider_check(
+    provider: str,
+    check: Callable[[NLPModelSpec], str | None],
+    spec: NLPModelSpec,
+) -> str | None:
+    try:
+        return check(spec)
+    except Exception as error:
+        # A plugin's hook is third-party code: report only the exception type,
+        # whose text can carry paths or secrets, as plugin loading does.
+        return (
+            f"NLP provider '{provider}' model check failed "
+            f"[{type(error).__name__}]"
+        )
+
+
+def _check_spacy(spec: NLPModelSpec) -> str | None:
+    """Installed, and declaring the expected language, without `spacy.load`."""
+    try:
+        spacy_util = import_optional_dependency(
+            "spacy.util",
+            extra="nlp",
+            feature="NLP enrichment",
+        )
+    except OptionalDependencyError as error:
+        return str(error)
+    if not spacy_model_available(spacy_util, spec.model):
+        return missing_spacy_model_message(spec.model)
+    language = spacy_model_language(spec.model)
+    if language is None:
+        return (
+            f"spaCy model '{spec.model}' has no readable meta.json declaring its "
+            f"language, so spaCy cannot load it. Reinstall: "
+            f"{spacy_download_command(spec.model)}"
+        )
+    if language != spec.language:
+        return (
+            f"spaCy model '{spec.model}' uses language '{language}', "
+            f"but this route expects '{spec.language}'"
+        )
+    return None
+
+
 @functools.lru_cache(maxsize=8)
 def _spacy_provider(
     model: str,
@@ -271,10 +351,7 @@ def _spacy_provider(
             spacy.load(model, disable=list(disable)),
         )
     except OSError as error:
-        raise NLPError(
-            f"spaCy model '{model}' is not installed. "
-            f"Run: python -m spacy download {model}"
-        ) from error
+        raise NLPError(missing_spacy_model_message(model)) from error
 
     actual_language = str(pipeline.lang or pipeline.meta.get("lang", "unknown"))
     if actual_language != language:
@@ -339,7 +416,9 @@ register_nlp_provider(
         loader=_load_spacy,
         # spaCy has no per-entity confidence in the pipelines stel reads.
         capabilities=frozenset(("tokens", "lemmas", "pos", "entities", "sentences")),
-        # The installed model decides; the language is checked when it loads.
+        # The installed model decides; the language is checked when it loads,
+        # or earlier by `check` under `stel compile --check-models`.
         languages=None,
+        check=_check_spacy,
     )
 )

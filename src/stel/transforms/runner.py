@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from ..budget import BudgetLedger
 from ..config.profile import LLMConfig, WarehouseConfig
 from ..config.vocabulary import RelationTypeDef, Vocabulary
+from ..model_checks import ModelCheck
 from ..paths import resolve_module_file
 
 if TYPE_CHECKING:
@@ -293,6 +294,33 @@ def load_incremental_contract(
     None when the module does not implement it."""
     module = _load_transform_module(module_path, project_dir)
     return _incremental_contract_hook(module, module_path, options)
+
+
+def transform_model_checks(
+    module_path: str,
+    project_dir: Path,
+    options: Mapping[str, Any],
+) -> list[ModelCheck]:
+    """Resolve a transform's optional ``check_models(options)`` hook: every
+    model its options will load, checked without loading it (issue #1030,
+    ALE-801). Only ``stel compile --check-models`` calls this. Absent hook →
+    no models to check."""
+    module = _load_transform_module(module_path, project_dir)
+    hook = getattr(module, "check_models", None)
+    if hook is None:
+        return []
+    if not callable(hook):
+        raise AttributeError(
+            f"Transform '{module_path}' `check_models` must be callable"
+        )
+    checks = hook(dict(options))
+    if not isinstance(checks, list) or not all(
+        isinstance(check, ModelCheck) for check in checks
+    ):
+        raise TypeError(
+            f"Transform '{module_path}' `check_models` must return a list of ModelCheck"
+        )
+    return checks
 
 
 def transform_requires_llm(

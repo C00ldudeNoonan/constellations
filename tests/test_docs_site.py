@@ -265,9 +265,10 @@ def test_a_heading_gets_the_anchor_the_toc_extension_gives_it(heading: str, anch
 
 def test_every_link_to_the_reference_names_a_heading_it_has() -> None:
     """The docs workflow's strict build checks this too, but only where the
-    docs dependency group is installed; this runs in the default suite."""
+    docs dependency group is installed; this runs in the default suite.
+    The file name is matched whole: `mcp-reference.md` is another page."""
     pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]
-    link = re.compile(r"\]\(([^)\s]*reference\.md)#([^)\s]+)\)|\]\(#([^)\s]+)\)")
+    link = re.compile(r"\]\(((?:[^)\s]*/)?reference\.md)#([^)\s]+)\)|\]\(#([^)\s]+)\)")
     missing = []
     for path in pages:
         if {"research", "private", "_scratch"} & set(path.relative_to(ROOT).parts):

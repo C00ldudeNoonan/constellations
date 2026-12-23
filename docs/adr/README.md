@@ -92,6 +92,7 @@ history (issue #311).
 | [0080](0080-the-docs-site-is-mkdocs-material-over-the-github-markdown.md) | The docs site is MkDocs Material built from the GitHub Markdown in place; a build hook rewrites its links, and nothing is copied into a site-only tree | accepted; generator superseded by 0081 |
 | [0081](0081-the-docs-site-builds-with-zensical-from-a-staged-copy.md) | The docs site builds with Zensical from a copy staged before each build, because Zensical reads `mkdocs.yml` but runs no hooks | accepted |
 | [0082](0082-a-personal-server-reads-the-groups-context-as-an-mcp-client-and-interleaves-by-rank.md) | A personal stel server reaches the group's context only as an MCP client of the group's server, with the person's own token, on stdio; a merged search names a model on each side and interleaves the two lists by rank, and a missing group scope is reported, never silent | accepted |
+| [0083](0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md) | A share needs the person's consent and the org's permission, each checked on its own side; the strictest rule wins, required sharing is a default the person can leave, and a share never widens access to what its session read | proposed |
 
 ## When to write one
 

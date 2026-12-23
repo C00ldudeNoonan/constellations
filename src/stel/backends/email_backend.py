@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from email import message_from_bytes
+from email.header import Header
 from email.message import Message
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -33,12 +34,12 @@ class EmailBackend(BaseBackend):
         msg: Message = message_from_bytes(path.read_bytes())
         warnings: list[str] = []
         fields: dict[str, Any] = {
-            "from": msg.get("From"),
-            "to": msg.get("To"),
-            "cc": msg.get("Cc"),
-            "subject": msg.get("Subject"),
-            "date": _parse_date(msg.get("Date")),
-            "message_id": msg.get("Message-ID"),
+            "from": _header_text(msg.get("From")),
+            "to": _header_text(msg.get("To")),
+            "cc": _header_text(msg.get("Cc")),
+            "subject": _header_text(msg.get("Subject")),
+            "date": _parse_date(_header_text(msg.get("Date"))),
+            "message_id": _header_text(msg.get("Message-ID")),
         }
 
         text_body, html_body = _walk_parts(msg)
@@ -56,9 +57,23 @@ class EmailBackend(BaseBackend):
             fields["html_body"] = html_body
 
         if options.get("include_headers", False):
-            fields["headers"] = {k: v for k, v in msg.items()}
+            fields["headers"] = {k: _header_text(v) for k, v in msg.items()}
 
         return ExtractionResult(fields=fields, warnings=warnings)
+
+
+def _header_text(value: str | Header | None) -> str | None:
+    """A header value as text, with an undecodable byte as U+FFFD.
+
+    Under the stdlib's default (compat32) policy a header carrying a raw 8-bit
+    byte comes back as an `email.header.Header`, not a `str`. One such field
+    in a chunk made polars refuse the whole frame and the run abort (issue
+    #970); `str()` decodes it the same way a clean header reads, with the
+    unknown byte replaced.
+    """
+    if isinstance(value, Header):
+        return str(value)
+    return value
 
 
 def _parse_date(raw: str | None) -> str | None:

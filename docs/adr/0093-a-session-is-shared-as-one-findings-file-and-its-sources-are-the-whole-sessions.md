@@ -28,8 +28,9 @@ other id was involved. Documents older than `transcript/v1.2` have null there.
 **Subagents are invisible.** `claude_code.py` drops sidechain records, so a
 subagent's reads are not in the document. No field says that one ran.
 `tools_used` may name the tool that started it, but that is the harness's own
-name for it. The subagent's answer still reaches the main session. Codex threads land separately and
-share a `session_group_id`, which does not say how many threads there are.
+name for it. The subagent's answer still reaches the main session. Codex
+threads land separately and share a `session_group_id`, which does not say how
+many threads there are.
 
 **Share redaction does not find credentials.** Every one of eight fake
 credentials passed `redact_share`'s baseline (Evidence). Transcripts are where
@@ -93,8 +94,8 @@ The set is None, and the share is refused, when any of these holds:
 
 The transcript has no field for whether a subagent ran. It has to record that,
 with the ids of the subagents, before sessions can be shared. Guessing from
-`tools_used` would miss a tool the harness renamed. Until ALE-1237
-lands their reads, a Claude Code session that used one is refused.
+`tools_used` would miss a tool the harness renamed. Until ALE-1237 lands their
+reads, a Claude Code session that used one is refused.
 
 **There is no override.** Someone who knows better can write a note and share it
 as a document. That path tells the reviewer that nothing checked its sources.

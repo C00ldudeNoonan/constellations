@@ -4,7 +4,7 @@
 
 ## v0.35.0 - 2026-12-24
 
-- **Upgrading.** Five built-in backends changed identity in this release: `llm` (#941), `email` (#970), `markdown` (#968, #970, #997, #1006, #1022), `html` (#1022) and `pdf` (#968). Run `stel plan` after upgrading. Rows are unchanged for all of them but one case, so `stel adopt --select <model>` is enough: the exception is a markdown model whose frontmatter has unquoted dates or timestamps, which are now written as ISO 8601 text (#997). Reprocess those, with `--full-refresh` where the column was typed by inference.
+- **Upgrading.** Five built-in backends changed identity in this release: `llm` (#941, #1079), `email` (#970), `markdown` (#968, #970, #997, #1006, #1022), `html` (#1022) and `pdf` (#968). Run `stel plan` after upgrading. Rows are unchanged for all of them but one case, so `stel adopt --select <model>` is enough: the exception is a markdown model whose frontmatter has unquoted dates or timestamps, which are now written as ISO 8601 text (#997). Reprocess those, with `--full-refresh` where the column was typed by inference.
 
 - pypdf is 7.2.0 or later (#992): the `pdf` extra's floor moves from 6.21.1, clearing CVE-2026-150312 in 6.21.4. No stel behaviour changes.
 

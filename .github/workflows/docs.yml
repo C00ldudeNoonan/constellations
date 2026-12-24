@@ -1,8 +1,9 @@
 name: docs
 
 # The docs site (ADR-0080, ADR-0081), built by Zensical. Every PR that touches the docs builds the site in
-# strict mode, so a broken link fails review. A push to master publishes it to
-# GitHub Pages.
+# strict mode, so a broken link fails review. Vercel hosts the site and builds
+# it itself (vercel.json, #1031). A push to master publishes only redirects to
+# GitHub Pages, so links to the site's first address still land (#1042).
 on:
   push:
     branches: [master]
@@ -12,6 +13,7 @@ on:
       - "README.md"
       - "mkdocs.yml"
       - "scripts/docs_site.py"
+      - "scripts/docs_redirects.py"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/docs.yml"
@@ -42,11 +44,13 @@ jobs:
         run: uv run --no-sync python scripts/docs_site.py
       - name: Build (strict)
         run: uv run --no-sync zensical build --strict
-      - name: Upload the site
+      - name: Write the redirects to the Vercel site
+        run: uv run --no-sync python scripts/docs_redirects.py site pages --prefix /constellations/
+      - name: Upload the redirects
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
         with:
-          path: site
+          path: pages
 
   deploy:
     if: github.event_name != 'pull_request'
@@ -60,6 +64,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Deploy the redirects to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5

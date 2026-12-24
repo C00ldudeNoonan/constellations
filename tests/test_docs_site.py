@@ -121,7 +121,7 @@ def test_the_project_links_to_its_docs_site_from_pypi() -> None:
     """The PyPI page's sidebar is built from `[project.urls]`."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert set(project["urls"]) >= {"Documentation", "Source", "Changelog", "Issues"}
-    assert project["urls"]["Homepage"] == "https://c00ldudenoonan.github.io/constellations/"
+    assert project["urls"]["Homepage"] == "https://stel-docs.vercel.app/"
 
 
 # -- the reference, one page per section (issue #976) ------------------------
@@ -488,10 +488,10 @@ def test_a_build_for_another_host_changes_only_the_site_url(tmp_path: Path) -> N
     config = tmp_path / "mkdocs.yml"
     original = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
     config.write_text(original, encoding="utf-8")
-    written = docs_site.write_site_config(config, "https://stel-docs.vercel.app")
+    written = docs_site.write_site_config(config, "https://docs.example.org")
     assert written == tmp_path / "mkdocs.site.yml"
     copy = written.read_text(encoding="utf-8")
-    assert yaml.safe_load(copy)["site_url"] == "https://stel-docs.vercel.app/"
+    assert yaml.safe_load(copy)["site_url"] == "https://docs.example.org/"
     changed = [
         (old, new)
         for old, new in zip(original.splitlines(), copy.splitlines(), strict=True)
@@ -499,8 +499,8 @@ def test_a_build_for_another_host_changes_only_the_site_url(tmp_path: Path) -> N
     ]
     assert changed == [
         (
-            "site_url: https://c00ldudenoonan.github.io/constellations/",
             "site_url: https://stel-docs.vercel.app/",
+            "site_url: https://docs.example.org/",
         )
     ]
 

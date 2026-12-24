@@ -10,6 +10,12 @@ progress records, `turn_context`, `world_state`, reasoning payloads — is
 dropped, as are developer-role messages and the environment/instruction
 pseudo-user messages Codex injects.
 
+Identity (issue #1052). `session_meta.id` is the thread's own id, one per
+rollout file. `session_meta.session_id` is shared by every thread of a session:
+the main one, its subagents and its forks. The document is keyed on the thread,
+so each lands in its own file, and the shared id is kept as `session_group_id`.
+A rollout without `id` falls back to `session_id`.
+
 Tolerant by contract, and the reduction point for this harness: tool outputs
 contribute a byte count only, tool arguments a fingerprint plus known
 file-bearing argument values.
@@ -32,7 +38,7 @@ from typing import Any
 
 from ..hashing import canonical_fingerprint
 from .context_calls import parse_context_call
-from .contract import Harness, TranscriptRepository
+from .contract import Harness, TranscriptRepository, is_plain_session_id
 from .events import (
     AssistantProse,
     ParsedSession,
@@ -64,6 +70,7 @@ def parse_codex(
     """Parse one rollout file, or None when it holds no conversation."""
     lines = _payload_lines(path)
     session_id: str | None = None
+    session_group_id: str | None = None
     project_path: str | None = None
     git_branch: str | None = None
     repository: TranscriptRepository | None = None
@@ -79,9 +86,10 @@ def parse_codex(
             if cwd not in directories:
                 directories.append(cwd)
         if kind == "session_meta":
-            raw_id = payload.get("session_id") or payload.get("id")
-            if session_id is None and isinstance(raw_id, str):
-                session_id = raw_id
+            if session_id is None:
+                # Both from one record: a forked rollout can go on to repeat
+                # its parent's session_meta.
+                session_id, session_group_id = _thread_identity(payload)
             if project_path is None and isinstance(cwd, str):
                 project_path = cwd
             git = payload.get("git")
@@ -115,6 +123,7 @@ def parse_codex(
     return ParsedSession(
         harness=HARNESS,
         session_id=session_id,
+        session_group_id=session_group_id,
         source_path=path,
         project_path=project_path,
         git_branch=git_branch,
@@ -123,6 +132,21 @@ def parse_codex(
         repository=repository,
         records_workflows=thread_source is not None,
     )
+
+
+def _thread_identity(payload: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The id the document is keyed on, and the id its session's threads share.
+
+    A shared id that is not a plain identifier is left unrecorded. It names no
+    file, so unlike the thread's own id it is no reason to refuse the rollout.
+    """
+    thread = payload.get("id")
+    shared = payload.get("session_id")
+    if not isinstance(shared, str) or not shared:
+        shared = None
+    own = thread if isinstance(thread, str) and thread else shared
+    group = shared if shared is not None and is_plain_session_id(shared) else None
+    return own, group
 
 
 def _recorded_repository(git: Any) -> TranscriptRepository | None:

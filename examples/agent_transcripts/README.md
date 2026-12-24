@@ -130,7 +130,7 @@ a correction needs a real provider.
 
 ## The grain
 
-The session is the document; the *exchange* — one user prompt plus everything
+The session (for Codex, the thread) is the document; the *exchange* — one user prompt plus everything
 it caused — is the unit a chunk attributes to. The converter renders each
 exchange under a `## [<ordinal>] <prompt>` heading, so the built-in chunker's
 heading attribution (issue #332) maps every chunk back to the request that

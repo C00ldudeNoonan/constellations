@@ -74,6 +74,7 @@ def _session(*events: Any) -> ParsedSession:
     return ParsedSession(
         harness="claude-code",
         session_id="sess-1",
+        session_group_id=None,
         source_path=Path("sess-1.jsonl"),
         project_path=None,
         git_branch=None,

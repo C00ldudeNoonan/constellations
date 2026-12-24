@@ -17,6 +17,8 @@ from .contract import (
     ContextTool,
     Harness,
     IdsStatus,
+    RequestedGroupModelStatus,
+    RequestedScope,
     TranscriptRepository,
     WorkflowKind,
 )
@@ -67,6 +69,10 @@ class ContextCall:
     returned_context_scopes: tuple[ContextScope, ...]
     returned_chunk_scopes: tuple[ContextScope, ...]
     ids_status: IdsStatus
+    # What the call asked for; see `contract.TranscriptContextCall`.
+    requested_scope: RequestedScope | None
+    requested_group_model: str | None
+    requested_group_model_status: RequestedGroupModelStatus | None
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,9 @@ from typing import Any, cast
 
 import polars as pl
 import pytest
+from pydantic import ValidationError
 
+from stel.mcp_server.contracts import SearchContextRequest
 from stel.transcripts import build_document, parse_transcript
 from stel.transcripts.contract import TranscriptDocument, TranscriptExchange
 from stel.transcripts.transforms import correction_inputs, retrieval_judgments
@@ -134,8 +136,9 @@ def _document_response(**overrides: Any) -> str:
     return _response(**{**fields, **overrides})
 
 
-def _search(result: Any) -> Call:
-    return "mcp__any-name__search_context", {"model": "notes", "query": "why"}, result
+def _search(result: Any, **args: Any) -> Call:
+    asked = {"model": "notes", "query": "why", **args}
+    return "mcp__any-name__search_context", asked, result
 
 
 def _hit(context_id: str, chunk_id: str, **label: Any) -> dict[str, Any]:
@@ -436,3 +439,114 @@ def test_a_v1_1_document_still_validates_with_the_new_fields_null() -> None:
     assert loaded.context_calls[0].returned_context_ids == (_CTX_A,)
     assert loaded.context_calls[0].returned_context_scopes is None
     assert loaded.context_calls[0].ids_status is None
+
+
+# ─── what a search asked for (#1056, ALE-1208) ──────────────────────────────
+
+
+@pytest.mark.parametrize("harness", _HARNESSES)
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ({}, ("omitted", None, "omitted")),
+        ({"scope": "personal"}, ("personal", None, "omitted")),
+        ({"scope": "group"}, ("group", None, "omitted")),
+        ({"group_model": "runbooks"}, ("omitted", "runbooks", "named")),
+        ({"group_model": None}, ("omitted", None, "omitted")),
+        ({"scope": _SECRET, "group_model": _SECRET}, ("unrecognized", None, "unrecognized")),
+        ({"scope": ["group"], "group_model": 7}, ("unrecognized", None, "unrecognized")),
+        ({"group_model": "g" * 129}, ("omitted", None, "unrecognized")),
+        ({"group_model": "runbooks\n"}, ("omitted", None, "unrecognized")),
+    ],
+)
+def test_a_search_records_the_sides_it_asked_for(
+    tmp_path: Path, harness: str, args: dict[str, Any], expected: tuple[Any, ...]
+) -> None:
+    """An argument left out and one that is not stel's are told apart, and
+    neither the odd value nor its text lands."""
+    document = _convert(tmp_path, harness, _search(_response(results=[]), **args))
+
+    [call] = _first(document).context_calls
+    assert (
+        call.requested_scope,
+        call.requested_group_model,
+        call.requested_group_model_status,
+    ) == expected
+    assert _SECRET not in document.model_dump_json()
+
+
+def test_the_servers_default_scope_is_the_one_omitted_stands_for() -> None:
+    """`retrieval_judgments` reads `omitted` as a search of the personal store."""
+    assert SearchContextRequest(model="notes", query="why").scope == "personal"
+
+
+def test_unreadable_arguments_are_not_recorded_as_omitted(tmp_path: Path) -> None:
+    """Codex arguments that do not parse arrive empty. The server answered, so
+    they were sent: `omitted` would claim a personal search nobody can see."""
+    lines = _codex_lines([_search(_response(results=[]))], "Because.")
+    lines[2]["payload"]["arguments"] = '{"model": "notes", "scope": "gro'
+    path = tmp_path / "session.jsonl"
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    session = parse_transcript(path)
+    assert session is not None
+    document = build_document(session)
+    assert document is not None
+
+    [call] = _first(document).context_calls
+    assert call.requested_scope is None
+    assert call.requested_group_model_status is None
+
+
+@pytest.mark.parametrize("version", ["transcript/v1.2", "transcript/v1.4"])
+def test_an_older_document_validates_with_no_request_recorded(
+    tmp_path: Path, version: str
+) -> None:
+    document = _convert(tmp_path, "codex", _search(_response(results=[]), scope="group"))
+    payload = document.model_dump(mode="json")
+    assert payload["schema_version"] == "transcript/v1.5"
+    call = payload["exchanges"][0]["context_calls"][0]
+    for name in [name for name in call if name.startswith("requested_")]:
+        del call[name]
+
+    older = TranscriptDocument.model_validate({**payload, "schema_version": version})
+    [loaded] = _first(older).context_calls
+    assert loaded.requested_scope is None
+    assert loaded.requested_group_model is None
+    assert loaded.requested_group_model_status is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"requested_scope": None},
+        {"requested_group_model": None},
+        {"requested_group_model": "not a model"},
+        {"requested_group_model_status": "omitted"},
+    ],
+)
+def test_the_contract_refuses_a_request_recorded_in_part(
+    tmp_path: Path, fields: dict[str, Any]
+) -> None:
+    call = _search(_response(results=[]), group_model="runbooks")
+    payload = _convert(tmp_path, "codex", call).model_dump(mode="json")
+    payload["exchanges"][0]["context_calls"][0].update(fields)
+    with pytest.raises(ValidationError):
+        TranscriptDocument.model_validate(payload)
+
+
+@pytest.mark.parametrize("harness", _HARNESSES)
+def test_a_converted_merged_search_is_judged_by_what_it_asked(
+    tmp_path: Path, harness: str
+) -> None:
+    """Converter to judgment: the group answered, the personal store did not."""
+    result = _response(results=[_hit(_CTX_A, _CHUNK_A, scope="group")])
+    document = _convert(tmp_path, harness, _search(result, group_model="runbooks"))
+    row = {**document.model_dump(mode="json"), "document_id": "doc-1"}
+    frame = pl.DataFrame([{**row, "exchanges": json.dumps(row["exchanges"])}])
+    context = cast(Any, SimpleNamespace(options={"transcripts": "t"}))
+
+    judged = retrieval_judgments.run({"t": frame}, context)
+    assert judged.select("context_id", "scope", "context_model", "judgment").rows() == [
+        (_CTX_A, "group", "runbooks", "returned_not_cited"),
+        (None, "personal", "notes", "zero_result"),
+    ]

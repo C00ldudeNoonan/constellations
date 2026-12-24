@@ -66,6 +66,9 @@ def _search(
             ),
             returned_chunk_scopes=(),
             ids_status="complete",
+            requested_scope="omitted",
+            requested_group_model=None,
+            requested_group_model_status="omitted",
         ),
     )
 

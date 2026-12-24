@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.35.0 - 2026-12-24
+
+- **Upgrading.** Five built-in backends changed identity in this release: `llm` (#941), `email` (#970), `markdown` (#968, #970, #997, #1006, #1022), `html` (#1022) and `pdf` (#968). Run `stel plan` after upgrading. Rows are unchanged for all of them but one case, so `stel adopt --select <model>` is enough: the exception is a markdown model whose frontmatter has unquoted dates or timestamps, which are now written as ISO 8601 text (#997). Reprocess those, with `--full-refresh` where the column was typed by inference.
+
+- pypdf is 7.2.0 or later (#992): the `pdf` extra's floor moves from 6.21.1, clearing CVE-2026-150312 in 6.21.4. No stel behaviour changes.
+
 - `stel ui --sessions <landing-dir>` draws a map of your agent sessions (#1071, ALE-1234, theme ALE-1142; ADR-0092): the sessions `stel transcripts sync` landed there, the files more than one of them touched, and the context records more than one of them retrieved, with context a reply cited drawn differently from context that was only returned. A Codex session's subagent and forked threads are linked to their main thread and count as one session. Off by default: without the flag the page says how to turn it on and no landing directory is read. No prompt, reply, search text, session title, branch or absolute path is sent to the browser, and `/api/sessions` answers same-origin requests only. A linked directory is refused; a linked, oversized, unreadable or invalid document is skipped and counted. It reads the newest 500 documents, up to 256 MiB. No artifact schema moves.
 
 - The FastMCP Gateway entrypoint logs a warning at every start with `STEL_MCP_TRUST_GATEWAY_IDENTITY=true` (#1074, ALE-1064, theme ALE-1058; ADR-0088). In that mode the caller comes from a header stel cannot verify, so with the gateway's Authentication off any caller can claim any subject and read what that subject was granted. The mode stays, as an opt-in that needs operator-owned grants. `docs/mcp.md` states the condition and recommends stel's own token verification first.

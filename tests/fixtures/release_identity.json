@@ -2,12 +2,12 @@
   "cases": {
     "backend:email": {
       "extraction.backend": "87a71c6af56cb4ee",
-      "extraction.backend_implementation": "931bff808daee35b",
+      "extraction.backend_implementation": "7d07e89e79bcb265",
       "extraction.options": "49adf2385fa5ef89"
     },
     "backend:html": {
       "extraction.backend": "42f8b1cc826f5a05",
-      "extraction.backend_implementation": "f87e86de610b5b09",
+      "extraction.backend_implementation": "57ef4cc8d6e73a6f",
       "extraction.options": "49adf2385fa5ef89"
     },
     "backend:json": {
@@ -22,18 +22,18 @@
     },
     "backend:llm": {
       "extraction.backend": "8ab5e0ec8db1481b",
-      "extraction.backend_implementation": "72f306a78eada6fb",
+      "extraction.backend_implementation": "398a08d8b0c3e09e",
       "extraction.inference": "4a404b088580f445",
       "extraction.options": "01322121aebb532a"
     },
     "backend:markdown": {
       "extraction.backend": "ec90a6bf51d4caf5",
-      "extraction.backend_implementation": "bbd827432dc76649",
+      "extraction.backend_implementation": "fd1e15afc126b1b4",
       "extraction.options": "49adf2385fa5ef89"
     },
     "backend:pdf": {
       "extraction.backend": "1855753c2695ed24",
-      "extraction.backend_implementation": "780f0ebe3a375be9",
+      "extraction.backend_implementation": "8c474de2e67b998a",
       "extraction.options": "49adf2385fa5ef89"
     },
     "transform:clean_encoding": {
@@ -162,31 +162,5 @@
       "transform_code_hash": "5cf5f1773b155e4e"
     }
   },
-  "intended_changes": [
-    {
-      "case": "backend:llm",
-      "field": "extraction.backend_implementation",
-      "reason": "#941 added relation placement to adapters/base.py, which the llm backend source digest covers; its output is unchanged, so after upgrading run `stel plan` and `stel adopt --select <model>` for llm models rather than reprocessing."
-    },
-    {
-      "case": "backend:email",
-      "field": "extraction.backend_implementation",
-      "reason": "#970 made the email backend decode a header carrying a raw 8-bit byte with replacement instead of aborting the run; every document it published before still extracts to the same row, so after upgrading run `stel plan` and `stel adopt --select <model>` for the email backend models rather than reprocessing."
-    },
-    {
-      "case": "backend:markdown",
-      "field": "extraction.backend_implementation",
-      "reason": "#970 made the markdown backend drop cyclic frontmatter with a warning instead of aborting the run, #968 made it report a parse failure by exception type and position instead of the parser's message, and #1006 made it drop a frontmatter key that is not a string, with a warning, instead of aborting the run; none of these changes a row published before. #997 made it write unquoted frontmatter dates and timestamps as ISO 8601 text, which does: reprocess models whose frontmatter has them (`--full-refresh` where the column was typed by inference), and run `stel adopt --select <model>` for the rest. #1022 made it drop frontmatter whose aliases expand past a size limit, with a warning; no row within the limit changes."
-    },
-    {
-      "case": "backend:html",
-      "field": "extraction.backend_implementation",
-      "reason": "#1022 made the html backend refuse, with `include_structure`, a document whose tables nest more than 16 deep or whose table cells pass a size limit; no row within the limits changes, so after upgrading run `stel plan` and `stel adopt --select <model>` for html models rather than reprocessing."
-    },
-    {
-      "case": "backend:pdf",
-      "field": "extraction.backend_implementation",
-      "reason": "#968 made the pdf backend report a parse failure by exception type and position instead of the parser's message; the rows it extracts are unchanged, so after upgrading run `stel plan` and `stel adopt --select <model>` for the pdf backend models rather than reprocessing."
-    }
-  ]
+  "intended_changes": []
 }

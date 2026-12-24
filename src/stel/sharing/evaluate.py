@@ -117,8 +117,9 @@ class UnresolvedSource(_Fact):
 
 
 class ShareFacts(_Fact):
-    """One proposed share. None means not known, never "does not apply", and no
-    field has a default: a caller has to say what it does not know."""
+    """One proposed share. None means not known, never "does not apply", except
+    in `session_group_id`. No field has a default: a caller has to say what it
+    does not know."""
 
     kind: ShareKind | None
     # Which form of a session is shared. Always None for a document.
@@ -127,6 +128,8 @@ class ShareFacts(_Fact):
     session_id: SessionId | None
     # `TranscriptDocument.session_group_id`: the id a Codex session's threads
     # share. A `deny` or `hold` that names it covers each of those threads.
+    # None is no match, not an unknown: every Claude Code session has None here,
+    # so reading it as unknown would let a `deny` on one session refuse them all.
     session_group_id: SessionId | None
     # The person shared exactly this: this item, this `content`, this audience.
     # Choosing findings is not consent to the transcript.

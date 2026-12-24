@@ -8007,7 +8007,9 @@ the policy file's format, its loader (`stel.config.sharing`) and the one
 function that will decide a share (`stel.sharing.evaluate`). Writing a
 `sharing.yml` today has no effect.
 
-The design is [ADR-0083](adr/0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md).
+The design is [ADR-0083](adr/0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md),
+and [ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md)
+adds documents.
 There are two policies in the same format: the person's `sharing.yml` in their
 personal project, and the org's in the group's project. A share needs both.
 

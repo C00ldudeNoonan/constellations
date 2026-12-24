@@ -518,7 +518,7 @@ extraction models preflight credentials even if their response cache is warm.
 ## The CLI
 
 ```
-stel init <name> [--template {json,pdf,markdown,html,demo,personal}]  # scaffold a fresh project
+stel init <path> [--template {json,pdf,markdown,html,demo,personal}]  # scaffold a fresh project, named after the path's last folder
 stel seed [--count N] [--type {invoices,posts,...,tickets,emails}]
 stel compile                                             # parse YAML, validate DAG, write manifest.json
 stel compile --check-models                              # also check each NLP route's model is installed and reports its language

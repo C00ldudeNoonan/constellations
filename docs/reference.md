@@ -122,6 +122,23 @@ not published before its judge fails.
 
 ## What stel actually does
 
+```mermaid
+flowchart LR
+    src[("source<br/><i>a glob over a folder</i>")]:::source
+    ext["extraction model<br/><i>one row per file</i>"]:::extraction
+    tf["transform model<br/><i>Python or SQL</i>"]:::transform
+    chunk["chunk model"]:::transform
+    embed["embed model"]:::transform
+    search["search index"]:::serve
+    mcp(["MCP server"])
+    src --> ext --> chunk --> embed --> search --> mcp
+    ext --> tf
+    classDef source fill:#d9770622,stroke:#d97706,stroke-width:2px
+    classDef extraction fill:#10b98122,stroke:#10b981,stroke-width:2px
+    classDef transform fill:#8b5cf622,stroke:#8b5cf6,stroke-width:2px
+    classDef serve fill:#3b82f622,stroke:#3b82f6,stroke-width:2px
+```
+
 | Concept            | What it means                                                                  |
 |--------------------|--------------------------------------------------------------------------------|
 | **Source**         | A glob over a folder. `*.pdf`, `*.json`, `*.html`, `*.md` — your choice.        |

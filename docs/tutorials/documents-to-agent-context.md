@@ -11,10 +11,22 @@ directory.
 Start in the `handbook` project as the first tutorial left it. By the end it
 has five more models:
 
-```text
-raw_documents ──► handbook_chunks ─┐
-      │                            ├─► document_chunks ──► chunk_embeddings ──► handbook_search
-      └─────────► document_registry ┘
+```mermaid
+flowchart LR
+    raw["raw_documents"]:::extraction
+    chunks["handbook_chunks<br/><i>chunk</i>"]:::transform
+    reg["document_registry<br/><i>agent_context/v1</i>"]:::transform
+    ctx["document_chunks<br/><i>agent_context/v1</i>"]:::transform
+    emb["chunk_embeddings<br/><i>embed</i>"]:::transform
+    search["handbook_search<br/><i>governed index</i>"]:::serve
+    agent(["an agent, over MCP"])
+    raw --> chunks --> ctx
+    raw --> reg --> ctx
+    ctx --> emb --> search -.-> agent
+    classDef source fill:#d9770622,stroke:#d97706,stroke-width:2px
+    classDef extraction fill:#10b98122,stroke:#10b981,stroke-width:2px
+    classDef transform fill:#8b5cf622,stroke:#8b5cf6,stroke-width:2px
+    classDef serve fill:#3b82f622,stroke:#3b82f6,stroke-width:2px
 ```
 
 ## Install the extras
@@ -348,6 +360,21 @@ position in that file. The hit carries ids as well: `context_id` and
 `document_version_id`. With those, the agent can call `get_document` to read
 the whole page, or `get_context_lineage` to see which models produced the
 chunk.
+
+This is what happened on the way:
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant S as stel mcp serve
+    participant I as handbook_search
+    Note over S: the caller is STEL_MCP_PRINCIPAL_ID<br/>in tenant STEL_MCP_TENANT_ID
+    A->>S: search_context("escalate")
+    S->>I: search, filtered on the caller's tenant
+    I-->>S: matching chunks
+    S->>S: check each row's policy again
+    S-->>A: hits, each with a citation and ids
+```
 
 Change `STEL_MCP_TENANT_ID` to `elsewhere` and restart: the same search
 returns no results. The index holds the same rows, but none of them belong to

@@ -1,0 +1,201 @@
+/* The docs site's look, taken from stel's own UI (issue #1048).
+ *
+ * Light is the `stel ui` and `stel docs` pages: near-white, ink, one blue
+ * accent, the system font, and models colored by kind
+ * (src/stel/templates/docs/base.html). Dark is the star map's night sky
+ * (src/stel/templates/concept_cloud/concept_cloud.html). Change a color
+ * there and here together. */
+
+:root {
+  --stel-bg: #fafafa;
+  --stel-fg: #1a1a1a;
+  --stel-muted: #666;
+  --stel-accent: #2563eb;
+  --stel-border: #e5e5e5;
+  --stel-code-bg: #f0f0f0;
+  --stel-panel: #ffffff;
+
+  /* Model kinds, as the UI colors them. */
+  --stel-source: #b45309;
+  --stel-extraction: #047857;
+  --stel-transform: #6d28d9;
+
+  --md-text-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --md-code-font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+}
+
+[data-md-color-scheme="slate"] {
+  --stel-bg: #05070f;
+  --stel-fg: #dfe7f3;
+  --stel-muted: #7d8aa0;
+  --stel-accent: #6fb7ff;
+  --stel-border: rgba(159, 183, 218, 0.14);
+  --stel-code-bg: rgba(13, 18, 32, 0.9);
+  --stel-panel: rgba(13, 18, 32, 0.72);
+
+  --stel-source: #f5b86b;
+  --stel-extraction: #5fd3a6;
+  --stel-transform: #b79cff;
+}
+
+/* -- Material's variables, from the palette above ------------------------- */
+
+[data-md-color-scheme="default"],
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: var(--stel-bg);
+  --md-default-fg-color: var(--stel-fg);
+  --md-default-fg-color--light: var(--stel-muted);
+  --md-default-fg-color--lighter: var(--stel-border);
+  --md-typeset-color: var(--stel-fg);
+  --md-typeset-a-color: var(--stel-accent);
+  --md-code-bg-color: var(--stel-code-bg);
+  --md-accent-fg-color: var(--stel-accent);
+  --md-footer-bg-color: var(--stel-bg);
+  --md-footer-bg-color--dark: var(--stel-bg);
+  --md-footer-fg-color: var(--stel-muted);
+  --md-footer-fg-color--light: var(--stel-muted);
+  --md-footer-fg-color--lighter: var(--stel-muted);
+  --md-typeset-table-color: var(--stel-border);
+
+  --md-mermaid-font-family: var(--md-text-font-family);
+  --md-mermaid-edge-color: var(--stel-muted);
+  --md-mermaid-node-bg-color: var(--stel-panel);
+  --md-mermaid-node-fg-color: var(--stel-fg);
+  --md-mermaid-label-bg-color: var(--stel-bg);
+  --md-mermaid-label-fg-color: var(--stel-fg);
+  --md-mermaid-sequence-actor-bg-color: var(--stel-panel);
+  --md-mermaid-sequence-actor-fg-color: var(--stel-fg);
+  --md-mermaid-sequence-actor-border-color: var(--stel-accent);
+  --md-mermaid-sequence-actor-line-color: var(--stel-border);
+  --md-mermaid-sequence-actorman-bg-color: var(--stel-panel);
+  --md-mermaid-sequence-actorman-line-color: var(--stel-accent);
+  --md-mermaid-sequence-box-bg-color: var(--stel-panel);
+  --md-mermaid-sequence-box-fg-color: var(--stel-fg);
+  --md-mermaid-sequence-label-bg-color: var(--stel-panel);
+  --md-mermaid-sequence-label-fg-color: var(--stel-fg);
+  --md-mermaid-sequence-loop-bg-color: var(--stel-panel);
+  --md-mermaid-sequence-loop-fg-color: var(--stel-fg);
+  --md-mermaid-sequence-loop-border-color: var(--stel-border);
+  --md-mermaid-sequence-message-fg-color: var(--stel-fg);
+  --md-mermaid-sequence-message-line-color: var(--stel-muted);
+  --md-mermaid-sequence-note-bg-color: var(--stel-code-bg);
+  --md-mermaid-sequence-note-fg-color: var(--stel-fg);
+  --md-mermaid-sequence-note-border-color: var(--stel-border);
+  --md-mermaid-sequence-number-bg-color: var(--stel-accent);
+  --md-mermaid-sequence-number-fg-color: var(--stel-bg);
+}
+
+/* The header is the page, not a colored bar: the UI has none. One accent
+ * rule under it, as under the UI's page titles. */
+[data-md-color-primary="custom"] {
+  --md-primary-fg-color: var(--stel-bg);
+  --md-primary-fg-color--light: var(--stel-bg);
+  --md-primary-fg-color--dark: var(--stel-bg);
+  --md-primary-bg-color: var(--stel-fg);
+  --md-primary-bg-color--light: var(--stel-muted);
+}
+
+[data-md-color-accent="custom"] {
+  --md-accent-fg-color: var(--stel-accent);
+  --md-accent-fg-color--transparent: color-mix(in srgb, var(--stel-accent) 12%, transparent);
+  --md-accent-bg-color: var(--stel-bg);
+}
+
+.md-header {
+  border-bottom: 2px solid var(--stel-accent);
+  box-shadow: none;
+}
+
+.md-header[data-md-state="shadow"],
+.md-header--shadow {
+  box-shadow: none;
+}
+
+.md-tabs {
+  border-bottom: 1px solid var(--stel-border);
+}
+
+.md-tabs__link--active,
+.md-tabs__item--active .md-tabs__link {
+  color: var(--stel-accent);
+}
+
+.md-search__form {
+  background-color: var(--stel-code-bg);
+  border: 1px solid var(--stel-border);
+}
+
+/* The star map's sky, faintly, behind the dark pages. */
+[data-md-color-scheme="slate"] body {
+  background:
+    radial-gradient(1px 1px at 12% 18%, rgba(223, 231, 243, 0.35), transparent 60%),
+    radial-gradient(1px 1px at 68% 9%, rgba(223, 231, 243, 0.25), transparent 60%),
+    radial-gradient(1px 1px at 84% 42%, rgba(223, 231, 243, 0.2), transparent 60%),
+    radial-gradient(1.5px 1.5px at 33% 71%, rgba(111, 183, 255, 0.3), transparent 60%),
+    linear-gradient(180deg, #070b19 0%, var(--stel-bg) 55%, #03040a 100%) fixed;
+}
+
+[data-md-color-scheme="slate"] .md-main,
+[data-md-color-scheme="slate"] .md-container {
+  background: transparent;
+}
+
+[data-md-color-scheme="slate"] .md-header,
+[data-md-color-scheme="slate"] .md-tabs {
+  background: rgba(5, 7, 15, 0.85);
+  backdrop-filter: blur(6px);
+}
+
+/* -- Type ------------------------------------------------------------------ */
+
+.md-typeset h1 {
+  color: var(--stel-fg);
+  font-weight: 650;
+  border-bottom: 2px solid var(--stel-accent);
+  padding-bottom: 0.3rem;
+}
+
+.md-typeset h2 {
+  font-weight: 600;
+}
+
+.md-typeset code {
+  border-radius: 3px;
+}
+
+/* Tables as the UI draws them: ruled cells, a tinted header row. */
+.md-typeset table:not([class]) {
+  border: 1px solid var(--stel-border);
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.md-typeset table:not([class]) th {
+  background: var(--stel-code-bg);
+  color: var(--stel-fg);
+}
+
+.md-typeset table:not([class]) td,
+.md-typeset table:not([class]) th {
+  border-top: 1px solid var(--stel-border);
+}
+
+/* Admonitions read as the UI's cards. */
+.md-typeset .admonition,
+.md-typeset details {
+  border: 1px solid var(--stel-border);
+  border-left: 3px solid var(--stel-accent);
+  border-radius: 6px;
+  box-shadow: none;
+  background: var(--stel-panel);
+}
+
+/* -- Diagrams -------------------------------------------------------------- */
+
+.md-typeset .mermaid {
+  border: 1px solid var(--stel-border);
+  border-radius: 6px;
+  background: var(--stel-panel);
+  padding: 1rem 0.75rem;
+  text-align: center;
+}

@@ -402,6 +402,15 @@ mode, so a broken link or anchor fails review. Staging leaves out
 site, add it to `GITHUB_ONLY` in `scripts/docs_site.py`; links to it then go
 to GitHub.
 
+The site's look is stel's own UI (#1048): `docs/assets/stel.css` takes the
+light scheme from the `stel ui` pages and the dark one from the star map, and
+says which template each color comes from. Staging copies `docs/assets/` as it
+is. Draw a diagram as a ```` ```mermaid ```` fence, which GitHub and the site
+both render. Color a node by what it is with the classes the tutorials
+declare, `source`, `extraction`, `transform` and `serve`, copying their
+`classDef` lines: Mermaid draws inside a shadow root the stylesheet can't
+reach, so each diagram carries its own colors, chosen to read in both schemes.
+
 Vercel also builds and hosts the site (ALE-1194, #1031), from its own Git
 integration: `vercel.json` runs `scripts/vercel_docs.sh`, which installs a
 pinned uv and then runs the same staging step and strict build. One thing

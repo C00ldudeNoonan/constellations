@@ -740,6 +740,21 @@ them; [the limits](#what-this-does-not-do) below say what that costs, and [one
 server that reads the group too](#one-server-that-reads-the-group-too) is the
 setup that does merge.
 
+```mermaid
+flowchart LR
+    client(["your MCP client"])
+    personal["personal server<br/><i>stdio</i>"]:::serve
+    group["group server<br/><i>HTTP, governed</i>"]:::serve
+    file[("local DuckDB file")]:::source
+    wh[("group warehouse")]:::source
+    client --> personal --> file
+    client --> group --> wh
+    classDef source fill:#d9770622,stroke:#d97706,stroke-width:2px
+    classDef extraction fill:#10b98122,stroke:#10b981,stroke-width:2px
+    classDef transform fill:#8b5cf622,stroke:#8b5cf6,stroke-width:2px
+    classDef serve fill:#3b82f622,stroke:#3b82f6,stroke-width:2px
+```
+
 **1. Build a personal project.** Any project with a search index over
 `agent_context/v1` relations will do (see [Prepare a
 project](#prepare-a-project)). The demo template is the shortest way to one
@@ -872,8 +887,21 @@ personal context store](reference.md#start-a-personal-context-store).
 ## One server that reads the group too
 
 A personal server can call the group's server itself, as an MCP client, with
-your own token. Name it on the target in your personal project's
-`profiles.yml`:
+your own token, so your client holds one server and one search covers both:
+
+```mermaid
+flowchart LR
+    client(["your MCP client"]) --> personal["personal server<br/><i>stdio</i>"]:::serve
+    personal --> file[("local DuckDB file")]:::source
+    personal -- "as an MCP client,<br/>with your token" --> group["group server<br/><i>HTTP, governed</i>"]:::serve
+    group --> wh[("group warehouse")]:::source
+    classDef source fill:#d9770622,stroke:#d97706,stroke-width:2px
+    classDef extraction fill:#10b98122,stroke:#10b981,stroke-width:2px
+    classDef transform fill:#8b5cf622,stroke:#8b5cf6,stroke-width:2px
+    classDef serve fill:#3b82f622,stroke:#3b82f6,stroke-width:2px
+```
+
+Name it on the target in your personal project's `profiles.yml`:
 
 ```yaml
 notes:

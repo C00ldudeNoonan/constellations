@@ -28,6 +28,11 @@ validation:
 
 theme:
   name: material
+  # The look is stel's own UI (#1048): docs/assets/stel.css says where each
+  # color comes from. The system font, as the UI uses; no font is fetched.
+  font: false
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
   features:
     - navigation.tabs
     - navigation.indexes
@@ -41,11 +46,15 @@ theme:
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-night
         name: Dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-sunny
         name: Light mode
@@ -57,8 +66,17 @@ markdown_extensions:
   - toc:
       permalink: true
   - pymdownx.highlight
-  - pymdownx.superfences
+  # A ```mermaid fence is drawn as a diagram, here as on GitHub. Zensical
+  # resolves the format from its name, so the file stays plain YAML.
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: pymdownx.superfences.fence_code_format
   - pymdownx.details
+
+extra_css:
+  - assets/stel.css
 
 plugins:
   - search

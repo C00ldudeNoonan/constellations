@@ -3421,15 +3421,33 @@ def docs_serve(ctx: click.Context, port: int) -> None:
         "Off by default."
     ),
 )
+@click.option(
+    "--sessions",
+    metavar="LANDING_DIR",
+    type=click.Path(path_type=Path),
+    default=None,
+    help=(
+        "Draw a map of agent sessions, the files they share and the context "
+        "they retrieved, from the documents `stel transcripts sync --out "
+        "LANDING_DIR` wrote. Shows no prompt or reply text. Off by default."
+    ),
+)
 @_project_context_options
 @click.pass_context
-def ui(ctx: click.Context, port: int, sentences: bool, previews: bool) -> None:
+def ui(
+    ctx: click.Context,
+    port: int,
+    sentences: bool,
+    previews: bool,
+    sessions: Path | None,
+) -> None:
     """Serve a read-only operator view of target/ on loopback. Ctrl-C to stop.
 
     Shows the project, models and lineage, the last run, the plan and the
     pending report from the artifacts under target/. It runs nothing and
     opens no warehouse connection, unless `--sentences` or `--previews` is
-    passed.
+    passed. `--sessions` also reads the transcript documents in the directory
+    you name.
     """
     from .adapters import AdapterError
     from .cli_services.context import ConfigClickError
@@ -3444,6 +3462,7 @@ def ui(ctx: click.Context, port: int, sentences: bool, previews: bool) -> None:
             port=port,
             sentences=sentences,
             previews=previews,
+            sessions=sessions,
             target=ctx.obj["target"],
             profiles_dir=ctx.obj["profiles_dir"],
         )

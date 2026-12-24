@@ -8261,7 +8261,8 @@ been. Tell the sender, and delete the file.
 
 **What is looked for**, in the title and the body, before and after redaction:
 
-- Anthropic, OpenAI-style and Google API keys, and GitHub and Slack tokens
+- Anthropic, OpenAI-style, Google, SendGrid and Stripe keys, and GitHub, GitLab,
+  Hugging Face, npm, PyPI and Slack tokens
 - AWS access key ids, and AWS secret keys near the word `aws` or `secret`
 - Slack and Discord webhook URLs, and passwords inside any URL
 - private key blocks, and the `private_key` of a service-account file

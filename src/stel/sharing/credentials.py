@@ -282,6 +282,24 @@ _SHAPES: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str]], bool]], ...
         re.compile(r"gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,}"),
         _filled_in,
     ),
+    (
+        "GitLab token",
+        re.compile(r"(?<![A-Za-z0-9])glpat-[A-Za-z0-9_\-]{20,}"),
+        _filled_in,
+    ),
+    (
+        "Stripe key",
+        re.compile(r"(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
+        _filled_in,
+    ),
+    ("npm token", re.compile(r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}"), _filled_in),
+    ("PyPI token", re.compile(r"(?<![A-Za-z0-9])pypi-AgE[A-Za-z0-9_\-]{40,}"), _filled_in),
+    ("Hugging Face token", re.compile(r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}"), _filled_in),
+    (
+        "SendGrid API key",
+        re.compile(r"(?<![A-Za-z0-9])SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}"),
+        _filled_in,
+    ),
     ("Google API key", re.compile(r"AIza[A-Za-z0-9_\-]{35}"), _filled_in),
     ("Slack token", re.compile(r"xox[abeoprs]-[A-Za-z0-9\-]{10,}"), _filled_in),
     (

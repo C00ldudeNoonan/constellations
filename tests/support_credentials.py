@@ -54,6 +54,12 @@ SHAPES = {
     "aws-secret": Shape("AWS secret access key", _fake(40), "The AWS secret is\n{}"),
     "github": Shape("GitHub token", "gh" + "p_" + _fake(36)),
     "github-fine-grained": Shape("GitHub token", "github" + "_pat_" + _fake(40)),
+    "gitlab": Shape("GitLab token", "gl" + "pat-" + _fake(20)),
+    "stripe": Shape("Stripe key", "sk" + "_live_" + _fake(24)),
+    "npm": Shape("npm token", "np" + "m_" + _fake(36)),
+    "pypi": Shape("PyPI token", "py" + "pi-AgE" + _fake(60)),
+    "hugging-face": Shape("Hugging Face token", "h" + "f_" + _fake(34)),
+    "sendgrid": Shape("SendGrid API key", ".".join(("S" + "G", _fake(22), _fake(43)))),
     "google": Shape("Google API key", "AI" + "za" + _fake(35)),
     "slack-token": Shape("Slack token", "xo" + "xb-" + _fake(30)),
     "slack-webhook": Shape(

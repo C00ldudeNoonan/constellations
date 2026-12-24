@@ -106,6 +106,7 @@ nav:
       - Orchestrate with Dagster: orchestration-dagster.md
       - Serve context over MCP: mcp.md
       - Run a vLLM server: vllm.md
+      - Share a note with a group: reference/share-a-note-with-a-group.md
       - Mine agent transcripts: reference/agent-transcripts.md
       - Suggest context improvements: reference/suggesting-context-improvements.md
       - Export a star map: export-a-star-map.md
@@ -152,7 +153,7 @@ nav:
           - Agent context contract v1: architecture/agent-context-v1.md
           - SQL models: architecture/sql-models.md
           - Bounded warehouse snapshots: reference/bounded-warehouse-snapshots.md
-          - Sharing policy (groundwork): reference/sharing-policy-groundwork.md
+          - Sharing policy: reference/sharing-policy.md
   - Concepts:
       - Where stel fits: reference/where-stel-fits.md
       - What stel does: reference/what-stel-actually-does.md

@@ -28,8 +28,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
@@ -62,6 +65,7 @@ if TYPE_CHECKING:
     from .adapters import AdapterError
     from .adapters.bigquery import BigQueryAdapter
     from .checks import TestResult
+    from .cli_services.share import Preview as SharePreview
     from .concept_cloud import ConceptCloudExport
     from .config.model import ModelConfig
     from .config.project import ProjectConfig
@@ -4398,6 +4402,272 @@ def promote(
         )
     if not write:
         click.echo("Re-run with --write to draft the file.")
+
+
+@cli.group()
+def share() -> None:
+    """Propose notes from a personal project to a group.
+
+    A share is one file that you hand over. `propose` shows exactly what it
+    would hold, `propose --accept` starts a 24-hour hold, and `send` checks
+    everything again and writes the file. Nothing is sent by stel itself.
+    """
+
+
+_ORG_POLICY_OPTION = click.option(
+    "--org-policy",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="The group's `sharing.yml`, such as one in a checkout of its repo. Read "
+    "afresh each time; without it nothing can be shared.",
+)
+
+
+@share.command("propose")
+@click.argument("note", type=click.Path(path_type=Path))
+@click.option(
+    "--access-group",
+    "access_groups",
+    multiple=True,
+    required=True,
+    help="A group that may read it. Repeat for more than one.",
+)
+@click.option(
+    "--source",
+    "source_context_ids",
+    multiple=True,
+    help="The context id of a group record you used. Repeat for more than one. The "
+    "group checks these when the share arrives.",
+)
+@click.option("--title", default=None, help="Use this title, not the first `# ` heading.")
+@_ORG_POLICY_OPTION
+@click.option(
+    "--accept",
+    default=None,
+    metavar="HASH",
+    help="Start the hold for the content with this hash, as the dry run printed it.",
+)
+@_project_context_options
+@click.pass_context
+def share_propose(
+    ctx: click.Context,
+    note: Path,
+    access_groups: tuple[str, ...],
+    source_context_ids: tuple[str, ...],
+    title: str | None,
+    org_policy: Path | None,
+    accept: str | None,
+) -> None:
+    """Show what sharing NOTE would send, and start the hold with --accept.
+
+    Without --accept this is a dry run: it writes nothing.
+    """
+    from .cli_services.share import HOLD, format_time, preview_share, propose_share
+
+    project_dir: Path = ctx.obj["project_dir"]
+    with _share_errors():
+        preview = preview_share(
+            project_dir,
+            note=note,
+            access_groups=access_groups,
+            source_context_ids=source_context_ids,
+            title=title,
+            org_policy=org_policy,
+        )
+        _echo_share_preview(preview)
+        if preview.refusals:
+            click.echo("\nThis cannot be shared:", err=True)
+            for reason in preview.refusals:
+                click.echo(f"  {reason}", err=True)
+            ctx.exit(1)
+        if accept is None:
+            click.echo(
+                "\nDry run: nothing was saved. To share exactly this, run the same command "
+                f"with:\n  --accept {preview.content_hash}"
+            )
+            return
+        record = propose_share(
+            project_dir, preview, title=title, accept=accept, now=datetime.now(UTC)
+        )
+    assert record.pending is not None
+    click.echo(
+        f"\nProposed. It is on hold until {format_time(record.pending.proposed_at + HOLD)}, and "
+        "nothing has left this machine.\nstel does not send it for you. After that, run "
+        "`stel share send`. To cancel, run `stel share withdraw`."
+    )
+
+
+@share.command("send")
+@click.argument("note", type=click.Path(path_type=Path))
+@click.option(
+    "--output",
+    required=True,
+    type=click.Path(path_type=Path),
+    help="The submission file to create. An existing file is refused.",
+)
+@_ORG_POLICY_OPTION
+@click.option(
+    "--release-hold",
+    is_flag=True,
+    help="Send it although a `hold` rule applies. The 24 hours still have to pass.",
+)
+@_project_context_options
+@click.pass_context
+def share_send(
+    ctx: click.Context, note: Path, output: Path, org_policy: Path | None, release_hold: bool
+) -> None:
+    """Write the submission file for NOTE, once its hold is over.
+
+    The note and both policies are checked again first. If the note was edited
+    or deleted, or a policy now refuses it, nothing is written.
+    """
+    from .cli_services.share import send_share
+
+    with _share_errors():
+        sent = send_share(
+            ctx.obj["project_dir"],
+            note=note,
+            org_policy=org_policy,
+            output=output,
+            release_hold=release_hold,
+            now=datetime.now(UTC),
+        )
+    _echo_share_preview(sent.preview)
+    click.echo(
+        f"\nWrote {output}. Give it to whoever runs the group's project, then delete it: it is "
+        "a copy of the text above, and withdrawing the share cannot reach it."
+    )
+
+
+@share.command("status")
+@_project_context_options
+@click.pass_context
+def share_status(ctx: click.Context) -> None:
+    """List what you have proposed and shared, and whether each note changed."""
+    from .cli_services.share import format_time
+    from .cli_services.share import share_status as read_status
+
+    with _share_errors():
+        statuses = read_status(ctx.obj["project_dir"])
+    if not statuses:
+        click.echo("Nothing has been proposed or shared from this project.")
+        return
+    now = datetime.now(UTC)
+    for status in statuses:
+        record = status.record
+        name, _ = _visible_on_stdout(str(record.note_id))
+        click.echo(f"{name}  [{record.origin_id}]")
+        if record.sent is not None:
+            audience, _ = _visible_on_stdout(", ".join(record.sent.proposal.access_groups))
+            click.echo(f"  file written {format_time(record.sent.sent_at)} for {audience}")
+            if record.sent.withdrawn_at is not None:
+                click.echo(
+                    f"  withdrawal written {format_time(record.sent.withdrawn_at)}"
+                )
+        if status.ready_at is not None:
+            state = "ready to send since" if now >= status.ready_at else "on hold until"
+            click.echo(f"  proposal {state} {format_time(status.ready_at)}")
+        withdrawn = record.sent is not None and record.sent.withdrawn_at is not None
+        if status.original == "unchanged" or (withdrawn and record.pending is None):
+            continue
+        described = {
+            "changed": "the note has changed since",
+            "gone": "the note is gone or was moved",
+            "unreadable": "the note can no longer be read as one to share",
+        }[status.original]
+        click.echo(
+            f"  {described}: propose it again, or withdraw it with `stel share withdraw`"
+        )
+
+
+@share.command("withdraw")
+@click.argument("note")
+@click.option(
+    "--output",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="The withdrawal file to create. Needed once a share was written.",
+)
+@_project_context_options
+@click.pass_context
+def share_withdraw(ctx: click.Context, note: str, output: Path | None) -> None:
+    """Cancel the proposal for NOTE, or take back what you shared.
+
+    NOTE is the note's path, or the id `stel share status` shows. During the
+    hold nothing has left this machine, and cancelling is all there is to do.
+    After that, --output writes a withdrawal file for the group.
+    """
+    from .cli_services.share import withdraw_share
+
+    with _share_errors():
+        result = withdraw_share(
+            ctx.obj["project_dir"], share=note, output=output, now=datetime.now(UTC)
+        )
+    if result.cancelled_proposal:
+        click.echo("Cancelled the proposal. It was never written to a file.")
+    if result.output is not None:
+        click.echo(
+            f"Wrote {result.output}. Give it to whoever runs the group's project. The group "
+            "keeps its copy until they process it and the group's next build finishes.\n"
+            "If you still have the submission file, delete it."
+        )
+    elif result.still_shared:
+        click.echo(
+            "An earlier version is still shared. To take it back, run this again with --output."
+        )
+
+
+@contextmanager
+def _share_errors() -> Iterator[None]:
+    from .cli_services.context import ConfigClickError
+    from .config import ConfigError
+
+    try:
+        yield
+    except ConfigError as error:
+        raise ConfigClickError(str(error)) from error
+
+
+def _visible_on_stdout(text: str) -> tuple[str, int]:
+    from .sharing.submission import visible_text
+
+    # `sys.stdout` itself: it is what `click.echo` writes to, and Click's own
+    # stream wrapper can report another encoding for the same pipe.
+    return visible_text(text, encoding=sys.stdout.encoding or "ascii")
+
+
+def _echo_share_preview(preview: SharePreview) -> None:
+    """Everything the file holds about the note, with nothing hidden in it."""
+    title, title_escapes = _visible_on_stdout(preview.title)
+    body, body_escapes = _visible_on_stdout(preview.body)
+    audience, _ = _visible_on_stdout(", ".join(preview.access_groups))
+    verdict = preview.verdict
+    click.echo(f"Title:      {title}")
+    click.echo(f"Audience:   {audience}")
+    if preview.source_context_ids is None:
+        click.echo("Sources:    none declared, so nothing checks the audience against them")
+    else:
+        click.echo(
+            f"Sources:    {', '.join(preview.source_context_ids)} (checked by the group on arrival)"
+        )
+    for label, side in (("You:", verdict.person), ("Org:", verdict.org)):
+        refs = f" ({', '.join(side.policy_refs)})" if side.policy_refs else ""
+        version = f", policy {side.policy_version}" if side.policy_version else ""
+        click.echo(f"{label:<12}{side.outcome.replace('_', ' ')}{refs}{version}")
+    replaced = ", ".join(f"{count} {kind}" for kind, count in preview.replaced.items())
+    click.echo(f"Redacted:   {replaced or 'nothing was found'}")
+    if verdict.notify:
+        click.echo(f"Tell:       {', '.join(verdict.notify)} (a rule asks for it; stel does not)")
+    # A bar on every line, so no line of the note can pass for one of stel's.
+    click.echo("Body:")
+    for line in body.split("\n"):
+        click.echo(f"  | {line}")
+    if title_escapes + body_escapes:
+        click.echo(
+            f"{title_escapes + body_escapes} hidden or unprintable character(s) are shown as "
+            "backslash escapes; the file holds the characters themselves."
+        )
+    click.echo(f"Hash:       {preview.content_hash}")
 
 
 @cli.group()

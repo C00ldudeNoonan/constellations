@@ -124,6 +124,15 @@ def _get_anonymizer() -> AnonymizerEngine:
     return cast("AnonymizerEngine", module.AnonymizerEngine())
 
 
+def supported_entity_types(spacy_model: str = "en_core_web_sm") -> frozenset[str]:
+    """Every entity type the analyzer has a recognizer for.
+
+    Presidio only logs a requested type it does not know, as long as it knows
+    another, so a caller that must not miss one has to compare against this.
+    """
+    return frozenset(_get_analyzer(spacy_model).get_supported_entities())
+
+
 def detect_pii(
     text: str,
     *,

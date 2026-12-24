@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from stel import cli as stel_cli
@@ -120,6 +121,41 @@ def test_init_creates_runnable_project(tmp_path: Path) -> None:
         assert "schema: scaffold" in profiles_text
         assert "__PROJECT_NAME__" not in project_text
         assert "__PROJECT_NAME__" not in profiles_text
+
+
+@pytest.mark.parametrize("form", ["relative", "trailing slash", "dotted", "absolute"])
+def test_init_names_the_project_after_the_last_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """The whole argument used to become the project name (issue #1072)."""
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "work" / "acme"
+    argument = {
+        "relative": "work/acme",
+        "trailing slash": "work/acme/",
+        "dotted": "./work/other/../acme",
+        "absolute": str(target),
+    }[form]
+    result = CliRunner().invoke(cli, ["init", argument], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+
+    project = yaml.safe_load((target / "stel_project.yml").read_text(encoding="utf-8"))
+    assert (project["name"], project["profile"]) == ("acme", "acme")
+    profiles = yaml.safe_load((target / "profiles.yml").read_text(encoding="utf-8"))
+    assert list(profiles) == ["acme"]
+    # The hint has to lead to the project from where the command ran.
+    assert f"  cd {argument}" in result.output.splitlines()
+
+
+def test_a_demo_project_made_from_an_absolute_path_builds(tmp_path: Path) -> None:
+    """The demo's transforms carry the name inside Python strings, where a
+    Windows path's backslashes broke them (issue #1072)."""
+    target = tmp_path / "work" / "acme"
+    runner = CliRunner()
+    created = runner.invoke(cli, ["init", str(target), "--template", "demo"])
+    assert created.exit_code == 0, created.output
+    built = runner.invoke(cli, ["--project-dir", str(target), "build"])
+    assert built.exit_code == 0, built.output
 
 
 def test_init_with_pdf_template(tmp_path: Path) -> None:

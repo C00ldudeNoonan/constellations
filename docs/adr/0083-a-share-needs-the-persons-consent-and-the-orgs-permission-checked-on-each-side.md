@@ -1,6 +1,6 @@
 # ADR-0083: A share needs the person's consent and the org's permission, each checked on its own side
 
-- **Status:** accepted
+- **Status:** accepted; amended by [ADR-0087](0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md)
 - **Date:** 2026-12-22
 - **Prompted by:** ALE-1159 (theme ALE-1142); builds on ADR-0006, ADR-0010,
   ADR-0071 and ADR-0082

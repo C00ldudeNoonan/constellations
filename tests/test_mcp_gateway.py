@@ -160,6 +160,31 @@ def test_the_service_is_warmed_at_startup_and_closed_at_shutdown(
 
 
 @pytest.mark.parametrize(
+    ("values", "warned"),
+    [(GATEWAY_IDENTITY, True), (JWT, False)],
+    ids=["gateway-identity", "tokens"],
+)
+def test_trusting_the_gateways_identity_is_warned_about_at_every_start(
+    environment: Any,
+    caplog: pytest.LogCaptureFixture,
+    values: dict[str, str],
+    warned: bool,
+) -> None:
+    """The mode is safe only while a gateway setting stel cannot see is on, so
+    the server says so (ADR-0088, issue #1074). Verifying tokens needs no such
+    condition, and a warning there would teach operators to ignore this one."""
+    from stel.mcp_server.gateway import create_server
+
+    environment(**values)
+    with caplog.at_level("WARNING", logger="stel.mcp_server.gateway"):
+        create_server()
+    messages = [r.getMessage() for r in caplog.records if r.name == "stel.mcp_server.gateway"]
+    assert len(messages) == (1 if warned else 0)
+    if warned:
+        assert "Keep the gateway's Authentication on" in messages[0]
+
+
+@pytest.mark.parametrize(
     ("values", "message"),
     [
         ({}, "none is configured"),

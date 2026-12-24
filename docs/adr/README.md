@@ -97,6 +97,7 @@ history (issue #311).
 | [0085](0085-personal-is-a-project-declaration-checked-against-every-target.md) | `personal: true` is a project declaration, not a profile key or implied by `mcp-upstream`; profile resolution refuses any target whose warehouse is not a local DuckDB file or whose stores are not all local, before discovery, credentials or any write | accepted |
 | [0086](0086-stel-ui-previews-a-models-rows-behind-a-flag-through-the-adapter.md) | `stel ui` shows a model's sample rows only behind `--previews`, through the adapter's projected, bounded `read_table_sample`; columns a `redact_pii` model withholds are never selected, and a cross-site page load reads nothing | accepted; amends 0076 |
 | [0087](0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md) | A share leaves the personal side as a file, and a command on the group's side checks, redacts and lands it as a `warehouse://` row after review; the MCP server gains no write tool, and an intake endpoint waits for a contributor who is not the operator | accepted; amends 0083 |
+| [0088](0088-gateway-identity-stays-a-warned-opt-in-and-token-verification-is-preferred.md) | The FastMCP Gateway's `horizon-user-email` stays an opt-in identity source that needs operator-owned grants and logs a warning at every start, because stel cannot see whether the gateway's Authentication is on; token verification is the recommended source | accepted |
 
 ## When to write one
 

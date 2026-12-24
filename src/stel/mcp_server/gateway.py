@@ -26,7 +26,8 @@ gateway reports a failed deploy:
 - The gateway's identity (`STEL_MCP_TRUST_GATEWAY_IDENTITY=true`, with
   `STEL_MCP_GRANTS_RELATION`): the subject is the `horizon-user-email` the
   gateway sets once its authentication admitted the caller. Weakest of the
-  sources; see `GatewayIdentityPrincipalResolver`.
+  sources, and warned about at every start; see
+  `GatewayIdentityPrincipalResolver` and ADR-0088.
 
 `--trust-proxy-principal-headers` has no counterpart: the gateway neither
 sets nor overwrites `X-Stel-*` headers, so trusting them there would let any
@@ -35,6 +36,7 @@ caller name any principal.
 Imported lazily, by the gateway or by a deploy repository, never by the CLI.
 """
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -51,6 +53,8 @@ from .deployment import (
 from .grants import parse_grant_ttl_seconds
 from .server import create_mcp_server, network_service
 from .service import ContextServerSettings, ContextService
+
+log = logging.getLogger(__name__)
 
 # The variables this entrypoint reads. Each stands for the `stel mcp serve`
 # flag of the same name (`STEL_MCP_JWT_ISSUER` is `--jwt-issuer`), since a
@@ -141,6 +145,10 @@ def create_server() -> Any:
             "Without them, authorization would fall back to claims the "
             "request carries."
         )
+    if isinstance(identity.principal_resolver, GatewayIdentityPrincipalResolver):
+        # The one condition this mode rests on is a gateway setting stel cannot
+        # see, so every start says it (ADR-0088).
+        log.warning(identity.description)
     grant_ttl = _setting(MCP_GRANT_TTL_SECONDS_ENV)
     service = network_service(
         Path(_setting(PROJECT_DIR_ENV) or "."),
@@ -202,7 +210,9 @@ def gateway_identity() -> NetworkIdentity:
             public_url=None,
             description=(
                 "Caller identity comes from the gateway's horizon-user-email "
-                "header -- verify the gateway's authentication is on."
+                "header, which stel cannot verify. Keep the gateway's "
+                "Authentication on: with it off, any caller can claim any "
+                "subject and read what that subject was granted."
             ),
         )
     if not verifying:

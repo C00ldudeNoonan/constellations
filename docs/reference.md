@@ -7780,6 +7780,29 @@ document.
 This field makes the document `transcript/v1.4`. `v1` to `v1.3` documents remain
 valid.
 
+**Each search records which sides it asked** (issue #1056). A `context_calls`
+entry has the `scope` and `group_model` the call passed, which say whose model
+`model` is and whether the personal store was searched:
+
+| Field | Value |
+|---|---|
+| `requested_scope` | `personal` or `group` as passed; `omitted` when the call left it out, so the server's default, `personal`, applied; `unrecognized` for anything else |
+| `requested_group_model` | The group model's name, or null |
+| `requested_group_model_status` | `named`; `omitted` when the call left it out or passed null; `unrecognized` when the value was not a stel model name (letters, digits and `_`, at most 128 characters) |
+
+All three are null when the request was not recorded: in a document older than
+`transcript/v1.5`, or for a call whose arguments the transcript does not hold in
+readable form. Do not read null as `omitted`. An unrecognized value is never
+copied. A `search_context` call whose result could not be read is in
+`context_reads`, which does not have these fields.
+
+These fields make the document `transcript/v1.5`. `v1` to `v1.4` documents remain
+valid. To record them for past sessions, run `stel transcripts sync` and then the
+project as usual; no `--full-refresh` is needed. `sync` rewrites the document of
+every session still on disk, so models built from them, embeddings included,
+process those documents again. A session no longer on disk keeps its older
+document and the rows it had.
+
 **Upgrading Codex documents landed before v1.4.** They were named by the shared
 id, so threads of one session overwrote each other and only the last one
 converted was kept.
@@ -7863,30 +7886,42 @@ naming its id. `zero_result` is the one honest negative. Failed calls
 contribute nothing at all.
 
 Each row also carries `scope`, the transcript's label for the hit: `personal`
-or `group` after a search on a personal server that merged the group's hits
-into its own (`group_model`, ADR-0082), `unknown` from a server with no
-`mcp-upstream`, and null where nothing was recorded (a `zero_result` row, or a
-document older than `transcript/v1.2`). `context_model` is the call's `model`,
-which names the personal side only, so a hit gets it only when it is certainly
-that index's:
+or `group` from a personal server that [reads its group's
+too](mcp.md#one-server-that-reads-the-group-too), `unknown` from a server with
+no `mcp-upstream`, and null in a document older than `transcript/v1.2`.
+`context_model` names the index the hit came from. For a group hit that depends
+on [what the call asked for](#agent-transcripts), which `transcript/v1.5`
+records:
 
-| `scope` | `context_model` |
+| `scope` of the hit | What the call asked for | `context_model` |
+|---|---|---|
+| `personal`, or null | anything | the call's `model` |
+| `group` | `scope: group` | the call's `model`, which is then the group's |
+| `group` | `scope: personal`, or no `scope` | the call's `group_model`; null if it was not a stel model name |
+| `group` | not recorded (older than v1.5), or an unrecognized `scope` | null |
+| `unknown`, and no hit of the call is labelled | anything | the call's `model`: an unlabelled server reads one store |
+| `unknown` beside a labelled hit | anything | null: it could be either side |
+
+A personal and a group model can have the same name, so filter on `scope` as
+well as `context_model` when you need one index.
+
+A `zero_result` row is about the call's `model`, and its `scope` says which side
+that is:
+
+| The call | `zero_result` rows |
 |---|---|
-| `personal`, or null | the call's `model` |
-| `unknown`, and no hit of the call is labelled | the call's `model`: an unlabelled server reads one store |
-| `group` | null |
-| `unknown` beside a labelled hit | null: it could be either side |
+| `scope: group`, nothing returned | One, `scope` `group`. The personal store was not searched |
+| Named a `group_model`, nothing returned | One, `scope` `personal`. The group gets none: the transcript does not say whether it answered |
+| Named a `group_model`, and only the group had hits | One, `scope` `personal`, beside the group's hits. Only when every returned id was recorded (`ids_status` `complete`) |
+| Any other call that returned nothing, or a document older than v1.5 | One, with a null `scope` |
 
-Group hits are kept as rows so a reviewer sees everything that came back, but
-with no model: the group model a merged search asked is not in the transcript,
-and a `scope: group` search, whose `model` *is* the group's, looks the same
-from it. For the same reason a merged search whose personal side matched
-nothing writes **no** `zero_result` for the personal model: the group answered,
-and the call cannot be told from a `scope: group` one, where that negative
-would be false. `candidate_id` includes the scope, so an id both sides returned
-is two rows on two keys; an id repeated within one side is one row.
-`stel promote` drafts from the rows of one context model, so a row with none
-never reaches a golden set.
+In a document older than v1.5 a search that only the group answered writes no
+`zero_result`: it cannot be told from a `scope: group` one, which never searched
+the personal store.
+
+`candidate_id` includes the scope, so an id both sides returned is two rows on
+two keys; an id repeated within one side is one row. `stel promote` drafts from
+the rows of one context model, so a row with none never reaches a golden set.
 
 `stel.transcripts.transforms.correction_inputs` lists the same scopes beside
 its ids: `candidate_context_scopes` is a JSON array aligned with
@@ -7977,6 +8012,12 @@ more than one index are **refused**, and `--context-model` narrows them to the
 index the set is for. Merging them would put ids from one index into a set run
 against another, which the `id_space` check cannot catch when both key on the
 same space. The drafted file names its context model in the header.
+
+A search that named a `group_model` gives rows for two models, so a corpus with
+such searches needs `--context-model`. If the group's model has the same name as
+yours, its rows (`scope` `group`) are left out, and each query that cited one is
+reported as skipped. A model seen only in the group is drafted as it is: run
+that set against the group's index.
 
 What it does and does not do:
 

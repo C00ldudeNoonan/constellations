@@ -438,6 +438,9 @@ def _context_calls(
                 returned_context_scopes=call.returned_context_scopes,
                 returned_chunk_scopes=call.returned_chunk_scopes,
                 ids_status=call.ids_status,
+                requested_scope=call.requested_scope,
+                requested_group_model=call.requested_group_model,
+                requested_group_model_status=call.requested_group_model_status,
             )
         )
     return tuple(records)

@@ -37,6 +37,8 @@ REQUIRED_COLUMNS = (
     "id_space",
     "context_id",
     "judgment",
+    # A group's model can have the same name as a personal one (#1056).
+    "scope",
 )
 
 _HEADER = f"""\
@@ -100,6 +102,7 @@ def read_candidates(
             id_space="" if row[5] is None else str(row[5]),
             context_id=None if row[6] is None else str(row[6]),
             judgment="" if row[7] is None else str(row[7]),
+            scope=None if row[8] is None else str(row[8]),
         )
         for row in rows
     ]

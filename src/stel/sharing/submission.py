@@ -1,5 +1,5 @@
-"""The files a share travels in: `share_submission/v1` and `share_withdrawal/v1`
-(issue #1064, ADR-0087).
+"""The files a share travels in: `share_submission/v1` or `v2`, and
+`share_withdrawal/v1` (issue #1064, ADR-0087, ADR-0095).
 
 `stel share` writes them on the person's machine and the group's side reads
 them, so the shape, the content hash and the size limit are defined once, here.
@@ -26,6 +26,9 @@ from ..config.sharing import AccessGroup
 from ..hashing import canonical_fingerprint
 
 SUBMISSION_VERSION = "share_submission/v1"
+# Written only for a share whose sender cleared a credential finding. A stel that
+# cannot show the reviewer that claim cannot read the file either.
+CLEARED_SUBMISSION_VERSION = "share_submission/v2"
 WITHDRAWAL_VERSION = "share_withdrawal/v1"
 
 # Title and body together, as UTF-8. ADR-0087's starting point, not a
@@ -97,8 +100,7 @@ class _ShareFile(BaseModel):
     prepared_at: AwareDatetime
 
 
-class ShareSubmission(_ShareFile):
-    version: Literal["share_submission/v1"] = SUBMISSION_VERSION
+class _Submission(_ShareFile):
     title: str
     body: str
     access_groups: Annotated[tuple[AccessGroup, ...], Field(min_length=1)]
@@ -123,6 +125,35 @@ class ShareSubmission(_ShareFile):
         return self
 
 
+class ShareSubmission(_Submission):
+    version: Literal["share_submission/v1"] = SUBMISSION_VERSION
+
+
+class ClearedFindings(BaseModel):
+    """Where the sender's stel found what they say is not a credential."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+
+    title: bool
+    # Counted from 1. No kind: what the file says is shown to the reviewer.
+    body_lines: tuple[Annotated[int, Field(ge=1, le=MAX_TEXT_BYTES)], ...]
+
+    @model_validator(mode="after")
+    def _names_a_place(self) -> Self:
+        if not self.title and not self.body_lines:
+            raise ValueError("it names neither the title nor a line")
+        return self
+
+
+class ClearedShareSubmission(_Submission):
+    version: Literal["share_submission/v2"] = CLEARED_SUBMISSION_VERSION
+    # The sender's claim. It clears nothing on the group's side.
+    not_a_credential: ClearedFindings
+
+
+Submission = ShareSubmission | ClearedShareSubmission
+
+
 class ShareWithdrawal(_ShareFile):
     version: Literal["share_withdrawal/v1"] = WITHDRAWAL_VERSION
 
@@ -135,7 +166,7 @@ class _RepeatedKey(ValueError):
     pass
 
 
-def parse_share_file(data: bytes) -> ShareSubmission | ShareWithdrawal:
+def parse_share_file(data: bytes) -> Submission | ShareWithdrawal:
     """Read either kind of file, from someone who is not trusted."""
     if len(data) > MAX_FILE_BYTES:
         raise ShareFileError(f"the file is larger than {MAX_FILE_BYTES:,} bytes")
@@ -146,15 +177,17 @@ def parse_share_file(data: bytes) -> ShareSubmission | ShareWithdrawal:
     except (ValueError, RecursionError):
         raise ShareFileError("it is not valid JSON") from None
     version = document.get("version") if isinstance(document, dict) else None
-    model: type[ShareSubmission | ShareWithdrawal]
+    model: type[Submission | ShareWithdrawal]
     if version == SUBMISSION_VERSION:
         model = ShareSubmission
+    elif version == CLEARED_SUBMISSION_VERSION:
+        model = ClearedShareSubmission
     elif version == WITHDRAWAL_VERSION:
         model = ShareWithdrawal
     else:
         raise ShareFileError(
-            f"its `version` must be {SUBMISSION_VERSION} or {WITHDRAWAL_VERSION}, the only "
-            "ones this stel reads"
+            f"its `version` must be {SUBMISSION_VERSION}, {CLEARED_SUBMISSION_VERSION} or "
+            f"{WITHDRAWAL_VERSION}, the only ones this stel reads"
         )
     try:
         return model.model_validate_json(data)

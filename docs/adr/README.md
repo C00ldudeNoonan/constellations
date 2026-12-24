@@ -100,6 +100,7 @@ history (issue #311).
 | [0088](0088-gateway-identity-stays-a-warned-opt-in-and-token-verification-is-preferred.md) | The FastMCP Gateway's `horizon-user-email` stays an opt-in identity source that needs operator-owned grants and logs a warning at every start, because stel cannot see whether the gateway's Authentication is on; token verification is the recommended source | accepted |
 | [0089](0089-a-search-groups-retrieval-tests-are-declared-on-the-group.md) | A search group's `retrieval_tests` are declared on its `search_groups:` entry and scored through the MCP server's group search at document grain; both sides of a comparison get the same request and one reading of the golden set | accepted |
 | [0092](0092-stel-ui-draws-agent-sessions-from-the-landing-directory-behind-a-flag.md) | `stel ui` draws agent sessions only behind `--sessions <landing-dir>`, from the landed documents and nothing else; the reply is an allow-list with no conversation text or title, links are never followed, and a Codex session's threads count as one session | accepted; amends 0076 |
+| [0095](0095-a-share-that-holds-a-credential-is-refused-and-an-override-travels-as-a-claim.md) | A share that looks like it holds a credential is refused on both sides, never redacted, and its text is not shown; `--not-a-credential HASH` clears one exact text, is asked for at every step, and reaches the group as a claim in `share_submission/v2` that clears nothing there | accepted |
 
 ## When to write one
 

@@ -74,7 +74,9 @@ if TYPE_CHECKING:
     from .cost_guard import CostConfirmation, CostProjection
     from .runner import BuildResult, ModelRunResult, RunError
     from .search import SearchFilter, SearchResult
+    from .sharing.credentials import CredentialFinding
     from .sharing.intake import SubmissionReview, WithdrawalReview
+    from .sharing.submission import ClearedFindings
 
 # Click declarations run at import, so these constants are literals here rather
 # than imports from modules that load the heavy stack. Each is pinned to its
@@ -4478,6 +4480,15 @@ _ORG_POLICY_OPTION = click.option(
 )
 
 
+_NOT_A_CREDENTIAL_OPTION = click.option(
+    "--not-a-credential",
+    default=None,
+    metavar="HASH",
+    help="Go on although the text looks like it holds a credential, because you know it does "
+    "not. HASH is the one the refusal printed, and covers that exact text only.",
+)
+
+
 @share.command("propose")
 @click.argument("note", type=click.Path(path_type=Path))
 @click.option(
@@ -4502,6 +4513,7 @@ _ORG_POLICY_OPTION = click.option(
     metavar="HASH",
     help="Start the hold for the content with this hash, as the dry run printed it.",
 )
+@_NOT_A_CREDENTIAL_OPTION
 @_project_context_options
 @click.pass_context
 def share_propose(
@@ -4512,6 +4524,7 @@ def share_propose(
     title: str | None,
     org_policy: Path | None,
     accept: str | None,
+    not_a_credential: str | None,
 ) -> None:
     """Show what sharing NOTE would send, and start the hold with --accept.
 
@@ -4529,6 +4542,7 @@ def share_propose(
             source_context_ids=source_context_ids,
             title=title,
             org_policy=_org_policy_options(ctx, org_policy),
+            not_a_credential=not_a_credential,
             now=now,
         )
         _echo_share_preview(preview)
@@ -4540,7 +4554,7 @@ def share_propose(
         if accept is None:
             click.echo(
                 "\nDry run: nothing was saved. To share exactly this, run the same command "
-                f"with:\n  --accept {preview.content_hash}"
+                f"with:\n{_cleared_flag(preview)}  --accept {preview.content_hash}"
             )
             return
         record = propose_share(
@@ -4552,6 +4566,8 @@ def share_propose(
         "nothing has left this machine.\nstel does not send it for you. After that, run "
         "`stel share send`. To cancel, run `stel share withdraw`."
     )
+    if preview.cleared:
+        click.echo(f"`stel share send` will need this again:\n{_cleared_flag(preview)}", nl=False)
 
 
 @share.command("send")
@@ -4568,10 +4584,16 @@ def share_propose(
     is_flag=True,
     help="Send it although a `hold` rule applies. The 24 hours still have to pass.",
 )
+@_NOT_A_CREDENTIAL_OPTION
 @_project_context_options
 @click.pass_context
 def share_send(
-    ctx: click.Context, note: Path, output: Path, org_policy: Path | None, release_hold: bool
+    ctx: click.Context,
+    note: Path,
+    output: Path,
+    org_policy: Path | None,
+    release_hold: bool,
+    not_a_credential: str | None,
 ) -> None:
     """Write the submission file for NOTE, once its hold is over.
 
@@ -4587,6 +4609,7 @@ def share_send(
             org_policy=_org_policy_options(ctx, org_policy),
             output=output,
             release_hold=release_hold,
+            not_a_credential=not_a_credential,
             now=datetime.now(UTC),
         )
     _echo_share_preview(sent.preview)
@@ -4701,6 +4724,24 @@ def _visible_on_stdout(text: str) -> tuple[str, int]:
     return visible_text(text, encoding=sys.stdout.encoding or "ascii")
 
 
+def _cleared_flag(preview: SharePreview) -> str:
+    return f"  --not-a-credential {preview.content_hash}\n" if preview.cleared else ""
+
+
+def _echo_cleared(
+    cleared: tuple[CredentialFinding, ...], *, body_name: str, lines_before_body: int
+) -> None:
+    from .sharing.credentials import describe
+
+    if not cleared:
+        # Never "none": the check misses things.
+        click.echo("Credentials: nothing was found")
+        return
+    click.echo("Credentials: you said these are NOT credentials:")
+    for line in describe(cleared, body_name=body_name, lines_before_body=lines_before_body):
+        click.echo(f"  {line}")
+
+
 def _echo_share_preview(preview: SharePreview) -> None:
     """Everything the file holds about the note, with nothing hidden in it."""
     title, title_escapes = _visible_on_stdout(preview.title)
@@ -4723,6 +4764,9 @@ def _echo_share_preview(preview: SharePreview) -> None:
     click.echo(f"Org policy: {policy_source}")
     replaced = ", ".join(f"{count} {kind}" for kind, count in preview.replaced.items())
     click.echo(f"Redacted:   {replaced or 'nothing was found'}")
+    _echo_cleared(
+        preview.cleared, body_name="note", lines_before_body=preview.note.lines_before_body
+    )
     if verdict.notify:
         click.echo(f"Tell:       {', '.join(verdict.notify)} (a rule asks for it; stel does not)")
     _echo_share_body(body)
@@ -4757,9 +4801,16 @@ def _echo_share_body(visible: str) -> None:
     metavar="HASH",
     help="Act on the review with this hash, as the first run printed it. Needs --target.",
 )
+@_NOT_A_CREDENTIAL_OPTION
 @_project_context_options
 @click.pass_context
-def intake(ctx: click.Context, file: Path, sender: str, accept: str | None) -> None:
+def intake(
+    ctx: click.Context,
+    file: Path,
+    sender: str,
+    accept: str | None,
+    not_a_credential: str | None,
+) -> None:
     """Review a share someone sent the group, and land it with --accept.
 
     FILE is what `stel share send` or `stel share withdraw` wrote. Without
@@ -4777,6 +4828,7 @@ def intake(ctx: click.Context, file: Path, sender: str, accept: str | None) -> N
             file=file,
             sender=sender,
             accept=accept,
+            not_a_credential=not_a_credential,
             now=datetime.now(UTC),
         )
     review = report.review
@@ -4790,9 +4842,14 @@ def intake(ctx: click.Context, file: Path, sender: str, accept: str | None) -> N
         for reason in review.refusals:
             click.echo(f"  {reason}", err=True)
         ctx.exit(1)
+    cleared_flag = (
+        f"  --not-a-credential {review.row.submitted_content_hash}\n"
+        if isinstance(review, SubmissionReview) and review.cleared
+        else ""
+    )
     done = {
         "reviewed": "\nNothing was written. To accept exactly this, run the same command with:\n"
-        f"  --accept {review.review_hash}",
+        f"{cleared_flag}  --accept {review.review_hash}",
         "unchanged": "\nThis has already landed. Nothing was written.",
         "landed": "\nLanded. It becomes visible when the group's next build succeeds.\nDelete "
         "the file: it is a copy of the text, and a withdrawal cannot reach it.",
@@ -4825,6 +4882,9 @@ def _echo_submission_review(review: SubmissionReview) -> None:
         click.echo(f"On hold:    {', '.join(org.policy_refs)}. Accepting it releases the hold")
     replaced = ", ".join(f"{count} {kind}" for kind, count in review.replaced.items())
     click.echo(f"Redacted:   {replaced or 'nothing more was found'}")
+    _echo_cleared(review.cleared, body_name="body", lines_before_body=0)
+    if review.cleared_by_sender is not None:
+        _echo_sender_claim(review.cleared_by_sender)
     if review.verdict.notify:
         click.echo(
             f"Tell:       {', '.join(review.verdict.notify)} (a rule asks for it; stel does not)"
@@ -4845,6 +4905,19 @@ def _echo_submission_review(review: SubmissionReview) -> None:
     click.echo(f"Share:      {row.share_id} ({row.kind} {row.origin_id})")
     click.echo(f"Submitted:  content {row.submitted_content_hash}")
     click.echo(f"Lands as:   content {row.content_hash}")
+
+
+def _echo_sender_claim(claim: ClearedFindings) -> None:
+    lines = claim.body_lines[:10]
+    places = [
+        *(["the title"] if claim.title else []),
+        *([f"line {', '.join(map(str, lines))} of the body"] if lines else []),
+        *(["more"] if len(claim.body_lines) > len(lines) else []),
+    ]
+    click.echo(
+        f"Sender says: their stel found what looks like a credential in {' and '.join(places)}, "
+        "and they\n  say it is not one. That is their claim. Read it yourself before accepting."
+    )
 
 
 def _echo_withdrawal_review(review: WithdrawalReview) -> None:

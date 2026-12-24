@@ -7,12 +7,14 @@ baseline entity type is found by pattern, so no model has to be installed.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+import requests
 from click.testing import CliRunner, Result
 
 from stel import mcp_server
@@ -20,11 +22,23 @@ from stel.cli import cli
 from stel.sharing import redaction
 from stel.sharing.ledger import LEDGER_PATH, read_ledger
 from stel.sharing.submission import (
+    CLEARED_SUBMISSION_VERSION,
     MAX_TEXT_BYTES,
+    SUBMISSION_VERSION,
+    ClearedShareSubmission,
     ShareSubmission,
     ShareWithdrawal,
+    parse_share_file,
     share_content_hash,
     visible_text,
+)
+from tests.support_credentials import (
+    HALF_REDACTED,
+    HALF_REDACTED_URL,
+    SHAPES,
+    Shape,
+    every_shape,
+    everything_printed,
 )
 from tests.support_share import (
     AFTER_HOLD,
@@ -285,6 +299,135 @@ def test_redaction_that_changed_during_the_hold_refuses(project: Project, clock:
     write_policy(project.org, allow(redact=["URL"]))
     clock.now = AFTER_HOLD
     assert_refused(project.send(), "redacted differently now", project)
+
+
+def test_redaction_makes_no_request(
+    project: Project, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Presidio's email recognizer would download the public suffix list."""
+    from tldextract import tldextract
+
+    # A new one, because the shared one may have its list already.
+    fresh = tldextract.TLDExtract(cache_dir=str(tmp_path / "tld"))
+    monkeypatch.setattr(tldextract, "TLD_EXTRACTOR", fresh)
+    requested: list[str] = []
+
+    def record(_self: requests.Session, url: str, **_: Any) -> None:
+        requested.append(url)
+        raise requests.ConnectionError
+
+    monkeypatch.setattr(requests.Session, "get", record)
+    assert "[EMAIL_ADDRESS]" in project.propose().output
+    assert requested == []
+    assert tldextract.TLD_EXTRACTOR is fresh
+
+
+# --- credentials -------------------------------------------------------------
+
+
+def _files(root: Path) -> bytes:
+    return b"".join(path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file())
+
+
+@every_shape
+def test_a_note_with_a_credential_is_refused_and_not_shown(
+    project: Project, shape: Shape, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    project.note.write_text(f"# T\n\nBefore\n{shape.written}\n", encoding="utf-8")
+    result = project.propose()
+    assert_refused(result, shape.kind, project)
+    # The refusal prints the hash, so accepting without the override is reachable.
+    refused = project.propose("--accept", _override_hash(result))
+    assert_refused(refused, shape.kind, project)
+
+    project.note.unlink()
+    assert shape.value not in everything_printed(result) + everything_printed(refused) + caplog.text
+    assert "Before" not in result.output
+    assert shape.value.encode() not in _files(project.dir)
+    assert read_ledger(project.dir).shares == ()
+
+
+def test_the_line_is_the_one_in_the_file(project: Project) -> None:
+    written = SHAPES["github"].written
+    project.note.write_text(f"---\na: b\n---\n\n# T\n\n{written}\n", encoding="utf-8")
+    assert "GitHub token, line 7 of the note" in project.propose().output
+
+
+def test_a_credential_in_the_title_is_refused(project: Project) -> None:
+    shape = SHAPES["github"]
+    result = project.propose("--title", shape.written)
+    assert_refused(result, "GitHub token, in the title", project)
+    assert shape.value not in everything_printed(result)
+
+
+def test_redaction_cannot_hide_half_a_password(project: Project) -> None:
+    project.note.write_text(f"# T\n\n{HALF_REDACTED_URL}\n", encoding="utf-8")
+    redacted = redaction.redact_share("T", HALF_REDACTED_URL, extra=())
+    assert HALF_REDACTED + "[EMAIL_ADDRESS]" in redacted.body
+
+    result = project.propose()
+    assert_refused(result, "password in a URL, line 3 of the note", project)
+    assert HALF_REDACTED not in everything_printed(result)
+
+
+def test_a_proposal_from_before_the_check_is_refused_at_send(
+    project: Project, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project.note.write_text(f"# T\n\n{SHAPES['github'].written}\n", encoding="utf-8")
+    with monkeypatch.context() as patched:
+        patched.setattr("stel.cli_services.share.screen_share", lambda **_: ())
+        project.accept()
+    clock.now = AFTER_HOLD
+    result = project.send()
+    assert_refused(result, "GitHub token, line 3", project)
+    assert SHAPES["github"].value not in everything_printed(result)
+
+
+def _override_hash(result: Result) -> str:
+    return line_of(result.output, "  --not-a-credential")
+
+
+def test_an_override_is_for_one_text_and_is_asked_for_again_at_send(
+    project: Project, clock: Clock
+) -> None:
+    text = f"# T\n\n{SHAPES['assignment'].written}\n"
+    project.note.write_text(text, encoding="utf-8")
+    cleared = _override_hash(project.propose())
+
+    # Another text or another audience is not what was cleared.
+    project.note.write_text(text + "More.\n", encoding="utf-8")
+    assert_refused(project.propose("--not-a-credential", cleared), "names other content", project)
+    project.note.write_text(text, encoding="utf-8")
+    wider = project.propose("--access-group", "platform", "--not-a-credential", cleared)
+    assert_refused(wider, "names other content", project)
+
+    shown = project.accept("--not-a-credential", cleared)
+    assert "you said these are NOT credentials" in shown
+    assert f"| {SHAPES['assignment'].written}" in shown
+    assert f"--not-a-credential {cleared}" in shown
+
+    clock.now = AFTER_HOLD
+    assert_refused(project.send(), SHAPES["assignment"].kind, project)
+    assert_refused(project.send("--not-a-credential", "0" * 32), "names other content", project)
+    sent = project.send("--not-a-credential", cleared)
+    assert sent.exit_code == 0, sent.output
+
+    submission = parse_share_file(project.out.read_bytes())
+    assert isinstance(submission, ClearedShareSubmission)
+    assert submission.version == CLEARED_SUBMISSION_VERSION
+    assert submission.not_a_credential.model_dump() == {"title": False, "body_lines": (3,)}
+    assert submission.content_hash == cleared
+
+
+def test_an_ordinary_share_is_still_version_1(project: Project, clock: Clock) -> None:
+    """So a group on an older stel can read every share nobody had to override."""
+    assert "Credentials: nothing was found" in project.accept()
+    clock.now = AFTER_HOLD
+    assert project.send().exit_code == 0
+    assert project.submission().version == SUBMISSION_VERSION
+
+
 
 
 # --- the hold ----------------------------------------------------------------

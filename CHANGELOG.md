@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `stel share` and `stel intake` refuse text that looks like it holds a credential (#1087, ALE-1246, theme ALE-1142; ADR-0095). Redaction never looked for API keys, tokens, database URLs with passwords, webhook URLs, private keys or `password = ...`, so all of them could be shared. Both commands now check the title and body, before and after redaction, and name the kind and the line without showing any of the text. **It knows a list of shapes and misses others**, so the dry run still has to be read. For a false positive, `--not-a-credential HASH` clears that exact text; each step asks for it again, and the group's reviewer is told. A share cleared this way is written as `share_submission/v2`, which stel 0.35.0 cannot read; every other share is still `v1`. A proposal already on hold is checked at `send`. Redaction during a share also no longer downloads the public suffix list: it uses the copy that tldextract ships.
+
 ## v0.35.0 - 2026-12-24
 
 - **Upgrading.** Five built-in backends changed identity in this release: `llm` (#941, #1079), `email` (#970), `markdown` (#968, #970, #997, #1006, #1022), `html` (#1022) and `pdf` (#968). Run `stel plan` after upgrading. Rows are unchanged for all of them but one case, so `stel adopt --select <model>` is enough: the exception is a markdown model whose frontmatter has unquoted dates or timestamps, which are now written as ISO 8601 text (#997). Reprocess those, with `--full-refresh` where the column was typed by inference.

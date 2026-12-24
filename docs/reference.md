@@ -554,7 +554,7 @@ stel share propose NOTE --access-group G [--org-policy PATH] [--source ID] [--ti
 stel share send NOTE --output FILE [--org-policy PATH] [--release-hold]  # after the hold: check again, write the submission file
 stel share status                                        # what you proposed and shared, and whether each note changed
 stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared
-stel intake FILE --from SUBJECT --target T [--accept HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
+stel intake FILE --from SUBJECT --target T [--accept HASH] [--not-a-credential HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
@@ -8211,8 +8211,9 @@ is refused, not cut. So is one with a frontmatter block that never closes.
 bank, card, crypto wallet, medical licence and US identity numbers. A policy's
 `redact` adds [Presidio entity types](https://microsoft.github.io/presidio/supported_entities/),
 such as `PERSON`. If any of it cannot run, the share is refused. It looks for
-patterns and misses things, and **it does not look for passwords or API keys**.
-Read the dry run.
+patterns and misses things. Read the dry run.
+
+**[Credentials](#credentials-in-a-share)** are refused, not redacted.
 
 **When `send` refuses.** Nothing is written if the note was edited or deleted
 since you proposed it, if either policy is missing or now refuses it, or if it
@@ -8240,6 +8241,50 @@ the first can no longer be withdrawn.
 `stel share` is a command and not an MCP tool, so an agent connected to a stel
 server cannot share for you. An agent with a shell can run it. The hold is your
 time to notice.
+
+### Credentials in a share
+
+A note that looks like it holds a credential is refused, by `stel share` and again
+by `stel intake`. The refusal gives the kind and the line, and shows none of the
+text, not even the dry run:
+
+```text
+Error: notes/retries.md cannot be shared: it looks like it holds a credential:
+  GitHub token, line 7 of the note
+```
+
+**If it is real, replace it.** Revoke or rotate the key where it was issued, then
+take it out of the note. Deleting it from the note is not enough: it has been in a
+plain file, and perhaps in backups, a sync folder or an index of your notes. If a
+group's `stel intake` found it, it has also been wherever the submission file has
+been. Tell the sender, and delete the file.
+
+**What is looked for**, in the title and the body, before and after redaction:
+
+- Anthropic, OpenAI-style and Google API keys, and GitHub and Slack tokens
+- AWS access key ids, and AWS secret keys near the word `aws` or `secret`
+- Slack and Discord webhook URLs, and passwords inside any URL
+- private key blocks, and the `private_key` of a service-account file
+- JSON web tokens and `Bearer` tokens
+- a value given to a name such as `password`, `secret`, `token` or `api_key`
+
+**It misses things.** It knows these shapes and no others. It does not see a
+password in a sentence ("the password is ..."), a key from another vendor on its
+own, or a secret split over two lines. Finding nothing does not mean that there is
+nothing, so read the dry run.
+
+Commit hashes, UUIDs, context ids and placeholders such as `<your password>` or
+`${DB_PASSWORD}` are not refused. A long id given to a name such as `token` is.
+
+**If it is not a credential**, run the same command again with the
+`--not-a-credential HASH` that the refusal prints. The text is then shown. The hash
+covers that exact text and audience, so any change needs a new one. `propose
+--accept` and `send` each ask for it again.
+
+The file then says that you did this, and where. It is a `share_submission/v2`,
+which a group on stel 0.35.0 cannot read. A share with nothing cleared is still a
+`v1`. The design is
+[ADR-0095](adr/0095-a-share-that-holds-a-credential-is-refused-and-an-override-travels-as-a-claim.md).
 
 ### Where the group's policy comes from
 
@@ -8315,6 +8360,11 @@ Hidden characters are shown as escapes. Errors never quote the file.
   repeated key, up to 256 KiB of title and body, and a content hash that matches.
 - Redaction, again. The title and body are redacted under the group's policy, and
   what lands is the result. If redaction cannot run, the file is refused.
+- [Credentials](#credentials-in-a-share), again. If one is found, the file is
+  refused and its text is not shown. If you know from the sender that it is not
+  one, `--not-a-credential HASH` shows the text. You pass it again with `--accept`.
+  That the sender cleared it on their side does not clear it here: the review
+  shows that as `Sender says:`, and you decide.
 - The group's `sharing.yml` as it is now, whatever the sender's copy said.
 - Each record the sender declared as a source. It has to be behind one of this
   project's search indexes, and everyone in the audience must be able to read it

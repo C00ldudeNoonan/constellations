@@ -124,6 +124,8 @@ def parse_codex(
         harness=HARNESS,
         session_id=session_id,
         session_group_id=session_group_id,
+        is_subagent=False,
+        parent_session_id=None,
         source_path=path,
         project_path=project_path,
         git_branch=git_branch,

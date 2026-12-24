@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `stel transcripts sync --include-subagents` lands each Claude Code subagent as its own document, linked to the session that started it (#1088, ALE-1237, theme ALE-1142; ADR-0094); `convert` takes the flag too. The document is reduced like a session's, with its stel searches and reads recorded. `session_group_id` is the session, and the new `parent_session_id` is what started it: the session, or another subagent; null when Claude Code's files do not say. Off by default, because every model reading the landing directory gains the documents. Only these documents are `transcript/v1.6`; sessions and Codex threads stay `transcript/v1.5`, byte for byte, so nothing is reprocessed either way. `stel ui --sessions` links landed subagents to their session and counts them as one with it.
+
 ## v0.35.0 - 2026-12-24
 
 - **Upgrading.** Five built-in backends changed identity in this release: `llm` (#941, #1079), `email` (#970), `markdown` (#968, #970, #997, #1006, #1022), `html` (#1022) and `pdf` (#968). Run `stel plan` after upgrading. Rows are unchanged for all of them but one case, so `stel adopt --select <model>` is enough: the exception is a markdown model whose frontmatter has unquoted dates or timestamps, which are now written as ISO 8601 text (#997). Reprocess those, with `--full-refresh` where the column was typed by inference.

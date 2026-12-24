@@ -10,22 +10,31 @@ Landing writes are atomic (temp file + replace) and named
 `{harness}-{session_id}.json`, so re-converting a grown live session rewrites
 exactly one document and content-hash-based extraction reprocesses only it.
 For Codex the id is the thread's, so a session's subagent and forked threads
-each land as their own document (issue #1052).
+each land as their own document (issue #1052). A Claude Code subagent lands as
+its own document only when asked for (issue #1088, ADR-0094).
 """
 from __future__ import annotations
 
 import json
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from ..paths import entry_is_link
-from .claude_code import parse_claude_code
+from .claude_code import (
+    is_copied_subagent,
+    is_subagent_file,
+    parse_claude_code,
+    parse_claude_subagent,
+)
 from .codex import parse_codex
 from .context_calls import cited_ids
 from .contract import (
+    SUBAGENT_SCHEMA_VERSION,
+    TRANSCRIPT_SCHEMA_VERSION,
     TranscriptContextCall,
     TranscriptContextRead,
     TranscriptDocument,
@@ -65,6 +74,8 @@ DEFAULT_MIN_IDLE_SECONDS = 300
 # zstd-compressed (ALE-1204); Claude Code writes plain JSONL only.
 _CLAUDE_SUFFIXES = (".jsonl",)
 _CODEX_SUFFIXES = (".jsonl", ".jsonl.zst")
+# `<project>/<session>/subagents/agent-*.jsonl`
+_SUBAGENT_DEPTH = 4
 
 
 class InvalidSessionIdError(ValueError):
@@ -83,6 +94,17 @@ class InvalidSessionIdError(ValueError):
         self.source = source
 
 
+class CopiedSubagentError(ValueError):
+    """A subagent's file lies under a session it did not run in."""
+
+    def __init__(self, source: Path) -> None:
+        super().__init__(
+            f"Transcript {source} is a copy of another session's subagent; convert "
+            "the one in that session's own directory."
+        )
+        self.source = source
+
+
 @dataclass(frozen=True)
 class SyncResult:
     """What `sync_transcripts` wrote, and which transcripts it refused.
@@ -90,12 +112,15 @@ class SyncResult:
     `unreadable` holds the transcripts that could not be read within their
     bounds, with the error naming each and why. `needs_zstd` holds the
     compressed rollouts left unread because no zstd module is installed.
+    `copied` holds the subagent files skipped because they lie under a session
+    other than the one they ran in.
     """
 
     written: tuple[Path, ...]
     rejected: tuple[Path, ...]
     unreadable: tuple[TranscriptReadError, ...]
     needs_zstd: tuple[Path, ...]
+    copied: tuple[Path, ...]
 
 
 def detect_harness(path: Path) -> str | None:
@@ -156,9 +181,13 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
         e.ended_at for e in exchanges if e.ended_at is not None
     ]
     return TranscriptDocument(
+        schema_version=(
+            SUBAGENT_SCHEMA_VERSION if session.is_subagent else TRANSCRIPT_SCHEMA_VERSION
+        ),
         harness=session.harness,
         session_id=session.session_id,
         session_group_id=session.session_group_id,
+        parent_session_id=session.parent_session_id,
         source_path=str(session.source_path),
         project_path=session.project_path,
         git_branch=session.git_branch,
@@ -178,20 +207,33 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
 
 
 def convert_file(
-    path: Path, out_dir: Path, *, capture_query: bool = False
+    path: Path,
+    out_dir: Path,
+    *,
+    capture_query: bool = False,
+    include_subagents: bool = False,
 ) -> Path | None:
     """Convert one transcript into the landing directory; None when the file
-    is not a recognized transcript or holds no conversation.
+    is not a recognized transcript or holds no conversation. A Claude Code
+    subagent's file is one only with `include_subagents`.
 
     Raises `InvalidSessionIdError` when the transcript's session id could not
     safely name a landing file, and `TranscriptReadError` when a compressed
-    transcript could not be read within its bounds.
+    transcript could not be read within its bounds, and `CopiedSubagentError`
+    for a subagent's file under a session it did not run in.
     """
-    session = parse_transcript(path, capture_query=capture_query)
+    parse = (
+        parse_claude_subagent
+        if include_subagents and is_subagent_file(path)
+        else parse_transcript
+    )
+    session = parse(path, capture_query=capture_query)
     if session is None:
         return None
     if not is_plain_session_id(session.session_id):
         raise InvalidSessionIdError(path)
+    if is_copied_subagent(session):
+        raise CopiedSubagentError(path)
     document = build_document(session)
     if document is None:
         return None
@@ -205,7 +247,11 @@ def write_landing_document(document: TranscriptDocument, out_dir: Path) -> Path:
         raise InvalidSessionIdError(document.source_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{document.harness}-{document.session_id}.json"
-    payload = document.model_dump_json(indent=2)
+    # Only a v1.6 document has the field: see `contract.SUBAGENT_SCHEMA_VERSION`.
+    has_parent = document.schema_version == SUBAGENT_SCHEMA_VERSION
+    payload = document.model_dump_json(
+        indent=2, exclude=None if has_parent else {"parent_session_id"}
+    )
     # Atomic publish: the landing directory is a live source for extraction,
     # which must never observe a half-written document.
     temp = target.with_name(target.name + ".tmp")
@@ -221,6 +267,7 @@ def sync_transcripts(
     codex_dir: Path | None,
     min_idle_seconds: float,
     capture_query: bool = False,
+    include_subagents: bool = False,
 ) -> SyncResult:
     """Convert every settled transcript under the harness directories.
 
@@ -230,29 +277,40 @@ def sync_transcripts(
     reported in `rejected`, one that cannot be read within its bounds in
     `unreadable`, so one bad file does not stop the others.
 
+    `include_subagents` also converts each Claude Code subagent's file. Off by
+    default: every corpus over `out_dir` would gain those documents.
+
     Discovery follows no symlink or junction, to a file or a directory: a link
     under a harness directory could otherwise point the sync at any file the
     operator can read.
     """
-    candidates: list[Path] = []
+    candidates: list[tuple[Path, Callable[..., ParsedSession | None]]] = []
     if claude_dir is not None and claude_dir.is_dir():
-        candidates.extend(_transcript_files(claude_dir, _CLAUDE_SUFFIXES, depth=2))
+        for path in _transcript_files(claude_dir, _CLAUDE_SUFFIXES, depth=2):
+            candidates.append((path, parse_transcript))
+        if include_subagents:
+            deeper = _transcript_files(claude_dir, _CLAUDE_SUFFIXES, depth=_SUBAGENT_DEPTH)
+            candidates.extend(
+                (path, parse_claude_subagent) for path in deeper if is_subagent_file(path)
+            )
     if codex_dir is not None and codex_dir.is_dir():
-        candidates.extend(_transcript_files(codex_dir, _CODEX_SUFFIXES, depth=None))
+        for path in _transcript_files(codex_dir, _CODEX_SUFFIXES, depth=None):
+            candidates.append((path, parse_transcript))
     can_decompress = zstd_available()
     cutoff = time.time() - min_idle_seconds
     written: list[Path] = []
     rejected: list[Path] = []
     unreadable: list[TranscriptReadError] = []
     needs_zstd: list[Path] = []
-    for path in candidates:
+    copied: list[Path] = []
+    for path, parse in candidates:
         if path.stat().st_mtime > cutoff:
             continue
         if is_compressed(path) and not can_decompress:
             needs_zstd.append(path)
             continue
         try:
-            session = parse_transcript(path, capture_query=capture_query)
+            session = parse(path, capture_query=capture_query)
         except TranscriptReadError as error:
             unreadable.append(error)
             continue
@@ -260,6 +318,9 @@ def sync_transcripts(
             continue
         if not is_plain_session_id(session.session_id):
             rejected.append(path)
+            continue
+        if is_copied_subagent(session):
+            copied.append(path)
             continue
         document = build_document(session)
         if document is not None:
@@ -269,6 +330,7 @@ def sync_transcripts(
         rejected=tuple(rejected),
         unreadable=tuple(unreadable),
         needs_zstd=tuple(needs_zstd),
+        copied=tuple(copied),
     )
 
 

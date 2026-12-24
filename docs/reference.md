@@ -8081,6 +8081,85 @@ What it does and does not do:
   path passing through a symlink, matching the loader, which will not read a
   golden set through one.
 
+## Sharing policy (groundwork)
+
+**Nothing is shared yet.** stel has no command, MCP tool or job that shares a
+document or a session with a group, and none reads this file. What exists is
+the policy file's format, its loader (`stel.config.sharing`) and the one
+function that will decide a share (`stel.sharing.evaluate`). Writing a
+`sharing.yml` today has no effect.
+
+The design is [ADR-0083](adr/0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md),
+and [ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md)
+adds documents.
+There are two policies in the same format: the person's `sharing.yml` in their
+personal project, and the org's in the group's project. A share needs both.
+
+```yaml
+# sharing.yml in the group's project
+version: sharing_policy/v1
+rules:
+  - id: platform-sessions
+    direction: out
+    action: allow                   # allow | hold | deny
+    content: findings               # findings (default) | transcript
+    access_groups: [platform]       # the widest audience allowed
+    redact: [PERSON]
+    notify: [person, admin]
+  - id: platform-notes
+    direction: out
+    match:
+      kind: [document]
+    action: allow
+    access_groups: [platform]
+  - id: incident-review
+    direction: out
+    match:
+      session: [3f2a7c1e-5b0d-4c7e-9a55-0d5b1f7f2c11]
+      kind: [session]
+    action: deny
+```
+
+**Rules.** `id`, `direction` and `action` are required. `match` takes `session`
+(session ids) and `kind` (`session`, `document`); the fields combine with AND, a
+field's values with OR, and a rule with no `match` applies to everything its
+action covers. `content` and `access_groups` belong on an `allow`: an org
+`allow` must list `access_groups`, and a personal policy cannot. `redact` adds
+entity types to the baseline redaction and never removes any.
+
+**The decision.**
+
+- Neither side permits anything by default. The org needs an `allow` rule. The
+  person needs one too, or their explicit consent to that one share.
+- The strictest rule wins, `deny`, then `hold`, then `allow`, whatever the
+  order in the file. Explicit consent does not get past the person's own `deny`
+  or `hold`, and a `hold` alone permits nothing.
+- An `allow` covers documents only with `kind: [document]`. A `deny` or `hold`
+  without `kind` covers both.
+- A fact that is not known is not a mismatch: a `deny` or `hold` that depends on
+  it applies, and an `allow` does not. A document never has a session, so a
+  `deny` that names a `session` also refuses every document unless it says
+  `kind: [session]`, as above.
+- The audience needs at least one access group and is never public. It must
+  fit inside the `access_groups` of every org `allow` that applies, and of every
+  non-public source the share used. A wider one is refused, not trimmed. A
+  source that cannot be found refuses the share, and so does a session whose
+  sources were not recorded.
+- A missing, invalid, stale or unreadable policy on either side shares nothing,
+  and the refusal names which.
+
+**What the loader refuses.** Unknown keys, any other `version`, a setting left
+empty, a setting with no effect where it is written, a repeated rule `id`, YAML
+aliases, and anything but a regular, non-symlink file. The matchers `repo`,
+`workflow` and `topic`, the action `require` and `direction: in` are part of the
+design but not of this version, and a policy that uses one is refused rather
+than read without it. Errors give the file, line and setting, never the file's
+own text.
+
+`policy_version` is a hash of what the policy says: layout, comments, line
+endings and the order of keys, rules and list values do not change it. A rule is
+referred to as `<layer>:<rule id>`, such as `org:platform-sessions`.
+
 ## Artifacts
 
 `stel compile` writes the manifest; `run` and `build` write the manifest and
@@ -8370,7 +8449,7 @@ source mix.
 ```
 src/stel/
 ├── cli.py                 # click: init/seed/compile/graph/run/test/show/clean/source freshness/emit-dbt-sources
-├── config/                # pydantic models for project/source/model/profile + loader
+├── config/                # pydantic models for project/source/model/profile/sharing policy + loader
 ├── profile.py             # profile discovery + resolution (warehouse + llm)
 ├── dag.py                 # graphlib-based DAG, selectors (+ name +, tag:foo), Mermaid render
 ├── adapters/              # warehouse adapters + adapter-owned incremental state
@@ -8381,6 +8460,7 @@ src/stel/
 ├── backends/              # json, markdown, pdf, html, email, llm
 ├── transforms/runner.py   # loads user Python transform modules + TransformContext
 ├── checks/                # schema tests + custom Python tests + severity
+├── sharing/               # decides whether a share is allowed (groundwork, nothing calls it)
 ├── synth/                 # synthetic data generators per shape
 └── templates/             # init scaffolds for {json,pdf,markdown,html,demo}
 ```

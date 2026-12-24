@@ -91,6 +91,11 @@ class YamlDocument:
             f"[{rendered_path}] {message}"
         )
 
+    def position_of(self, config_path: ConfigPath, error_type: str) -> SourcePosition:
+        """Where a problem is, for a caller that must not render the path: an
+        unknown key in it is the file's own text."""
+        return self._position_for(config_path, error_type)
+
     def _position_for(
         self, config_path: ConfigPath, error_type: str
     ) -> SourcePosition:

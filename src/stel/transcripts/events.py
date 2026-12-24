@@ -133,6 +133,10 @@ class ParsedSession:
     session_id: str
     # See `contract.TranscriptDocument.session_group_id`.
     session_group_id: str | None
+    # A Claude Code subagent's file, which lands as its own document; see
+    # `contract.TranscriptDocument.parent_session_id` for the parent.
+    is_subagent: bool
+    parent_session_id: str | None
     source_path: Path
     project_path: str | None
     git_branch: str | None

@@ -201,6 +201,24 @@ def test_a_missing_main_thread_is_reported_missing_not_replaced(landing: Path) -
     ]
 
 
+def test_a_claude_subagent_links_to_its_session_and_counts_as_it(landing: Path) -> None:
+    """The session's own document names no group (issue #1088)."""
+    touched: dict[str, Any] = {"files_touched": ["/work/app/a.py"]}
+    _land(landing, "main", **touched)
+    _land(landing, "main-agent-1", age=1, session_group_id="main", **touched)
+    payload = _payload(landing)
+    assert payload["threads"] == [{"session_group_id": "main", "main": 0, "threads": [1]}]
+    assert payload["files"] == []
+
+
+def test_an_older_codex_document_is_not_taken_for_the_main_thread(landing: Path) -> None:
+    """Before v1.4 a document named by the shared id held whichever thread was
+    converted last."""
+    _land(landing, "main", harness="codex")
+    _land(landing, "sub", age=1, harness="codex", session_group_id="main")
+    assert _payload(landing)["threads"][0]["main"] is None
+
+
 # --- what is never sent ------------------------------------------------------
 
 

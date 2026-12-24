@@ -26,7 +26,8 @@ uv run stel transcripts sync --out examples/agent_transcripts/fixtures/landing
 
 converts every settled session under `~/.claude/projects` and
 `~/.codex/sessions` (a file modified in the last five minutes is a live
-session and is skipped). In a real deployment the landing directory lives
+session and is skipped). Claude Code subagents are left out unless you add
+`--include-subagents`, which adds their documents to every model here. In a real deployment the landing directory lives
 outside the project — point the source at it with `external: true` — and a
 SessionEnd hook runs `stel transcripts convert <transcript> --out <landing>`
 per session.

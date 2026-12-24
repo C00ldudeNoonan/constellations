@@ -5167,21 +5167,46 @@ def transcripts() -> None:
     "fingerprint. Off by default, mirroring the query log's separate "
     "capture_query_text opt-in.",
 )
+@click.option(
+    "--include-subagents",
+    is_flag=True,
+    default=False,
+    help="Accept Claude Code subagent files (<session>/subagents/agent-*.jsonl), "
+    "each landed as its own document. "
+    "Off by default: every model reading the landing directory gains them.",
+)
 def transcripts_convert(
-    paths: tuple[Path, ...], out_dir: Path, capture_context_queries: bool
+    paths: tuple[Path, ...],
+    out_dir: Path,
+    capture_context_queries: bool,
+    include_subagents: bool,
 ) -> None:
     """Convert specific transcript files (assumed final, e.g. from a
     SessionEnd hook). The harness is detected per file."""
-    from .transcripts import InvalidSessionIdError, convert_file
+    from .transcripts import CopiedSubagentError, InvalidSessionIdError, convert_file
+    from .transcripts.claude_code import is_subagent_file
     from .transcripts.reading import TranscriptReadError
 
     for path in paths:
         try:
             landed = convert_file(
-                path, out_dir, capture_query=capture_context_queries
+                path,
+                out_dir,
+                capture_query=capture_context_queries,
+                include_subagents=include_subagents,
             )
-        except (InvalidSessionIdError, TranscriptReadError, OptionalDependencyError) as error:
+        except (
+            InvalidSessionIdError,
+            CopiedSubagentError,
+            TranscriptReadError,
+            OptionalDependencyError,
+        ) as error:
             raise click.ClickException(str(error)) from error
+        if landed is None and not include_subagents and is_subagent_file(path):
+            raise click.ClickException(
+                f"{path} is a Claude Code subagent's transcript. Pass "
+                "--include-subagents to land it as its own document."
+            )
         if landed is None:
             raise click.ClickException(
                 f"Not a recognized agent transcript with conversation: {path}"
@@ -5224,12 +5249,20 @@ def transcripts_convert(
     "fingerprint. Off by default, mirroring the query log's separate "
     "capture_query_text opt-in.",
 )
+@click.option(
+    "--include-subagents",
+    is_flag=True,
+    default=False,
+    help="Also land each Claude Code subagent as its own document. "
+    "Off by default: every model reading the landing directory gains them.",
+)
 def transcripts_sync(
     out_dir: Path,
     claude_dir: Path | None,
     codex_dir: Path | None,
     min_idle_seconds: float | None,
     capture_context_queries: bool,
+    include_subagents: bool,
 ) -> None:
     """Scan the harness directories and convert every settled transcript.
 
@@ -5253,6 +5286,7 @@ def transcripts_sync(
             else DEFAULT_MIN_IDLE_SECONDS
         ),
         capture_query=capture_context_queries,
+        include_subagents=include_subagents,
     )
     click.echo(f"wrote {len(result.written)} transcript document(s) to {out_dir}")
     if result.rejected:
@@ -5263,6 +5297,12 @@ def transcripts_sync(
         )
         for path in result.rejected:
             click.echo(f"  {path}", err=True)
+    if result.copied:
+        click.echo(
+            f"skipped {len(result.copied)} subagent transcript(s) copied from another "
+            "session; each is read under the session it ran in",
+            err=True,
+        )
     if result.unreadable:
         click.echo(
             f"could not read {len(result.unreadable)} transcript(s):", err=True

@@ -92,6 +92,7 @@ from stel.providers.deterministic import (
 from stel.providers.vertex import VertexEmbeddingProvider, VertexInferenceProvider
 from stel.providers.vllm import VLLMInferenceProvider
 from stel.retrieval import coordination, lancedb
+from stel.sharing.landing import LANDING_RELATION
 
 SRC_ROOT = pathlib.Path(stel.__file__).parent
 
@@ -419,6 +420,13 @@ _FROZEN_LITERALS: tuple[tuple[str, object, object, str], ...] = (
         "operator-set; when it stops resolving the principal is built with no "
         "policy claims rather than erroring",
     ),
+    (
+        "sharing.landing.LANDING_RELATION",
+        LANDING_RELATION,
+        "stel_shares",
+        "the group's `warehouse://` source names it and it holds every accepted "
+        "share, so under another name the group's shares would be gone",
+    ),
 )
 
 
@@ -529,7 +537,9 @@ _FINGERPRINT_GOLDENS: tuple[tuple[str, int, str], ...] = (
     ("stel-context-assembly-answer", 1, "0d42690d91105c8959d16fac6af19cfa"),
     ("stel-org-policy-server", 1, "17e34c030be95c799852f3a415ed119c"),
     ("stel-share-content", 1, "7f1c0bd52096bea8eee0e3ba0ec57ff6"),
+    ("stel-share-id", 1, "5e9295df54b1c25ee4c6e65ce464a970"),
     ("stel-share-original", 1, "bf7dfdc635257c5e35a6987d83e0f125"),
+    ("stel-share-review", 1, "95f16d1e456bf3956069fe26e14d4137"),
     ("stel-sharing-policy", 1, "99273d9fe08fb20bff1112e8ec076adf"),
     ("stel-summary-page", 1, "9ec423f5c63e427b261cb0b64d817a16"),
     ("stel-summary-page-document", 1, "4507c7af8aab77262cd529e213224e54"),

@@ -554,6 +554,7 @@ stel share propose NOTE --access-group G [--org-policy PATH] [--source ID] [--ti
 stel share send NOTE --output FILE [--org-policy PATH] [--release-hold]  # after the hold: check again, write the submission file
 stel share status                                        # what you proposed and shared, and whether each note changed
 stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared
+stel intake FILE --from SUBJECT --target T [--accept HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
@@ -8107,11 +8108,10 @@ What it does and does not do:
 
 `stel share` proposes a note from a
 [personal project](#a-personal-project-keeps-its-data-local) to a group. The
-result is one JSON file that you hand over. stel sends nothing itself.
-
-**The group's side is not built yet.** stel has no command that reads the file
-into a group's project, so today the person who receives it can only read it.
-The design is [ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md).
+result is one JSON file that you hand over. stel sends nothing itself. Whoever
+runs the group's project checks it with
+[`stel intake`](#accept-a-share-into-a-group). The design is
+[ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md).
 
 You need the `pii` extra with its spaCy model, a
 [`sharing.yml`](#sharing-policy) in your project, and the group's own policy
@@ -8161,8 +8161,8 @@ is redacted differently than before. Propose it again to go on. Each new
 proposal waits 24 hours. A `hold` rule needs `--release-hold` as well.
 
 **`--source ID`** declares a group record you used, by its context id. This
-machine does not check it. The group is to check, on arrival, that everyone who
-may read the share can also read that record. With none declared, nothing checks
+machine does not check it. The group checks, on arrival, that everyone who may
+read the share can also read that record. With none declared, nothing checks
 it.
 
 **`stel share status`** lists your shares, when each hold ends, and whether the
@@ -8195,8 +8195,9 @@ two places:
    target, asked with your token. This needs the `mcp` extra. The group learns that
    you asked, and nothing about the note.
 
-The dry run's `Org policy:` line says which was used. Either way the group is to
-check the share against its own policy on arrival, and that verdict stands.
+The dry run's `Org policy:` line says which was used. Either way the group
+[checks the share against its own policy](#accept-a-share-into-a-group) on
+arrival, and that verdict stands.
 
 The server is asked every time, so a changed rule applies as soon as it serves
 it. stel keeps
@@ -8223,10 +8224,89 @@ policy also deletes it.
 A clock that was set back by less than the copy's age makes the copy look
 younger than it is. The group's check on arrival is what catches that.
 
+## Accept a share into a group
+
+`stel intake` is the group's side of [`stel share`](#share-a-note-with-a-group).
+Run it in the group's project, with the group's own warehouse credential.
+
+```bash
+# 1. Review: shows exactly what would land, and a hash. Writes nothing.
+stel intake retries.json --from ana --target prod
+
+# 2. Accept exactly that.
+stel intake retries.json --from ana --target prod --accept HASH
+```
+
+You need the `pii` extra with its spaCy model, and a
+[`sharing.yml`](#sharing-policy) in the group's project with an `allow` for
+`kind: [document]`. A personal project is refused.
+
+**You vouch for the sender.** `--from` is their subject, as in the group's
+[grants](mcp.md), and it becomes the owner. Nothing in the file can set it: a
+file that names an owner is refused. The row records that an operator, not a
+token, verified it.
+
+**Read the text as untrusted.** It will reach other people's agents, and it can
+hold instructions meant for them, or for an agent running this command for you.
+Hidden characters are shown as escapes. Errors never quote the file.
+
+**What is checked.**
+
+- The file: a regular file and not a link, at most 2 MiB, with no unknown or
+  repeated key, up to 256 KiB of title and body, and a content hash that matches.
+- Redaction, again. The title and body are redacted under the group's policy, and
+  what lands is the result. If redaction cannot run, the file is refused.
+- The group's `sharing.yml` as it is now, whatever the sender's copy said.
+- Each record the sender declared as a source. It has to be behind one of this
+  project's search indexes, and everyone in the audience must be able to read it
+  by their groups alone. With none declared, only you check this.
+- The time. A file older than what has landed is refused, so an old one cannot
+  bring back an earlier version. So is one dated over an hour ahead.
+
+**Not checked: revoked content.** stel does not record what was revoked or
+withdrawn, so a withdrawn share can be accepted again from its old file. The
+output says so each time. Delete files you have dealt with.
+
+**`--accept HASH`** covers the text, the audience, the declared sources, the
+sender and the policy version. If any of them changed since the review, it is
+refused and you read it again. Accepting also releases an org `hold`, which the
+review shows as `On hold`. Accepting the same file twice changes nothing.
+
+**A withdrawal file** goes through the same two steps. It removes the row only if
+the person named by `--from` owns it. There is nothing to approve, so process it
+soon: the group keeps the text until you do.
+
+**Where it lands.** One row per share in `stel_shares`, in the target's schema,
+keyed on `share_id`. Only `stel intake` should write to it. `policy_ref` names
+every org rule that allows the share, separated by commas, and `accepted_by` is
+`STEL_INTAKE_ACTOR` or the OS user. That name tells operators apart and does not
+authenticate them. Nothing is published until the project reads the relation:
+
+```yaml
+sources:
+  - name: shares
+    path: warehouse://stel_shares
+    key_column: share_id
+```
+
+stel has no ready-made models for the next step yet. Whoever writes them must
+check each row against the current policy on every build, as
+[ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md)
+describes.
+
+**Warehouses.** DuckDB is tested with real files. MotherDuck uses the same
+adapter, but nothing keeps two writers apart there, so run one `stel intake` at a
+time. BigQuery is supported and its writes are tested only against a fake client;
+it has no null array, so a share with no declared sources reads back with an
+empty `source_context_ids`. Snowflake is refused: its adapter cannot write yet.
+
+Like `stel share`, this is a command and not an MCP tool.
+
 ## Sharing policy
 
 A `sharing.yml` decides what may leave a personal project for a group.
-[`stel share`](#share-a-note-with-a-group) reads it for notes. Agent sessions
+[`stel share`](#share-a-note-with-a-group) and
+[`stel intake`](#accept-a-share-into-a-group) read it for notes. Agent sessions
 cannot be shared yet, so rules about them have no effect today, except that a
 `deny` or `hold` that names a session also covers notes (see "The decision").
 
@@ -8646,7 +8726,7 @@ src/stel/
 ├── backends/              # json, markdown, pdf, html, email, llm
 ├── transforms/runner.py   # loads user Python transform modules + TransformContext
 ├── checks/                # schema tests + custom Python tests + severity
-├── sharing/               # `stel share`: the policy decision, redaction, the submission file, the ledger
+├── sharing/               # `stel share` and `stel intake`: the policy decision, redaction, the share file, the landed row
 ├── synth/                 # synthetic data generators per shape
 └── templates/             # init scaffolds for {json,pdf,markdown,html,demo}
 ```

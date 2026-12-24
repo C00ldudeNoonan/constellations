@@ -46,7 +46,6 @@ from tests.support_share import (
     assert_refused,
     install_clock,
     line_of,
-    save_blank_pipeline,
     shown_hash,
 )
 
@@ -97,11 +96,6 @@ class Upstreamed:
         assert "| # Retry budgets" in result.output
         for secret in (SENTINEL, GROUP_TOKEN, TOKEN_ENV):
             assert secret not in result.output
-
-
-@pytest.fixture(scope="session")
-def blank_pipeline(tmp_path_factory: pytest.TempPathFactory) -> str:
-    return save_blank_pipeline(tmp_path_factory.mktemp("spacy"))
 
 
 @pytest.fixture

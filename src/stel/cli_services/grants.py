@@ -46,7 +46,7 @@ from ..adapters import create_adapter
 from ..adapters.base import WarehouseCapability
 from ..append_log import audit_relation_for, write_audit_rows
 from ..config import load_project
-from ..env import GRANTS_ACTOR_ENV, read_env
+from ..env import GRANTS_ACTOR_ENV, actor_name
 from ..mcp_server.grants import (
     ATTRIBUTE_COLUMN,
     OPERATOR_BETWEEN,
@@ -185,31 +185,6 @@ def _ref(adapter: WarehouseAdapter, relation: str) -> str:
     return f"{adapter.schema_ref}.{adapter.quote_ident(relation)}"
 
 
-def _actor() -> str:
-    """Who to record as having made a change (issue #580).
-
-    `STEL_GRANTS_ACTOR` first, so a provisioning job can name itself rather
-    than logging whatever OS user its runner happens to use. Otherwise the OS
-    user, which `getuser` can fail to determine at all on a host with no
-    passwd entry and no environment -- unknown is a better record than a
-    crash, and a failed audit lookup must not be the thing that stops a
-    revocation.
-
-    Advisory in every case, and the docs say so: anyone who can run this
-    command can set the variable. It distinguishes actors, it does not
-    authenticate them.
-    """
-    named = read_env(GRANTS_ACTOR_ENV)
-    if named and named.strip():
-        return named.strip()
-    try:
-        import getpass
-
-        return getpass.getuser()
-    except Exception:
-        return "unknown"
-
-
 def _audit(
     adapter: WarehouseAdapter,
     *,
@@ -242,7 +217,7 @@ def _audit(
                 "attribute": attribute,
                 "value": value,
                 "rows_affected": rows_affected,
-                "actor": _actor(),
+                "actor": actor_name(GRANTS_ACTOR_ENV),
                 "profile_target": target,
             }
         ],

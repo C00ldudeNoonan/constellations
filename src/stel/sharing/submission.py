@@ -8,10 +8,19 @@ policy verdict: the group decides those itself.
 """
 from __future__ import annotations
 
+import json
 import unicodedata
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from ..config.sharing import AccessGroup
 from ..hashing import canonical_fingerprint
@@ -22,6 +31,10 @@ WITHDRAWAL_VERSION = "share_withdrawal/v1"
 # Title and body together, as UTF-8. ADR-0087's starting point, not a
 # measurement. Text over it is refused, never cut.
 MAX_TEXT_BYTES = 256 * 1024
+# The whole file, checked before it is parsed. JSON writes a control character
+# as six bytes, so a file `stel share` wrote can be six times its text.
+MAX_FILE_BYTES = 2 * 1024 * 1024
+_MAX_PROBLEMS_SHOWN = 10
 
 # Frozen: a person accepts this hash and the group compares it, so a changed
 # domain orphans every share in flight. Pinned in tests/test_frozen_names.py.
@@ -112,6 +125,61 @@ class ShareSubmission(_ShareFile):
 
 class ShareWithdrawal(_ShareFile):
     version: Literal["share_withdrawal/v1"] = WITHDRAWAL_VERSION
+
+
+class ShareFileError(Exception):
+    """A share file that cannot be used. The message never quotes the file."""
+
+
+class _RepeatedKey(ValueError):
+    pass
+
+
+def parse_share_file(data: bytes) -> ShareSubmission | ShareWithdrawal:
+    """Read either kind of file, from someone who is not trusted."""
+    if len(data) > MAX_FILE_BYTES:
+        raise ShareFileError(f"the file is larger than {MAX_FILE_BYTES:,} bytes")
+    try:
+        document = json.loads(data.decode("utf-8"), object_pairs_hook=_without_repeated_keys)
+    except _RepeatedKey:
+        raise ShareFileError("a key appears twice in it") from None
+    except (ValueError, RecursionError):
+        raise ShareFileError("it is not valid JSON") from None
+    version = document.get("version") if isinstance(document, dict) else None
+    model: type[ShareSubmission | ShareWithdrawal]
+    if version == SUBMISSION_VERSION:
+        model = ShareSubmission
+    elif version == WITHDRAWAL_VERSION:
+        model = ShareWithdrawal
+    else:
+        raise ShareFileError(
+            f"its `version` must be {SUBMISSION_VERSION} or {WITHDRAWAL_VERSION}, the only "
+            "ones this stel reads"
+        )
+    try:
+        return model.model_validate_json(data)
+    except ValidationError as error:
+        problems = dict.fromkeys(_file_problem(detail) for detail in error.errors(
+            include_url=False, include_context=False, include_input=False
+        ))
+        raise ShareFileError("; ".join(list(problems)[:_MAX_PROBLEMS_SHOWN])) from None
+
+
+def _without_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # JSON readers disagree on which of the two counts.
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise _RepeatedKey
+    return document
+
+
+def _file_problem(detail: Any) -> str:
+    if detail["type"] == "extra_forbidden":
+        # The key is the sender's text. An owner or `authorization_resolved`
+        # ends here: the group decides those.
+        return "it has a key that this kind of file does not have"
+    path = ".".join(str(part) for part in detail["loc"])
+    return f"`{path}`: {detail['msg']}" if path else detail["msg"]
 
 
 # Shown as escapes: control, format (bidirectional overrides, zero-width),

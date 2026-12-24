@@ -189,6 +189,9 @@ class LayerVerdict:
     # The rules behind `outcome`. Empty for an `allow` that rests on explicit
     # consent alone.
     policy_refs: tuple[str, ...]
+    # The `allow` rules that permit the share, also when a `hold` is the
+    # outcome. The group records them beside what it lands.
+    allowed_by: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -221,7 +224,7 @@ def evaluate_share(
     _require_layer(org, "org")
 
     if isinstance(person, PersonPolicyNotHeld):
-        person_side = _Side(LayerVerdict("not_checked", None, ()))
+        person_side = _Side(LayerVerdict("not_checked", None, (), ()))
     else:
         person_side = _evaluate_side(facts, person, "person", consented=facts.explicit_consent)
     org_side = _evaluate_side(facts, org, "org", consented=False)
@@ -284,7 +287,7 @@ def _evaluate_side(
 ) -> _Side:
     if isinstance(policy, PolicyUnavailable):
         code = _UNAVAILABLE_CODES[policy.problem]
-        return _Side(LayerVerdict("unknown", None, ()), (Refusal(code, layer, ()),))
+        return _Side(LayerVerdict("unknown", None, (), ()), (Refusal(code, layer, ()),))
 
     matches = [(rule, _match(rule, facts)) for rule in policy.rules]
     applicable = tuple(rule for rule, match in matches if match is not _Match.NO)
@@ -302,17 +305,17 @@ def _evaluate_side(
 
     refusals: tuple[Refusal, ...] = ()
     if denies:
-        verdict = LayerVerdict("deny", policy.policy_version, denies)
+        verdict = LayerVerdict("deny", policy.policy_version, denies, ())
         refusals = (Refusal("denied_by_rule", layer, denies),)
     elif not allows and not consented:
         # Before `hold`: a rule that delays a share does not permit it.
-        verdict = LayerVerdict("no_allow", policy.policy_version, ())
+        verdict = LayerVerdict("no_allow", policy.policy_version, (), ())
         code: RefusalCode = "no_consent" if layer == "person" else "no_permission"
         refusals = (Refusal(code, layer, ()),)
     elif holds:
-        verdict = LayerVerdict("hold", policy.policy_version, holds)
+        verdict = LayerVerdict("hold", policy.policy_version, holds, allows)
     else:
-        verdict = LayerVerdict("allow", policy.policy_version, allows)
+        verdict = LayerVerdict("allow", policy.policy_version, allows, allows)
     return _Side(verdict, refusals, applicable, _audience_limit(applicable))
 
 

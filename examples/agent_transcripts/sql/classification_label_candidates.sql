@@ -14,6 +14,9 @@ SELECT
   -- it is the agent's own best claim about what it was answering from. A
   -- reviewer confirms it; nothing here decides.
   json_extract_string(i.candidate_context_ids, '$[0]') AS context_id,
+  -- Which index that id came from: `personal` or `group` after a merged
+  -- search, `unknown` from a one-store server, null before transcript/v1.2.
+  json_extract_string(i.candidate_context_scopes, '$[0]') AS context_scope,
   d.corrected_label AS expected_label,
   i.observed_at
 FROM {{ ref('drafted_corrections') }} AS d

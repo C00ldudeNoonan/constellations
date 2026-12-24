@@ -46,3 +46,4 @@ examples/**/target/
 /site/
 /site-src/
 /mkdocs.site.yml
+/pages/

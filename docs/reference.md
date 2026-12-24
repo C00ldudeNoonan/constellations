@@ -103,6 +103,7 @@ The core install stays lean. Add only the feature groups a project uses:
 | `vertex` | Google Vertex AI text embeddings (`google-genai`) |
 | `lancedb` | Local LanceDB search-index publication and queries (the `duckdb` search store needs no extra) |
 | [`mcp`](mcp.md) | Read-only governed context server over MCP (stdio or HTTP), on FastMCP; includes the [FastMCP Gateway entrypoint](mcp.md#deploying-to-the-fastmcp-gateway) |
+| `zstd` | Reading compressed Codex rollouts (`.jsonl.zst`) in [agent transcripts](#agent-transcripts), on Python before 3.14 (`backports-zstd`); 3.14's standard library needs no extra |
 | `all` | Every optional feature above |
 
 For example, `uv add 'stel[pdf,text]'` installs PDF and text processing,
@@ -7591,6 +7592,27 @@ stel transcripts convert <transcript.jsonl> --out <landing-dir>   # e.g. from a 
 stel transcripts sync --out <landing-dir>                          # scan ~/.claude/projects and ~/.codex/sessions
 ```
 
+**What `sync` reads** (issue #1045). Under the Claude Code directory, each
+`<project>/<session>.jsonl`. Under the Codex directory, at any depth, both
+`*.jsonl` and `*.jsonl.zst`: current Codex releases write their rollouts
+zstd-compressed. Claude Code writes plain JSONL only, so its `.zst` files are
+not looked for. Discovery follows no symlink or Windows junction, to a file or
+a directory; a linked entry is skipped. `convert` reads either form of a file
+it is given.
+
+A compressed rollout converts to the same document as the plain file it
+decompresses to; only `source_path` differs. It is read as a stream, never
+decompressed whole, and refused once it decompresses past 256 MiB or holds a
+line longer than 16 MiB (the largest real rollout seen was under 9 MB), so a
+few kilobytes of zstd cannot cost gigabytes. A refused, corrupt or truncated
+`.zst` is skipped and named on stderr with a fixed reason (`decompresses to
+more than 256 MiB`, `has a line longer than 16 MiB`, `is not a valid zstd
+stream`, `is not UTF-8 text`), never a line of its content; the other
+sessions still convert and the command exits 0. On Python before 3.14,
+reading `.zst` needs the `zstd` extra (`pip install 'stel[zstd]'`); without
+it `sync` converts everything else and reports how many compressed rollouts
+it left unread, with that command, and `convert` of a `.zst` stops with it.
+
 Reduction is the contract, not a tuning knob: user prompts (truncated beyond
 4,000 characters — pasted bulk content does not land whole) and assistant
 prose are kept; thinking blocks, tool result bodies, and tool argument values
@@ -7780,6 +7802,37 @@ promotion reconciles it against the target's `id_field` rather than assuming).
 `returned_not_cited` is **not** a negative: an agent may use a chunk without
 naming its id. `zero_result` is the one honest negative. Failed calls
 contribute nothing at all.
+
+Each row also carries `scope`, the transcript's label for the hit: `personal`
+or `group` after a search on a personal server that merged the group's hits
+into its own (`group_model`, ADR-0082), `unknown` from a server with no
+`mcp-upstream`, and null where nothing was recorded (a `zero_result` row, or a
+document older than `transcript/v1.2`). `context_model` is the call's `model`,
+which names the personal side only, so a hit gets it only when it is certainly
+that index's:
+
+| `scope` | `context_model` |
+|---|---|
+| `personal`, or null | the call's `model` |
+| `unknown`, and no hit of the call is labelled | the call's `model`: an unlabelled server reads one store |
+| `group` | null |
+| `unknown` beside a labelled hit | null: it could be either side |
+
+Group hits are kept as rows so a reviewer sees everything that came back, but
+with no model: the group model a merged search asked is not in the transcript,
+and a `scope: group` search, whose `model` *is* the group's, looks the same
+from it. For the same reason a merged search whose personal side matched
+nothing writes **no** `zero_result` for the personal model: the group answered,
+and the call cannot be told from a `scope: group` one, where that negative
+would be false. `candidate_id` includes the scope, so an id both sides returned
+is two rows on two keys; an id repeated within one side is one row.
+`stel promote` drafts from the rows of one context model, so a row with none
+never reaches a golden set.
+
+`stel.transcripts.transforms.correction_inputs` lists the same scopes beside
+its ids: `candidate_context_scopes` is a JSON array aligned with
+`candidate_context_ids`, and an id both sides returned is listed once per
+side.
 
 These are candidates, never goldens: nothing here is read by
 `retrieval_tests:` or `eval:`, and nothing promotes itself at any confidence

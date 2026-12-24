@@ -10,7 +10,7 @@ site_name: stel
 site_description: >-
   Tested, governed context for AI agents, built from your own documents:
   declarative pipelines from files to search indexes served over MCP.
-site_url: https://c00ldudenoonan.github.io/constellations/
+site_url: https://stel-docs.vercel.app/
 repo_url: https://github.com/C00ldudeNoonan/constellations
 repo_name: C00ldudeNoonan/constellations
 copyright: MIT licensed

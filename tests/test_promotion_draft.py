@@ -206,6 +206,22 @@ def test_a_context_model_filter_draws_from_one_index() -> None:
     assert "Context model: release_search" in render_golden_set(draft)
 
 
+def test_a_row_attributed_to_no_model_never_joins_a_draft() -> None:
+    """A group hit from a merged personal search carries no `context_model`
+    (#1043). The one-model guard ignores empty names, so without this the
+    group's cited id would join the personal model's golden set and read as
+    missed recall against an index that never held it."""
+    draft = _draft(
+        [
+            _row(context_model="context_search", context_id="ctx-1"),
+            _row(context_model="", context_id="group-ctx"),
+        ]
+    )
+
+    assert draft.context_model == "context_search"
+    assert draft.golden_set.queries[0].relevant_ids == ("ctx-1",)
+
+
 def test_filtering_to_a_model_with_no_candidates_is_an_error() -> None:
     with pytest.raises(PromotionError, match="No candidate judgments for"):
         draft_golden_set(

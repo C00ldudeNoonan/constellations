@@ -36,7 +36,8 @@ group that only the docs workflow syncs. The Markdown stays as it is.
   becomes a GitHub URL.
 
 The build is strict, so a link broken on the site is broken on GitHub too, and
-it fails the PR. A push to `master` deploys to GitHub Pages.
+it fails the PR. A push to `master` deploys to GitHub Pages (Vercel since
+#1042: see the amendments).
 
 ## Alternatives considered
 
@@ -198,3 +199,13 @@ Amendments.)
   then build strictly from the docs group alone. Vercel serves from its
   domain's root, so its build takes its own `site_url`. With GitHub Pages'
   `/constellations/` prefix, every asset link on the 404 page would miss.
+- **#1042 (ALE-1203): Vercel is the canonical host, and Pages only
+  redirects.** `site_url`, the README, CONTRIBUTING and the PyPI project URLs
+  name https://stel-docs.vercel.app/. Switching Pages off was the
+  alternative, but it would break every link already out there, including the
+  released package's PyPI page until the next release. Instead the docs
+  workflow keeps deploying to Pages, but publishes what
+  `scripts/docs_redirects.py` writes from the build. That is one stub per
+  page, sending the reader to the same path on Vercel with its `#anchor`
+  (canonical link, meta refresh, `noindex`), plus a 404 page that maps any
+  other `/constellations/...` path the same way.

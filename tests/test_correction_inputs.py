@@ -18,6 +18,7 @@ from typing import Any, cast
 import polars as pl
 import pytest
 
+from stel.transcripts.contract import ContextScope
 from stel.transcripts.convert import build_document
 from stel.transcripts.events import (
     AssistantProse,
@@ -38,7 +39,12 @@ class _Ctx:
         self.options = options
 
 
-def _search(*, returned: tuple[str, ...], error_code: str | None = None) -> ToolCall:
+def _search(
+    *,
+    returned: tuple[str, ...],
+    error_code: str | None = None,
+    scopes: tuple[ContextScope, ...] | None = None,
+) -> ToolCall:
     return ToolCall(
         name="mcp__stel-context__search_context",
         args_fingerprint="a" * 32,
@@ -55,7 +61,9 @@ def _search(*, returned: tuple[str, ...], error_code: str | None = None) -> Tool
             cited_context_ids=(),
             zero_results=not returned,
             error_code=error_code,
-            returned_context_scopes=("unknown",) * len(returned),
+            returned_context_scopes=(
+                ("unknown",) * len(returned) if scopes is None else scopes
+            ),
             returned_chunk_scopes=(),
             ids_status="complete",
         ),
@@ -240,3 +248,41 @@ def test_list_columns_survive_a_json_scalarizing_backend() -> None:
 
     assert rows.height == 1
     assert json.loads(rows["candidate_context_ids"][0]) == ["ctx-1", "ctx-2"]
+
+
+def test_each_candidate_id_carries_the_scope_it_came_back_from() -> None:
+    """A merged search returns personal and group hits together (#1043). A
+    correction keyed to a group id cannot be checked against the personal
+    index, so each id carries its side, and an id both sides returned is listed
+    once per side rather than collapsed onto one of them."""
+    session = _corrected_session(
+        search=_search(
+            returned=("ctx-1", "ctx-1", "ctx-2"),
+            scopes=("personal", "group", "group"),
+        )
+    )
+
+    rows = _rows(session)
+
+    assert json.loads(rows["candidate_context_ids"][0]) == ["ctx-1", "ctx-1", "ctx-2"]
+    assert json.loads(rows["candidate_context_scopes"][0]) == [
+        "personal",
+        "group",
+        "group",
+    ]
+
+
+def test_a_document_without_scopes_lists_them_as_unrecorded() -> None:
+    """Before transcript/v1.2 no scope was recorded: null, never a guess."""
+    document = build_document(_corrected_session())
+    assert document is not None
+    payload = document.model_dump(mode="json")
+    payload["document_id"] = "doc-1"
+    for exchange in payload["exchanges"]:
+        for call in exchange["context_calls"] or []:
+            call.pop("returned_context_scopes")
+    ctx = cast(Any, _Ctx(transcripts="raw_transcripts"))
+
+    rows = correction_inputs.run({"raw_transcripts": pl.DataFrame([payload])}, ctx)
+
+    assert json.loads(rows["candidate_context_scopes"][0]) == [None, None]

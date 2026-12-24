@@ -1,7 +1,8 @@
 """Parser for Codex CLI session rollouts (issue #360).
 
 Format: one JSON object per line under
-`~/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-*.jsonl`, each an envelope of
+`~/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-*.jsonl` (or `.jsonl.zst`, which
+`reading.py` decompresses), each an envelope of
 `{timestamp, type, payload}`. Conversation lives in `response_item` payloads
 (`message`, `custom_tool_call`/`function_call` and their `_output` twins);
 `session_meta` carries the session identity. Everything else — `event_msg`
@@ -43,6 +44,7 @@ from .events import (
     parse_timestamp,
     workflow_name,
 )
+from .reading import open_transcript
 from .repository import repository_from_remote
 
 HARNESS: Harness = "codex"
@@ -161,7 +163,7 @@ def _inserted(
 
 def _payload_lines(path: Path) -> list[tuple[str, Any, dict[str, Any]]]:
     lines: list[tuple[str, Any, dict[str, Any]]] = []
-    with path.open(encoding="utf-8") as handle:
+    with open_transcript(path) as handle:
         for line in handle:
             line = line.strip()
             if not line:

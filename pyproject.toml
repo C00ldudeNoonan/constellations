@@ -45,8 +45,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://c00ldudenoonan.github.io/constellations/"
-Documentation = "https://c00ldudenoonan.github.io/constellations/reference/"
+Homepage = "https://stel-docs.vercel.app/"
+Documentation = "https://stel-docs.vercel.app/reference/"
 Source = "https://github.com/C00ldudeNoonan/constellations"
 Changelog = "https://github.com/C00ldudeNoonan/constellations/blob/master/CHANGELOG.md"
 Issues = "https://github.com/C00ldudeNoonan/constellations/issues"
@@ -109,6 +109,10 @@ rdf = ["rdflib>=7.1"]
 # Graphiti graph export and load (`stel graph-export --format graphiti`, `stel graph-load`,
 # ALE-603). graphiti-core 0.31 imports httpx without declaring it, so it is named here.
 graphiti = ["graphiti-core>=0.31.2", "httpx>=0.27", "certifi>=2026.10.19"]
+# Codex writes its session rollouts zstd-compressed (`rollout-*.jsonl.zst`,
+# ALE-1204). Python 3.14's standard library reads them (`compression.zstd`);
+# earlier interpreters need its backport, which has the same API.
+zstd = ["backports-zstd>=1.9.0; python_version < '3.14'"]
 all = [
     "anthropic>=0.103.1",
     "anyio>=4.14.2",
@@ -140,6 +144,7 @@ all = [
     "rdflib>=7.1",
     "graphiti-core>=0.31.2",
     "httpx>=0.27",
+    "backports-zstd>=1.9.0; python_version < '3.14'",
 ]
 
 [project.scripts]

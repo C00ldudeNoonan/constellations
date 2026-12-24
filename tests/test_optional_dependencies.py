@@ -20,6 +20,7 @@ from stel.backends import html_backend, options, pdf_backend
 from stel.cli import cli
 from stel.optional_dependencies import OptionalDependencyError
 from stel.text import encoding, language, nlp, pii, tokens
+from stel.transcripts import reading
 
 
 def _reset_optional_caches() -> None:
@@ -57,6 +58,14 @@ def _reset_optional_caches() -> None:
             "tiktoken",
             "text",
             lambda: chunking._split_tokens("hello world", 10, 0, "cl100k_base"),
+        ),
+        pytest.param(
+            "backports.zstd",
+            "zstd",
+            reading.zstd_module,
+            marks=pytest.mark.skipif(
+                sys.version_info >= (3, 14), reason="the standard library reads zstd"
+            ),
         ),
     ],
 )

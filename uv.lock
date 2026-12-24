@@ -3062,7 +3062,7 @@ wheels = [
 
 [[package]]
 name = "stel"
-version = "0.34.0"
+version = "0.35.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
@@ -3281,8 +3281,8 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'all'", specifier = ">=2.15.0" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'mcp'", specifier = ">=2.15.0" },
-    { name = "pypdf", marker = "extra == 'all'", specifier = ">=6.21.1" },
-    { name = "pypdf", marker = "extra == 'pdf'", specifier = ">=6.21.1" },
+    { name = "pypdf", marker = "extra == 'all'", specifier = ">=7.2.0" },
+    { name = "pypdf", marker = "extra == 'pdf'", specifier = ">=7.2.0" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "rdflib", marker = "extra == 'all'", specifier = ">=7.1" },
     { name = "rdflib", marker = "extra == 'rdf'", specifier = ">=7.1" },

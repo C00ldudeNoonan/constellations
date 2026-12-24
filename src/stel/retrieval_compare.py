@@ -14,6 +14,9 @@ model; this module only lines them up. Comparability is checked before any
 query runs: every model must carry the same tests, each on the same golden
 set, at the same cutoffs and granularity, or the comparison is meaningless
 and refused with both models named.
+
+A side may be a search group (ADR-0089): a group and the monolithic index it
+would replace are compared like any two variants, on document ids.
 """
 from __future__ import annotations
 
@@ -21,21 +24,26 @@ import hashlib
 import json
 import random
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .compiler import validate_project_contract
 from .config import load_project
-from .config.model import ModelConfig
 from .config.project import ProjectConfig
-from .dag import ProjectDAG, parse_ref
+from .dag import parse_ref
 from .profile import resolve_profile
 from .retrieval_eval import (
+    EvaluationTarget,
     RetrievalEvalError,
     RetrievalTestResult,
     evaluate_search_models,
+    evaluation_targets,
+    group_to_dict,
+    select_evaluation_targets,
 )
+from .retrieval_metrics import percentile
+from .search import DEFAULT_MAX_GROUP_FANOUT
 from .versioning import compute_model_code_version
 
 # A metric is unchanged when it differs by less than this; the means are
@@ -54,8 +62,11 @@ class Side:
     number back to a configuration."""
 
     model_name: str
-    code_version: str
+    #: None for a search group, which has no code of its own.
+    code_version: str | None
     result: RetrievalTestResult
+    #: A search group's members and the code version of each.
+    member_code_versions: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -131,8 +142,9 @@ def compare_retrieval_variants(
     bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
     bootstrap_samples: int = DEFAULT_BOOTSTRAP_SAMPLES,
     confidence_level: float = DEFAULT_CONFIDENCE_LEVEL,
+    max_group_fanout: int = DEFAULT_MAX_GROUP_FANOUT,
 ) -> RetrievalComparison:
-    """Evaluate every search model `compare` selects and line the results up
+    """Evaluate every search model and group `compare` selects and line the results up
     against `baseline` (the first selected model when None).
 
     Selection order is the order the models were named when every token of
@@ -141,13 +153,15 @@ def compare_retrieval_variants(
     _validate_bootstrap_options(bootstrap_seed, bootstrap_samples, confidence_level)
     project, sources, models = load_project(project_dir)
     dag = validate_project_contract(project, sources, models, project_dir)
-    resolved = resolve_profile(project, project_dir, target=target, profiles_dir=profiles_dir)
-    models_by_name = {model.name: model for model in models}
+    targets = evaluation_targets(project, models)
 
-    ordered = _ordered_selection(dag, compare)
+    # Every refusal below is decided from configuration, before the profile
+    # resolves a credential or the golden set is read.
+    selected = select_evaluation_targets(dag, project, select=compare, exclude=None)
+    ordered = _named_order(selected, compare)
     if len(ordered) < 2:
         raise RetrievalEvalError(
-            f"--compare needs at least two search models; '{compare}' selects "
+            f"--compare needs at least two search models or groups; '{compare}' selects "
             f"{len(ordered)}: {ordered}"
         )
     if baseline is not None:
@@ -156,33 +170,45 @@ def compare_retrieval_variants(
                 f"--baseline '{baseline}' is not among the compared models {ordered}"
             )
         ordered = [baseline, *(name for name in ordered if name != baseline)]
-    base_model = models_by_name[ordered[0]]
-    _require_evaluable(base_model)
+    base = targets[ordered[0]]
+    _require_evaluable(base)
     for name in ordered[1:]:
-        variant = models_by_name[name]
+        variant = targets[name]
         _require_evaluable(variant)
-        _require_comparable(base_model, variant)
+        _require_comparable(base, variant)
 
+    resolved = resolve_profile(project, project_dir, target=target, profiles_dir=profiles_dir)
     results = evaluate_search_models(
         project_dir,
+        project,
         models,
         resolved,
         selected=set(ordered),
         target=target,
         profiles_dir=profiles_dir,
+        max_group_fanout=max_group_fanout,
     )
-    code_versions = {
-        name: compute_model_code_version(
-            models_by_name[name], project, project_dir, resolved=resolved
-        )
-        for name in ordered
-    }
+
+    versions: dict[str, dict[str, str]] = {}
+    for name in ordered:
+        group = targets[name].group
+        versions[name] = {
+            scored: compute_model_code_version(
+                targets[scored].model, project, project_dir, resolved=resolved
+            )
+            for scored in ((name,) if group is None else group.members)
+        }
+
+    def side(name: str, result: RetrievalTestResult) -> Side:
+        if targets[name].group is None:
+            return Side(name, versions[name][name], result)
+        return Side(name, None, result, member_code_versions=versions[name])
+
     by_key = {(result.model_name, result.test_name): result for result in results}
 
     tests: list[TestComparison] = []
-    for test in base_model.retrieval_tests:
-        base_result = by_key[(base_model.name, test.name)]
-        base_side = Side(base_model.name, code_versions[base_model.name], base_result)
+    for test in base.tests:
+        base_result = by_key[(base.name, test.name)]
         variants: list[VariantComparison] = []
         for name in ordered[1:]:
             result = by_key[(name, test.name)]
@@ -196,7 +222,7 @@ def compare_retrieval_variants(
             )
             variants.append(
                 VariantComparison(
-                    side=Side(name, code_versions[name], result),
+                    side=side(name, result),
                     deltas=deltas,
                     delta_intervals=delta_intervals,
                     moved=moved,
@@ -209,7 +235,7 @@ def compare_retrieval_variants(
                 golden_set_hash=base_result.golden_set_hash,
                 granularity=base_result.granularity,
                 cutoffs=tuple(test.at),
-                baseline=base_side,
+                baseline=side(base.name, base_result),
                 variants=tuple(variants),
             )
         )
@@ -282,8 +308,8 @@ def paired_bootstrap_intervals(
         )
         tail = (1.0 - confidence_level) / 2.0
         intervals.setdefault(metric, {})[cutoff] = BootstrapInterval(
-            lower=_percentile(means, tail),
-            upper=_percentile(means, 1.0 - tail),
+            lower=percentile(means, tail),
+            upper=percentile(means, 1.0 - tail),
             queries=len(paired_deltas),
         )
     return intervals
@@ -295,41 +321,29 @@ def _metric_seed(seed: int, metric: str, cutoff: int) -> int:
     return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big")
 
 
-def _percentile(sorted_values: Sequence[float], percentile: float) -> float:
-    """Linear interpolation using the common (n - 1) percentile convention."""
-    position = percentile * (len(sorted_values) - 1)
-    lower_index = int(position)
-    upper_index = min(lower_index + 1, len(sorted_values) - 1)
-    fraction = position - lower_index
-    return sorted_values[lower_index] + fraction * (
-        sorted_values[upper_index] - sorted_values[lower_index]
-    )
-
-
-def _ordered_selection(dag: ProjectDAG, compare: str) -> list[str]:
-    selected = dag.select_models(select=compare)
+def _named_order(selected: set[str], compare: str) -> list[str]:
     tokens = compare.split()
     if all(token in selected for token in tokens):
         return list(dict.fromkeys(tokens))
     return sorted(selected)
 
 
-def _require_evaluable(model: ModelConfig) -> None:
-    if model.search is None:
+def _require_evaluable(item: EvaluationTarget) -> None:
+    if item.model.search is None:
         raise RetrievalEvalError(
-            f"--compare selected '{model.name}', which is not a search model"
+            f"--compare selected '{item.name}', which is not a search model"
         )
-    if not model.retrieval_tests:
+    if not item.tests:
         raise RetrievalEvalError(
-            f"--compare selected '{model.name}', which declares no retrieval_tests"
+            f"--compare selected '{item.name}', which declares no retrieval_tests"
         )
 
 
-def _require_comparable(base: ModelConfig, variant: ModelConfig) -> None:
+def _require_comparable(base: EvaluationTarget, variant: EvaluationTarget) -> None:
     """The same tests on the same ground truth, or the numbers are not
     comparable and the comparison is refused before a query runs."""
-    base_tests = {test.name: test for test in base.retrieval_tests}
-    variant_tests = {test.name: test for test in variant.retrieval_tests}
+    base_tests = {test.name: test for test in base.tests}
+    variant_tests = {test.name: test for test in variant.tests}
     if set(base_tests) != set(variant_tests):
         raise RetrievalEvalError(
             f"--compare: '{base.name}' declares retrieval_tests "
@@ -413,16 +427,25 @@ def _query_deltas(
 
 
 RETRIEVAL_COMPARE_FILENAME = "retrieval_compare.json"
-RETRIEVAL_COMPARE_ARTIFACT_VERSION = 2
+# 3: each side carries `latency_ms` and `group` (ADR-0089). A side may be a
+#    search group; then its `code_version` is null and each `group` member
+#    carries its own.
+RETRIEVAL_COMPARE_ARTIFACT_VERSION = 3
 
 
 def _side_dict(side: Side) -> dict[str, Any]:
     result = side.result
+    group = group_to_dict(result)
+    if group is not None:
+        for member in group["members"]:
+            member["code_version"] = side.member_code_versions.get(member["model"])
     return {
         "model": side.model_name,
         "code_version": side.code_version,
         "mode": result.mode,
         "status": result.status,
+        "latency_ms": result.latency_ms(),
+        "group": group,
         "aggregate": result.aggregate,
         "policy_violations": [
             {"query_id": v.query_id, "kind": v.kind, "ids": list(v.ids)}
@@ -532,6 +555,7 @@ def format_comparison(comparison: RetrievalComparison) -> list[str]:
                     row += f"{_variant_cell(variant, metric, cutoff):<{cell + 2}}"
                 lines.append(row.rstrip())
         lines.extend(_format_status_row(test, cell, label))
+        lines.extend(_format_search_rows(test, cell, label))
         for variant in test.variants:
             lines.extend(_format_movements(variant))
         lines.append("")
@@ -580,6 +604,39 @@ def _format_status_row(test: TestComparison, cell: int, label: int) -> list[str]
     for variant in test.variants:
         row += f"{variant.side.result.status:<{cell + 2}}"
     return [row.rstrip()]
+
+
+def _format_search_rows(test: TestComparison, cell: int, label: int) -> list[str]:
+    """How each side answered, which no metric row shows: per-query latency, a
+    group's fan-out, and the mode when the sides did not run the same one."""
+    results = [test.baseline.result, *(variant.side.result for variant in test.variants)]
+    rows: list[tuple[str, list[str]]] = []
+    latencies = [result.latency_ms() for result in results]
+    if any(latency is not None for latency in latencies):
+        rows += [
+            (
+                f"{name} ms",
+                ["-" if latency is None else f"{latency[name]:.1f}" for latency in latencies],
+            )
+            for name in ("p50", "p95")
+        ]
+    if any(result.group is not None for result in results):
+        rows.append(("members", [_fanout_cell(result) for result in results]))
+    if len({result.mode for result in results}) > 1:
+        rows.append(("mode", [result.mode for result in results]))
+    return [
+        (f"{name:<{label}}" + "".join(f"{value:<{cell + 2}}" for value in cells)).rstrip()
+        for name, cells in rows
+    ]
+
+
+def _fanout_cell(result: RetrievalTestResult) -> str:
+    fanout = result.fanout()
+    if result.group is None or fanout is None:
+        return "-"
+    fewest, most = fanout
+    searched = str(most) if fewest == most else f"{fewest}-{most}"
+    return f"{searched} of {len(result.group.members)}"
 
 
 def _format_movements(variant: VariantComparison) -> list[str]:

@@ -1981,17 +1981,6 @@ wheels = [
 ]
 
 [[package]]
-name = "presidio-anonymizer"
-version = "2.2.362"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "cryptography" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/17/01/1c3404e8da63a979ae951b8822576bc0e52ca3a46a624ac9439786990c6d/presidio_anonymizer-2.2.362-py3-none-any.whl", hash = "sha256:b2d81542cb797360d18506a1aa73ea0dfacc44abca15248c81dd062f582e6b2b", size = 36603, upload-time = "2026-03-15T12:40:38.651Z" },
-]
-
-[[package]]
 name = "proto-plus"
 version = "1.28.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3091,13 +3080,15 @@ all = [
     { name = "google-cloud-storage" },
     { name = "google-genai" },
     { name = "graphiti-core" },
+    { name = "httpcore2" },
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "lancedb" },
     { name = "langdetect" },
     { name = "mcp" },
+    { name = "mcp-types" },
     { name = "numpy" },
     { name = "presidio-analyzer" },
-    { name = "presidio-anonymizer" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pypdf" },
     { name = "rdflib" },
@@ -3106,6 +3097,7 @@ all = [
     { name = "snowflake-connector-python" },
     { name = "soupsieve" },
     { name = "spacy" },
+    { name = "starlette" },
     { name = "tiktoken" },
 ]
 anthropic = [
@@ -3147,9 +3139,12 @@ mcp = [
     { name = "certifi" },
     { name = "cryptography" },
     { name = "fastmcp-slim", extra = ["server"] },
-    { name = "httpx" },
+    { name = "httpcore2" },
+    { name = "httpx2" },
     { name = "mcp" },
+    { name = "mcp-types" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "starlette" },
 ]
 ml = [
     { name = "numpy" },
@@ -3164,9 +3159,7 @@ pdf = [
 ]
 pii = [
     { name = "certifi" },
-    { name = "cryptography" },
     { name = "presidio-analyzer" },
-    { name = "presidio-anonymizer" },
 ]
 rdf = [
     { name = "rdflib" },
@@ -3240,7 +3233,6 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'gcs'", specifier = ">=50.0.0" },
     { name = "cryptography", marker = "extra == 'gdrive'", specifier = ">=50.0.0" },
     { name = "cryptography", marker = "extra == 'mcp'", specifier = ">=50.0.0" },
-    { name = "cryptography", marker = "extra == 'pii'", specifier = ">=50.0.0" },
     { name = "cryptography", marker = "extra == 'snowflake'", specifier = ">=50.0.0" },
     { name = "cryptography", marker = "extra == 'vertex'", specifier = ">=50.0.0" },
     { name = "duckdb", specifier = ">=1.0" },
@@ -3260,9 +3252,12 @@ requires-dist = [
     { name = "google-genai", marker = "extra == 'vertex'", specifier = ">=1.28" },
     { name = "graphiti-core", marker = "extra == 'all'", specifier = ">=0.31.2" },
     { name = "graphiti-core", marker = "extra == 'graphiti'", specifier = ">=0.31.2" },
+    { name = "httpcore2", marker = "extra == 'all'", specifier = ">=2.10.0" },
+    { name = "httpcore2", marker = "extra == 'mcp'", specifier = ">=2.10.0" },
     { name = "httpx", marker = "extra == 'all'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'graphiti'", specifier = ">=0.27" },
-    { name = "httpx", marker = "extra == 'mcp'", specifier = ">=0.27" },
+    { name = "httpx2", marker = "extra == 'all'", specifier = ">=2.10.0" },
+    { name = "httpx2", marker = "extra == 'mcp'", specifier = ">=2.10.0" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "lancedb", marker = "extra == 'all'", specifier = ">=0.34,<0.35" },
     { name = "lancedb", marker = "extra == 'lancedb'", specifier = ">=0.34,<0.35" },
@@ -3270,13 +3265,13 @@ requires-dist = [
     { name = "langdetect", marker = "extra == 'text'", specifier = ">=1.0" },
     { name = "mcp", marker = "extra == 'all'", specifier = ">=2.3.0,<3" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3.0,<3" },
+    { name = "mcp-types", marker = "extra == 'all'", specifier = ">=2.3.0,<3" },
+    { name = "mcp-types", marker = "extra == 'mcp'", specifier = ">=2.3.0,<3" },
     { name = "numpy", marker = "extra == 'all'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'ml'", specifier = ">=1.26" },
     { name = "polars", specifier = ">=1.0" },
     { name = "presidio-analyzer", marker = "extra == 'all'", specifier = ">=2.2" },
     { name = "presidio-analyzer", marker = "extra == 'pii'", specifier = ">=2.2" },
-    { name = "presidio-anonymizer", marker = "extra == 'all'", specifier = ">=2.2" },
-    { name = "presidio-anonymizer", marker = "extra == 'pii'", specifier = ">=2.2" },
     { name = "pyarrow", specifier = ">=16" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'all'", specifier = ">=2.15.0" },
@@ -3296,6 +3291,8 @@ requires-dist = [
     { name = "soupsieve", marker = "extra == 'html'", specifier = ">=2.9.0" },
     { name = "spacy", marker = "extra == 'all'", specifier = ">=3.8,<4" },
     { name = "spacy", marker = "extra == 'nlp'", specifier = ">=3.8,<4" },
+    { name = "starlette", marker = "extra == 'all'", specifier = ">=1.0.1" },
+    { name = "starlette", marker = "extra == 'mcp'", specifier = ">=1.0.1" },
     { name = "tiktoken", marker = "extra == 'all'", specifier = ">=0.7" },
     { name = "tiktoken", marker = "extra == 'text'", specifier = ">=0.7" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2024.1" },

@@ -370,7 +370,6 @@ def test_no_permitted_column_carries_the_raw_input(monkeypatch: pytest.MonkeyPat
     analyzer = MagicMock()
     analyzer.analyze = MagicMock(return_value=[span])
     pii_module._get_analyzer.cache_clear()
-    pii_module._get_anonymizer.cache_clear()
     monkeypatch.setattr(pii_module, "_get_analyzer", lambda model="en_core_web_sm": analyzer)
     for options in (
         {"text_field": "body", "output_field": "clean", "retain_input_text": True,

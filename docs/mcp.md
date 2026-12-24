@@ -265,6 +265,11 @@ cannot get a slot within two seconds is refused rather than queued — an
 unbounded queue would itself be the resource worth attacking. "Too busy to
 ask" is the same answer as every other failure here.
 
+The endpoint's certificate is checked against the operating system's trust
+store, as the JWKS fetch's is. `SSL_CERT_FILE` names a CA file to use instead,
+for an authorization server behind a private CA. An image with no CA
+certificates installed can verify no endpoint, so every token is refused.
+
 **A cache hit is a revocation delay, and that is the trade.** Every request
 would otherwise cost a round trip on a path that already has a timeout budget,
 so a verified token is reused for up to a minute, capped by its own `exp`. That

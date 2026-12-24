@@ -39,7 +39,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
-import httpx
+import httpx2
 import pytest
 
 from stel.mcp_server.contracts import MCP_CONTEXT_SCHEMA_VERSION
@@ -276,14 +276,14 @@ class _StreamableHttpClient:
     """
 
     def __init__(self, base_url: str, headers: Mapping[str, str]) -> None:
-        self._http = httpx.Client(base_url=base_url, timeout=REPLY_SECONDS)
+        self._http = httpx2.Client(base_url=base_url, timeout=REPLY_SECONDS)
         self.headers = dict(headers)
         self.last_request_id = 0
         self.session_id: str | None = None
         self.initialized = self.rpc("initialize", _initialize_params())
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-    def _post(self, message: Mapping[str, Any]) -> httpx.Response:
+    def _post(self, message: Mapping[str, Any]) -> httpx2.Response:
         headers = {
             "accept": "application/json, text/event-stream",
             "content-type": "application/json",
@@ -316,7 +316,7 @@ class _SseClient:
     """The legacy SSE transport: replies arrive on a stream, requests are POSTed."""
 
     def __init__(self, base_url: str, headers: Mapping[str, str]) -> None:
-        self._http = httpx.Client(base_url=base_url, timeout=None)
+        self._http = httpx2.Client(base_url=base_url, timeout=None)
         self.headers = dict(headers)
         self.last_request_id = 0
         self._endpoint: str | None = None
@@ -341,7 +341,7 @@ class _SseClient:
                             self._ready.set()
                         elif event == "message":
                             self._messages.put(json.loads(data))
-        except httpx.HTTPError:  # the client closed the stream
+        except httpx2.HTTPError:  # the client closed the stream
             return
 
     def _post(self, message: Mapping[str, Any]) -> None:
@@ -976,7 +976,7 @@ def test_identity_is_read_per_request_not_per_session(
 def test_a_proxy_server_publishes_no_oauth_metadata(http_server: Served) -> None:
     """Nothing to discover: advertising an authorization server that does not
     govern this deployment would send clients to the wrong place."""
-    response = httpx.get(f"{http_server.base_url}/.well-known/oauth-protected-resource/mcp")
+    response = httpx2.get(f"{http_server.base_url}/.well-known/oauth-protected-resource/mcp")
 
     assert response.status_code == 404
 
@@ -988,8 +988,8 @@ def _bearer(token: str) -> dict[str, str]:
     return {"authorization": f"Bearer {token}"}
 
 
-def _initialize_request(headers: Mapping[str, str]) -> httpx.Response:
-    return httpx.post(
+def _initialize_request(headers: Mapping[str, str]) -> httpx2.Response:
+    return httpx2.post(
         f"{JWT_BASE}/mcp",
         json={
             "jsonrpc": "2.0",
@@ -1025,7 +1025,7 @@ def test_the_protected_resource_metadata_is_served_without_a_token(at_jwt: Serve
     `--jwt-issuer`. RFC 8414 compares issuers as exact strings, which makes the
     v2 form the one that matches a token's `iss`.
     """
-    response = httpx.get(f"{at_jwt.base_url}/.well-known/oauth-protected-resource/mcp")
+    response = httpx2.get(f"{at_jwt.base_url}/.well-known/oauth-protected-resource/mcp")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -1110,7 +1110,7 @@ def test_a_session_cannot_be_carried_over_to_another_callers_token(
     alice = at_jwt.connect(_bearer(_mint(rsa_key, sub="alice")))
     assert isinstance(alice, _StreamableHttpClient)
 
-    response = httpx.post(
+    response = httpx2.post(
         f"{at_jwt.base_url}/mcp",
         json={
             "jsonrpc": "2.0",
@@ -1201,7 +1201,6 @@ def _call_on_the_newest_protocol(
 ) -> tuple[str, str, Any]:
     """(negotiated version, newest version, structured result) of one search."""
     import anyio
-    import httpx2
     from mcp import Client
     from mcp.client.streamable_http import streamable_http_client
     from mcp.types import Implementation

@@ -27,15 +27,6 @@ Ask ops@example.com before raising the limit.
 """
 
 
-def save_blank_pipeline(root: Path) -> str:
-    """A spaCy pipeline with no model in it, for `redaction.SPACY_MODEL`."""
-    import spacy
-
-    path = root / "blank_en"
-    spacy.blank("en").to_disk(path)
-    return str(path)
-
-
 class Clock:
     now = START
 

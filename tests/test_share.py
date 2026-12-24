@@ -37,15 +37,9 @@ from tests.support_share import (
     assert_refused,
     install_clock,
     line_of,
-    save_blank_pipeline,
     shown_hash,
     write_policy,
 )
-
-
-@pytest.fixture(scope="session")
-def blank_pipeline(tmp_path_factory: pytest.TempPathFactory) -> str:
-    return save_blank_pipeline(tmp_path_factory.mktemp("spacy"))
 
 
 @pytest.fixture

@@ -1,0 +1,825 @@
+"""`stel intake`: a share file is checked and landed on the group's side (issue
+#1068, ADR-0087).
+
+Redaction is the real Presidio analyzer over a blank spaCy pipeline, and the
+warehouse is a real DuckDB file. What BigQuery is sent is pinned in
+test_bigquery_adapter.py, through its fake client.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+import yaml
+from click.testing import CliRunner, Result
+
+import stel.adapters.duckdb as duckdb_adapter
+import stel.cli as cli_module
+from stel import mcp_server
+from stel.cli import cli
+from stel.cli_services.intake import read_share_file
+from stel.config import load_project
+from stel.config.sharing import load_sharing_policy
+from stel.config.source import SourceConfig
+from stel.env import INTAKE_ACTOR_ENV
+from stel.profile import resolve_profile
+from stel.sharing import intake, landing, redaction
+from stel.sharing.landing import LANDING_RELATION, landing_schema, share_id_for
+from stel.sharing.submission import (
+    MAX_FILE_BYTES,
+    MAX_TEXT_BYTES,
+    ShareFileError,
+    parse_share_file,
+    share_content_hash,
+)
+from stel.sources.warehouse import WarehouseDocumentSource
+
+NOW = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
+ORIGIN = "a" * 32
+SOURCE = "1" * 32
+SECRET = "zanzibar-secret"
+
+
+class _Datetime(datetime):
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:
+        return NOW
+
+
+def _rule(**settings: Any) -> dict[str, Any]:
+    return {
+        "id": "notes", "direction": "out", "action": "allow",
+        "match": {"kind": ["document"]}, "access_groups": ["eng", "platform"], **settings,
+    }
+
+
+def _submission(**changes: Any) -> dict[str, Any]:
+    """A file whose hash matches it, unless `content_hash` says otherwise."""
+    fields: dict[str, Any] = {
+        "kind": "document",
+        "origin_id": ORIGIN,
+        "prepared_at": (NOW - timedelta(hours=2)).isoformat(),
+        "version": "share_submission/v1",
+        "title": "Retry budgets",
+        "body": "Raise the limit slowly.",
+        "access_groups": ["platform", "eng"],
+        "source_context_ids": None,
+        **changes,
+    }
+    sources = fields["source_context_ids"]
+    fields.setdefault(
+        "content_hash",
+        share_content_hash(
+            title=fields["title"],
+            body=fields["body"],
+            access_groups=tuple(fields["access_groups"]),
+            source_context_ids=None if sources is None else tuple(sources),
+        ),
+    )
+    return fields
+
+
+def _withdrawal(**changes: Any) -> dict[str, Any]:
+    return {
+        "kind": "document",
+        "origin_id": ORIGIN,
+        "prepared_at": (NOW - timedelta(hours=1)).isoformat(),
+        "version": "share_withdrawal/v1",
+        **changes,
+    }
+
+
+def _model(name: str, upstream: str, grain: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "depends_on": [f"ref('{upstream}')"],
+        "transform": {"type": "python", "module": f"transforms.{name}"},
+        "agent_context": {"contract": "agent_context/v1", "grain": grain},
+    }
+
+
+class GroupProject:
+    def __init__(self, root: Path) -> None:
+        self.dir = root / "group"
+        self.file = root / "handover.json"
+        self.database = self.dir / "target" / "group.duckdb"
+        for folder in ("sources", "models", "target", "docs"):
+            (self.dir / folder).mkdir(parents=True)
+        self.configure()
+        self.policy(_rule())
+        self.write(_submission())
+
+    def configure(self, **settings: Any) -> None:
+        self._yaml(
+            "stel_project.yml",
+            {
+                "name": "group", "version": "0.1.0",
+                "duckdb": {"path": "./target/group.duckdb", "schema": "main"}, **settings,
+            },
+        )
+
+    def policy(self, *rules: dict[str, Any]) -> None:
+        self._yaml("sharing.yml", {"version": "sharing_policy/v1", "rules": list(rules)})
+
+    def _yaml(self, name: str, content: Any) -> None:
+        (self.dir / name).write_text(yaml.safe_dump(content), encoding="utf-8")
+
+    def write(self, document: Any) -> None:
+        self.file.write_text(json.dumps(document), encoding="utf-8")
+
+    def index(self, *extra_attributes: str) -> None:
+        """A registry, its chunks and an index over them, declared and not built."""
+        self._yaml(
+            "sources/docs.yml",
+            {
+                "version": 2,
+                "sources": [{"name": "docs", "path": "./docs/", "file_pattern": "*.md"}],
+            },
+        )
+        attributes = [
+            {"name": "access_groups", "data_type": "array[string]", "filter_role": "policy"},
+            *(
+                {"name": name, "data_type": "string", "filter_role": "policy"}
+                for name in extra_attributes
+            ),
+        ]
+        self._yaml(
+            "models/context.yml",
+            {
+                "version": 2,
+                "models": [
+                    _model("registry", "docs", "document_registry"),
+                    _model("chunks", "registry", "document_chunks"),
+                    {
+                        "name": "docs_search",
+                        "depends_on": ["ref('chunks')"],
+                        "materialization": "full",
+                        "search": {
+                            "access": "governed", "store": "local", "id_field": "context_id",
+                            "document_id_field": "document_id", "chunk_id_field": "chunk_id",
+                            "text_fields": ["text"], "full_text": {"fields": ["text"]},
+                            "attributes": attributes,
+                            "query": {"modes": ["text"], "consistency": "strong"},
+                        },
+                    },
+                ],
+            },
+        )
+
+    def record(
+        self,
+        context_id: str,
+        *,
+        chunk: Mapping[str, Any] | None = None,
+        document: Mapping[str, Any] | None = None,
+    ) -> None:
+        """One served record: its chunk row and its registry row."""
+        shared: dict[str, Any] = {
+            "document_id": context_id, "document_version_id": context_id, "is_public": False,
+            "access_groups": ["eng", "platform"], "tenant_id": None,
+            "authorization_resolved": True,
+        }
+        with duckdb.connect(str(self.database)) as connection:
+            for table, row in (
+                ("chunks", {"context_id": context_id, **shared, **(chunk or {})}),
+                ("registry", {**shared, **(document or {})}),
+            ):
+                first = "context_id VARCHAR, " if table == "chunks" else ""
+                connection.execute(
+                    f"CREATE TABLE IF NOT EXISTS {table} ({first}document_id VARCHAR, "
+                    "document_version_id VARCHAR, is_public BOOLEAN, access_groups VARCHAR[], "
+                    "tenant_id VARCHAR, authorization_resolved BOOLEAN)"
+                )
+                marks = ", ".join("?" for _ in row)
+                connection.execute(
+                    f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})", list(row.values())
+                )
+
+    def run(self, *args: str, sender: str = "ana", target: bool = True) -> Result:
+        return CliRunner().invoke(
+            cli,
+            [
+                "--project-dir", str(self.dir), "intake", str(self.file), "--from", sender,
+                *(["--target", "prod"] if target else []), *args,
+            ],
+        )
+
+    def accept(self, document: Any = None, *, sender: str = "ana") -> Result:
+        """Review the file, then accept exactly that review."""
+        if document is not None:
+            self.write(document)
+        shown = self.run(sender=sender)
+        assert shown.exit_code == 0, shown.output
+        done = self.run("--accept", _hash(shown), sender=sender)
+        assert done.exit_code == 0, done.output
+        return done
+
+    def rows(self) -> list[dict[str, Any]]:
+        if not self.database.exists():
+            return []
+        with duckdb.connect(str(self.database)) as connection:
+            connection.execute("SET TimeZone='UTC'")
+            if not connection.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_name = ?", [LANDING_RELATION]
+            ).fetchone():
+                return []
+            return connection.sql(f"SELECT * FROM {LANDING_RELATION}").pl().to_dicts()
+
+
+def _hash(result: Result) -> str:
+    found = re.search(r"--accept ([0-9a-f]{32})$", result.output, re.MULTILINE)
+    assert found is not None, result.output
+    return found.group(1)
+
+
+@pytest.fixture
+def group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank_pipeline: str) -> GroupProject:
+    monkeypatch.setattr(redaction, "SPACY_MODEL", blank_pipeline)
+    monkeypatch.setattr(cli_module, "datetime", _Datetime)
+    monkeypatch.setenv(INTAKE_ACTOR_ENV, "operator-1")
+    return GroupProject(tmp_path)
+
+
+def _refused(result: Result, *reasons: str) -> None:
+    assert result.exit_code == 1, result.output
+    for reason in reasons:
+        assert reason in result.output
+
+
+# --- the review --------------------------------------------------------------
+
+
+def test_the_review_shows_what_would_land_and_writes_nothing(group: GroupProject) -> None:
+    result = group.run(target=False)
+
+    assert result.exit_code == 0, result.output
+    assert not group.database.exists()
+    for shown in (
+        "Title:      Retry budgets", "Owner:      ana (you vouch for this)",
+        "Audience:   eng, platform", "Sources:    not recorded", "Allowed by: org:notes",
+        "  | Raise the limit slowly.", "Nothing was written.",
+        "Revoked:    not checked",
+    ):
+        assert shown in result.output
+
+
+def test_the_review_creates_nothing_in_a_warehouse_that_exists(group: GroupProject) -> None:
+    with duckdb.connect(str(group.database)) as connection:
+        connection.execute("CREATE TABLE other (x INTEGER)")
+
+    assert group.run().exit_code == 0
+
+    with duckdb.connect(str(group.database)) as connection:
+        names = connection.execute("SELECT table_name FROM information_schema.tables").fetchall()
+    assert names == [("other",)]
+
+
+def test_accepting_lands_every_column(group: GroupProject) -> None:
+    body = "Ask ops@example.com first."
+    submission = _submission(body=body, prepared_at="2026-12-24T09:30:00+02:00")
+
+    done = group.accept(submission)
+
+    assert "Landed." in done.output
+    (row,) = group.rows()
+    policy = load_sharing_policy(group.dir / "sharing.yml", layer="org")
+    landed_body = "Ask [EMAIL_ADDRESS] first."
+    assert row == {
+        "share_id": share_id_for(owner_subject="ana", kind="document", origin_id=ORIGIN),
+        "kind": "document",
+        "owner_subject": "ana",
+        "owner_verified_by": "operator",
+        "origin_id": ORIGIN,
+        "origin_locator": None,
+        "title": "Retry budgets",
+        "body": landed_body,
+        "submitted_content_hash": submission["content_hash"],
+        "content_hash": share_content_hash(
+            title="Retry budgets", body=landed_body, access_groups=("eng", "platform"),
+            source_context_ids=None,
+        ),
+        "access_groups": ["eng", "platform"],
+        "policy_ref": "org:notes",
+        "policy_version": policy.policy_version,
+        "source_context_ids": None,
+        "prepared_at": datetime(2026, 12, 24, 7, 30, tzinfo=UTC),
+        "accepted_at": NOW,
+        "accepted_by": "operator-1",
+    }
+    assert list(row) == list(landing_schema())
+
+
+def test_hidden_characters_are_shown_as_escapes(group: GroupProject) -> None:
+    group.write(_submission(body="safe\u202etxt\x1b[2K\r\nTitle: forged"))
+
+    result = group.run()
+
+    assert "safe\\u202etxt\\x1b[2K\\r" in result.output
+    assert "\n  | Title: forged" in result.output
+    assert "3 hidden or unprintable character(s)" in result.output
+    assert "\u202e" not in result.output and "\x1b" not in result.output
+
+
+def test_accept_needs_an_explicit_target(group: GroupProject) -> None:
+    accepted = group.run("--accept", _hash(group.run()), target=False)
+
+    assert accepted.exit_code != 0
+    assert "explicit --target" in accepted.output
+    assert group.rows() == []
+
+
+# --- what an accept is bound to ----------------------------------------------
+
+
+@pytest.mark.parametrize("changed", ["content", "audience", "sender", "policy", "redaction"])
+def test_a_stale_accept_is_refused(group: GroupProject, changed: str) -> None:
+    body = "The host is build.example.org today."
+    group.write(_submission(body=body))
+    reviewed = _hash(group.run())
+    sender = "ana"
+    if changed == "content":
+        group.write(_submission(body=body + " And more."))
+    elif changed == "audience":
+        group.write(_submission(body=body, access_groups=["eng"]))
+    elif changed == "sender":
+        sender = "bo"
+    elif changed == "policy":
+        group.policy(_rule(), {"id": "wait", "direction": "out", "action": "hold"})
+    else:
+        group.policy(_rule(redact=["URL"]))
+
+    result = group.run("--accept", reviewed, sender=sender)
+
+    _refused(result, "--accept names another review", "Nothing was written")
+    assert not group.database.exists()
+
+
+def test_the_row_is_checked_again_under_the_writer_claim(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another operator lands a newer version between the review and the write."""
+    reviewed = _hash(group.run())
+    newer = _submission(body="Newer.", prepared_at=NOW.isoformat())
+    real = intake._writing
+    raced = False
+
+    def writing(target: intake.Group) -> Any:
+        nonlocal raced
+        if not raced:
+            raced = True
+            mine = group.file.read_text(encoding="utf-8")
+            group.accept(newer)
+            group.file.write_text(mine, encoding="utf-8")
+        return real(target)
+
+    monkeypatch.setattr(intake, "_writing", writing)
+
+    _refused(group.run("--accept", reviewed), "older than what has landed")
+    assert [row["body"] for row in group.rows()] == ["Newer."]
+
+
+# --- owner, replay and repeat ------------------------------------------------
+
+
+@pytest.mark.parametrize("claim", ["owner_subject", "owner", "authorization_resolved"])
+def test_a_file_cannot_claim_an_owner(group: GroupProject, claim: str) -> None:
+    group.write(_submission(**{claim: SECRET}))
+
+    result = group.run()
+
+    _refused(result, "it has a key that this kind of file does not have")
+    assert SECRET not in result.output and claim not in result.output
+
+
+def test_one_person_cannot_overwrite_anothers_row(group: GroupProject) -> None:
+    group.accept()
+
+    group.accept(_submission(body="Mine now.", prepared_at=NOW.isoformat()), sender="bo")
+
+    assert {row["owner_subject"]: row["body"] for row in group.rows()} == {
+        "ana": "Raise the limit slowly.", "bo": "Mine now.",
+    }
+
+
+def test_new_content_replaces_the_row_after_a_new_review(group: GroupProject) -> None:
+    group.accept()
+    group.write(_submission(body="Raise it fast.", prepared_at=NOW.isoformat()))
+
+    assert "Replaces:   what landed 2026-12-24 09:00 UTC" in group.run().output
+    group.accept()
+
+    assert [row["body"] for row in group.rows()] == ["Raise it fast."]
+
+
+def test_an_older_submission_is_refused(group: GroupProject) -> None:
+    older = _submission(body="First.", prepared_at=(NOW - timedelta(days=2)).isoformat())
+    group.accept(older)
+    group.accept(_submission())
+
+    group.write(older)
+
+    _refused(group.run(), "older than what has landed")
+    assert [row["body"] for row in group.rows()] == ["Raise the limit slowly."]
+
+
+def test_two_contents_with_one_time_are_refused(group: GroupProject) -> None:
+    group.accept()
+    group.write(_submission(body="Other."))
+
+    _refused(group.run(), "has the same time as what has landed")
+
+
+@pytest.mark.parametrize("document", [_submission, _withdrawal])
+def test_a_file_from_the_future_is_refused(group: GroupProject, document: Any) -> None:
+    """It would make every later file from that person look like a replay."""
+    group.accept()
+    group.write(document(prepared_at=(NOW + timedelta(hours=1, seconds=1)).isoformat()))
+
+    _refused(group.run(), "dated in the future")
+
+
+def test_repeating_an_accepted_submission_changes_nothing(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reviewed = _hash(group.run())
+    assert "Landed." in group.run("--accept", reviewed).output
+    before = group.rows()
+    monkeypatch.setenv(INTAKE_ACTOR_ENV, "operator-2")
+
+    again = group.run("--accept", reviewed)
+
+    assert again.exit_code == 0, again.output
+    assert "already landed. Nothing was written." in again.output
+    assert group.rows() == before
+
+
+def test_the_same_file_lands_again_when_the_group_redacts_more(group: GroupProject) -> None:
+    group.accept(_submission(body="See https://build.example.org/x now."))
+    group.policy(_rule(redact=["URL"]))
+
+    group.accept()
+
+    assert [row["body"] for row in group.rows()] == ["See [URL] now."]
+
+
+# --- withdrawal --------------------------------------------------------------
+
+
+def test_a_withdrawal_removes_the_senders_row_on_accept(group: GroupProject) -> None:
+    group.accept()
+    group.accept(sender="bo")
+    group.write(_withdrawal())
+
+    shown = group.run()
+    assert "Nothing was written." in shown.output
+    assert len(group.rows()) == 2
+    done = group.run("--accept", _hash(shown))
+
+    assert "Removed." in done.output
+    assert [row["owner_subject"] for row in group.rows()] == ["bo"]
+
+
+def test_one_person_cannot_withdraw_anothers_row(group: GroupProject) -> None:
+    group.accept()
+    group.write(_withdrawal())
+    reviewed = _hash(group.run())
+
+    _refused(group.run(sender="bo"), "no landed share with that id")
+    _refused(group.run("--accept", reviewed, sender="bo"), "no landed share with that id")
+    assert len(group.rows()) == 1
+
+
+def test_a_replayed_withdrawal_is_refused(group: GroupProject) -> None:
+    group.accept(_submission(prepared_at=NOW.isoformat()))
+    group.write(_withdrawal())
+
+    _refused(group.run(), "older than what has landed")
+
+
+def test_a_withdrawal_accept_is_bound_to_the_row_reviewed(group: GroupProject) -> None:
+    group.accept()
+    group.write(_withdrawal(prepared_at=NOW.isoformat()))
+    reviewed = _hash(group.run())
+    group.accept(_submission(body="Newer.", prepared_at=(NOW - timedelta(minutes=5)).isoformat()))
+    group.write(_withdrawal(prepared_at=NOW.isoformat()))
+
+    _refused(group.run("--accept", reviewed), "--accept names another review")
+
+
+def test_a_withdrawal_needs_no_policy_and_no_redaction(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group.accept()
+    (group.dir / "sharing.yml").unlink()
+    monkeypatch.setattr(redaction, "SPACY_MODEL", "no_such_model")
+
+    group.accept(_withdrawal())
+
+    assert group.rows() == []
+
+
+# --- the policy --------------------------------------------------------------
+
+
+def test_no_policy_lands_nothing(group: GroupProject) -> None:
+    (group.dir / "sharing.yml").unlink()
+
+    _refused(group.run(), "No sharing policy at", "org: there is no sharing policy")
+
+
+def test_an_audience_wider_than_the_rules_is_refused(group: GroupProject) -> None:
+    group.write(_submission(access_groups=["eng", "everyone"]))
+
+    _refused(group.run(), "the audience is wider than the org's rules allow")
+
+
+def test_accepting_releases_an_org_hold(group: GroupProject) -> None:
+    group.policy(_rule(), {"id": "wait", "direction": "out", "action": "hold"})
+
+    assert "On hold:    org:wait. Accepting it releases the hold" in group.run().output
+    group.accept()
+
+    assert [row["policy_ref"] for row in group.rows()] == ["org:notes"]
+
+
+def test_policy_ref_names_every_rule_that_allows_it(group: GroupProject) -> None:
+    group.policy(_rule(id="z-rule"), _rule(id="a-rule"))
+
+    group.accept()
+
+    assert [row["policy_ref"] for row in group.rows()] == ["org:a-rule,org:z-rule"]
+
+
+# --- declared sources --------------------------------------------------------
+
+
+def _declared(*ids: str) -> dict[str, Any]:
+    return _submission(source_context_ids=list(ids or (SOURCE,)))
+
+
+def test_a_source_everyone_in_the_audience_can_read_is_accepted(group: GroupProject) -> None:
+    group.index()
+    group.record(SOURCE)
+
+    group.accept(_declared())
+
+    assert [row["source_context_ids"] for row in group.rows()] == [[SOURCE]]
+
+
+def test_a_source_that_does_not_resolve_is_refused(group: GroupProject) -> None:
+    group.index()
+    group.write(_declared())
+    _refused(group.run(), f"can no longer be found ({SOURCE})")  # no warehouse yet
+
+    group.record("2" * 32)
+    _refused(group.run(), f"can no longer be found ({SOURCE})")
+
+
+NARROW = {"access_groups": ["eng"]}
+
+
+@pytest.mark.parametrize(
+    ("chunk", "document", "attributes", "reason"),
+    [
+        (NARROW, None, (), "a group that cannot read a source"),
+        (None, NARROW, (), "a group that cannot read a source"),
+        ({"access_groups": None}, None, (), "no access group can read every source"),
+        ({"tenant_id": "t1"}, None, (), "restricted by more than its access groups"),
+        (None, None, ("classification",), "restricted by more than its access groups"),
+        ({"authorization_resolved": None}, None, (), "can no longer be found"),
+        (None, {"authorization_resolved": False}, (), "can no longer be found"),
+        (None, {"document_version_id": "9" * 32}, (), "can no longer be found"),
+    ],
+)
+def test_a_source_the_audience_may_not_read_is_refused(
+    group: GroupProject,
+    chunk: Mapping[str, Any] | None,
+    document: Mapping[str, Any] | None,
+    attributes: tuple[str, ...],
+    reason: str,
+) -> None:
+    group.index(*attributes)
+    group.record(SOURCE, chunk=chunk, document=document)
+    group.write(_declared())
+
+    _refused(group.run(), reason)
+
+
+def test_a_public_source_limits_nobody(group: GroupProject) -> None:
+    group.index()
+    public = {"is_public": True, "access_groups": []}
+    group.record(SOURCE, chunk=public, document=public)
+    group.write(_declared())
+
+    assert group.run().exit_code == 0
+
+
+# --- refusing the file -------------------------------------------------------
+
+
+def test_a_personal_project_is_refused(group: GroupProject) -> None:
+    group.configure(personal=True)
+
+    _refused(group.run(), "this is a personal project")
+
+
+@pytest.mark.parametrize("columns", ["x INTEGER", None])
+def test_a_landing_relation_something_else_made_is_refused(
+    group: GroupProject, columns: str | None
+) -> None:
+    if columns is None:
+        columns = ", ".join(f"{name} VARCHAR" for name in landing_schema())
+    with duckdb.connect(str(group.database)) as connection:
+        connection.execute(f"CREATE TABLE {LANDING_RELATION} ({columns})")
+
+    _refused(group.run(), "something else made it")
+
+
+def test_unavailable_redaction_is_refused(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(redaction, "SPACY_MODEL", "no_such_model")
+
+    result = group.run()
+
+    _refused(result, "redaction")
+    assert "Raise the limit" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [
+        (b"x" * (MAX_FILE_BYTES + 1), "larger than 2,097,152 bytes"),
+        (b"\xff\xfe" + SECRET.encode(), "not valid JSON"),
+        (b"[" * 200_000, "not valid JSON"),
+        (b'["zanzibar-secret"]', "`version` must be"),
+        (b'{"version": "zanzibar-secret"}', "`version` must be"),
+        (b'{"version": "a", "zanzibar-secret": 1, "zanzibar-secret": 2}', "key appears twice"),
+        (_submission(body="x" * MAX_TEXT_BYTES), "the limit is 262,144"),
+        (_submission(content_hash="0" * 32), "content_hash does not match"),
+        (_submission(content_hash=SECRET), "content_hash does not match"),
+        (_submission(access_groups=[]), "access_groups"),
+        (_submission(origin_id=SECRET), "origin_id"),
+        (_submission(prepared_at=SECRET), "prepared_at"),
+        (_submission(prepared_at="2026-12-24T09:00:00"), "prepared_at"),
+        (_submission(source_context_ids=[SECRET]), "source_context_ids.0"),
+        (_submission(kind=SECRET), "kind"),
+        (_submission(**{SECRET: 1}), "a key that this kind of file does not have"),
+        (_withdrawal(title=SECRET), "a key that this kind of file does not have"),
+        (
+            json.dumps(_submission(body="?")).replace("?", f"{SECRET}\\ud800").encode(),
+            "not a usable share file",
+        ),
+    ],
+    # Not from the values: two of these files are megabytes long.
+    ids=lambda value: value.replace(" ", "-") if isinstance(value, str) else "file",
+)
+def test_a_bad_file_is_refused_without_quoting_it(
+    group: GroupProject, data: Any, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    group.file.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
+
+    result = group.run()
+
+    _refused(result, reason)
+    assert SECRET not in result.output + caplog.text
+    assert len(result.output) < 2_000
+
+
+def test_the_size_limit_comes_before_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(json, "loads", lambda *_a, **_k: pytest.fail("parsed an oversized file"))
+
+    with pytest.raises(ShareFileError, match="larger than"):
+        parse_share_file(b"{}" + b" " * MAX_FILE_BYTES)
+
+
+def test_no_more_than_the_limit_is_read(tmp_path: Path) -> None:
+    big = tmp_path / "big.json"
+    big.write_bytes(b" " * (MAX_FILE_BYTES + 100))
+
+    assert len(read_share_file(big)) == MAX_FILE_BYTES + 1
+
+
+def test_a_time_with_no_utc_equivalent_is_refused(group: GroupProject) -> None:
+    group.write(_submission(prepared_at="0001-01-01T00:00:00+14:00"))
+
+    _refused(group.run(), "its time is out of range")
+
+
+def test_too_many_sources_are_refused(group: GroupProject) -> None:
+    group.write(_declared(*(f"{number:032x}" for number in range(intake.MAX_SOURCES + 1))))
+
+    _refused(group.run(), "more than 1,000 sources")
+
+
+def test_a_linked_file_is_refused(group: GroupProject, tmp_path: Path) -> None:
+    link = tmp_path / "link.json"
+    try:
+        link.symlink_to(group.file)
+    except OSError:
+        pytest.skip("this account cannot create symlinks")
+    group.file = link
+
+    result = group.run()
+
+    assert result.exit_code != 0
+    assert "is a link" in result.output
+
+
+def test_a_link_is_refused_where_symlinks_cannot_be_made(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("stel.cli_services.intake.is_link_stat", lambda _info: True)
+
+    assert "is a link" in group.run().output
+
+
+@pytest.mark.parametrize("subject", ["", "  ", " ana", "ana\u200b", "ana\nbo"])
+def test_a_subject_nobody_could_mean_is_refused(group: GroupProject, subject: str) -> None:
+    result = group.run(sender=subject)
+
+    assert result.exit_code != 0
+    assert "--from: a subject must not be blank" in result.output
+
+
+def test_a_failed_write_does_not_quote_the_share(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A driver's message can hold the value it failed on."""
+    caplog.set_level(logging.DEBUG)
+    group.write(_submission(body=SECRET))
+    reviewed = _hash(group.run())
+
+    def fail(*_args: Any, **_kwargs: Any) -> int:
+        raise duckdb.ConversionException(f"Could not convert '{SECRET}'")
+
+    monkeypatch.setattr(duckdb_adapter.DuckDBAdapter, "materialize_incremental", fail)
+    result = group.run("--accept", reviewed)
+
+    _refused(result, "could not write to the group's warehouse (ConversionException)")
+    assert SECRET not in result.output + caplog.text
+
+
+# --- landing as an array -----------------------------------------------------
+
+
+def test_access_groups_reach_the_groups_build_as_an_array(group: GroupProject) -> None:
+    """The next step reads the row through a `warehouse://` source (ADR-0087)."""
+    group.accept()
+    project, _sources, _models = load_project(group.dir)
+    source = SourceConfig(
+        name="shares", path=f"warehouse://{LANDING_RELATION}", key_column="share_id"
+    )
+    reader = WarehouseDocumentSource(resolve_profile(project, group.dir).warehouse, group.dir)
+
+    (document,) = reader.discover(source, group.dir)
+
+    with duckdb.connect(str(group.database)) as connection:
+        types = dict(
+            connection.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_name = ?",
+                [LANDING_RELATION],
+            ).fetchall()
+        )
+    assert types["access_groups"] == types["source_context_ids"] == "VARCHAR[]"
+    assert json.loads(reader.fetch_bytes(document))["access_groups"] == ["eng", "platform"]
+
+
+def test_an_adapter_that_cannot_upsert_is_refused() -> None:
+    """Snowflake's adapter declares nothing yet (ADR-0075)."""
+    from stel.adapters.snowflake import SnowflakeAdapter
+
+    assert not SnowflakeAdapter.capabilities() & set(landing.REQUIRED_CAPABILITIES)
+
+
+def test_missing_capabilities_are_refused_before_the_warehouse_opens(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group.database.write_bytes(b"not a database, so opening it would fail")
+    monkeypatch.setattr(
+        duckdb_adapter.DuckDBAdapter, "capabilities", classmethod(lambda _cls: frozenset())
+    )
+
+    _refused(group.run(), "does not support landing a share")
+
+
+# --- not an MCP tool ---------------------------------------------------------
+
+
+def test_the_mcp_server_cannot_reach_intake() -> None:
+    """ADR-0087 rules out a write tool on the group's server."""
+    files = list(Path(mcp_server.__file__).parent.rglob("*.py"))
+    assert files
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for name in ("cli_services.intake", "import intake", "sharing.intake", "sharing.landing"):
+            assert name not in text, f"{path} uses {name}"

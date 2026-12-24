@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from .cost_guard import CostConfirmation, CostProjection
     from .runner import BuildResult, ModelRunResult, RunError
     from .search import SearchFilter, SearchResult
+    from .sharing.intake import SubmissionReview, WithdrawalReview
 
 # Click declarations run at import, so these constants are literals here rather
 # than imports from modules that load the heavy stack. Each is pinned to its
@@ -4698,16 +4699,140 @@ def _echo_share_preview(preview: SharePreview) -> None:
     click.echo(f"Redacted:   {replaced or 'nothing was found'}")
     if verdict.notify:
         click.echo(f"Tell:       {', '.join(verdict.notify)} (a rule asks for it; stel does not)")
-    # A bar on every line, so no line of the note can pass for one of stel's.
-    click.echo("Body:")
-    for line in body.split("\n"):
-        click.echo(f"  | {line}")
+    _echo_share_body(body)
     if title_escapes + body_escapes:
         click.echo(
             f"{title_escapes + body_escapes} hidden or unprintable character(s) are shown as "
             "backslash escapes; the file holds the characters themselves."
         )
     click.echo(f"Hash:       {preview.content_hash}")
+
+
+def _echo_share_body(visible: str) -> None:
+    # A bar on every line, so no line of the note can pass for one of stel's.
+    click.echo("Body:")
+    for line in visible.split("\n"):
+        click.echo(f"  | {line}")
+
+
+@cli.command("intake")
+@click.argument("file", type=click.Path(path_type=Path))
+@click.option(
+    "--from",
+    "sender",
+    required=True,
+    metavar="SUBJECT",
+    help="Who sent you the file, as their subject in the group's grants. You vouch for this: "
+    "it becomes the owner, and nothing in the file can.",
+)
+@click.option(
+    "--accept",
+    default=None,
+    metavar="HASH",
+    help="Act on the review with this hash, as the first run printed it. Needs --target.",
+)
+@_project_context_options
+@click.pass_context
+def intake(ctx: click.Context, file: Path, sender: str, accept: str | None) -> None:
+    """Review a share someone sent the group, and land it with --accept.
+
+    FILE is what `stel share send` or `stel share withdraw` wrote. Without
+    --accept this writes nothing: it checks the file, redacts it again and shows
+    exactly what would land. Read that as untrusted text, whoever sent it.
+    """
+    from .cli_services.intake import intake as run_intake
+    from .sharing.intake import SubmissionReview
+
+    with _share_errors():
+        report = run_intake(
+            ctx.obj["project_dir"],
+            profiles_dir=ctx.obj["profiles_dir"],
+            target=ctx.obj["target"],
+            file=file,
+            sender=sender,
+            accept=accept,
+            now=datetime.now(UTC),
+        )
+    review = report.review
+    click.echo(f"Target:     {report.target} ({report.warehouse})")
+    if isinstance(review, SubmissionReview):
+        _echo_submission_review(review)
+    else:
+        _echo_withdrawal_review(review)
+    if review.refusals:
+        click.echo("\nRefused. Nothing was written:", err=True)
+        for reason in review.refusals:
+            click.echo(f"  {reason}", err=True)
+        ctx.exit(1)
+    done = {
+        "reviewed": "\nNothing was written. To accept exactly this, run the same command with:\n"
+        f"  --accept {review.review_hash}",
+        "unchanged": "\nThis has already landed. Nothing was written.",
+        "landed": "\nLanded. It becomes visible when the group's next build succeeds.\nDelete "
+        "the file: it is a copy of the text, and a withdrawal cannot reach it.",
+        "removed": "\nRemoved. The group's next complete build drops it from the index.\nDelete "
+        "the submission file too: nothing stops it from being accepted again.",
+    }
+    click.echo(done[review.outcome])
+
+
+def _echo_submission_review(review: SubmissionReview) -> None:
+    """Everything that would land, with nothing hidden in it."""
+    from .cli_services.share import format_time
+
+    row = review.row
+    org = review.verdict.org
+    title, title_escapes = _visible_on_stdout(row.title)
+    body, body_escapes = _visible_on_stdout(row.body)
+    audience, _ = _visible_on_stdout(", ".join(row.access_groups))
+    owner, _ = _visible_on_stdout(row.owner_subject)
+    click.echo(f"Title:      {title}")
+    click.echo(f"Owner:      {owner} (you vouch for this)")
+    click.echo(f"Audience:   {audience}")
+    if row.source_context_ids is None:
+        click.echo("Sources:    not recorded, so nothing checked the audience against them")
+    else:
+        click.echo(f"Sources:    {', '.join(row.source_context_ids)}")
+    click.echo(f"Allowed by: {row.policy_ref or 'no rule'}")
+    click.echo(f"Policy:     {row.policy_version or 'none'}")
+    if org.outcome == "hold":
+        click.echo(f"On hold:    {', '.join(org.policy_refs)}. Accepting it releases the hold")
+    replaced = ", ".join(f"{count} {kind}" for kind, count in review.replaced.items())
+    click.echo(f"Redacted:   {replaced or 'nothing more was found'}")
+    if review.verdict.notify:
+        click.echo(
+            f"Tell:       {', '.join(review.verdict.notify)} (a rule asks for it; stel does not)"
+        )
+    click.echo("Revoked:    not checked. stel does not record revoked content yet")
+    click.echo(f"Prepared:   {format_time(row.prepared_at)}")
+    if review.previous is not None:
+        click.echo(
+            f"Replaces:   what landed {format_time(review.previous.accepted_at)}, "
+            f"content {review.previous.content_hash}"
+        )
+    _echo_share_body(body)
+    if title_escapes + body_escapes:
+        click.echo(
+            f"{title_escapes + body_escapes} hidden or unprintable character(s) are shown as "
+            "backslash escapes; the row would hold the characters themselves."
+        )
+    click.echo(f"Share:      {row.share_id} ({row.kind} {row.origin_id})")
+    click.echo(f"Submitted:  content {row.submitted_content_hash}")
+    click.echo(f"Lands as:   content {row.content_hash}")
+
+
+def _echo_withdrawal_review(review: WithdrawalReview) -> None:
+    from .cli_services.share import format_time
+
+    owner, _ = _visible_on_stdout(review.owner_subject)
+    click.echo("Withdrawal: removes one share, and needs no approval of its content")
+    click.echo(f"Owner:      {owner} (you vouch for this)")
+    click.echo(f"Share:      {review.share_id} ({review.origin_id})")
+    if review.previous is not None:
+        click.echo(
+            f"Removes:    what landed {format_time(review.previous.accepted_at)}, "
+            f"content {review.previous.content_hash}"
+        )
 
 
 @cli.group()

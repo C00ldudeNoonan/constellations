@@ -15,12 +15,15 @@
     #map .node:focus .mark, #map .chosen .mark { stroke: #1a1a1a; stroke-width: 3; }
     .line { stroke: #9ca3af; stroke-width: 1; fill: none; }
     .line.cited { stroke: #6d28d9; stroke-width: 2; }
+    .line.edited, .line.untimed { stroke: #b45309; stroke-width: 2; }
+    .line.overlap { stroke: #b91c1c; stroke-width: 3; }
     .line.returned { stroke: #6d28d9; stroke-dasharray: 3 4; }
     .line.thread { stroke: #1a1a1a; stroke-width: 3; }
     .claude-code { fill: #2563eb; stroke: #2563eb; }
     .codex { fill: #047857; stroke: #047857; }
     .absent { fill: white; stroke: #1a1a1a; stroke-dasharray: 2 2; }
     .file { fill: #b45309; stroke: #b45309; }
+    .file-overlap { fill: #b91c1c; stroke: #b91c1c; }
     .context-cited { fill: #6d28d9; stroke: #6d28d9; }
     .context-returned { fill: white; stroke: #6d28d9; stroke-width: 2; }
     .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; list-style: none;
@@ -47,8 +50,8 @@ stel ui --sessions &lt;landing-dir&gt;</code></pre>
 {% else %}
 <p class="muted">From the documents <code>stel transcripts sync</code> landed on this machine.
 Reload to read them again. Shown: each session's harness, id, times, exchange
-count and repository; the paths of shared files; and shared context's ids,
-models and scopes. Not shown: prompts, replies, search text, branches, and files
+count, repository, token counts and language models; the paths of shared files
+and who edited them; and shared context's ids, models and scopes. Not shown: prompts, replies, search text, branches, and files
 or context only one session used.</p>
 <p id="status" role="status">Reading the landing directory…</p>
 <ul id="notices" class="muted"></ul>
@@ -57,7 +60,12 @@ or context only one session used.</p>
   <ul class="legend">
     <li><svg width="14" height="14"><circle class="claude-code" cx="7" cy="7" r="5"/></svg>Claude Code session or subagent</li>
     <li><svg width="14" height="14"><circle class="codex" cx="7" cy="7" r="5"/></svg>Codex session or thread</li>
+    <li>larger circle: more output tokens</li>
     <li><svg width="14" height="14"><rect class="file" x="2" y="2" width="10" height="10"/></svg>shared file</li>
+    <li><svg width="16" height="16"><path class="file-overlap" d="M8 2 L15 14 L1 14 Z"/></svg>file two sessions edited at the same time</li>
+    <li><svg width="26" height="8"><path class="line edited" d="M0 4 H26"/></svg>edited by the session</li>
+    <li><svg width="26" height="8"><path class="line overlap" d="M0 4 H26"/></svg>edited while another session was editing it</li>
+    <li><svg width="26" height="8"><path class="line none" d="M0 4 H26"/></svg>touched, not known to be edited</li>
     <li><svg width="16" height="16"><path class="context-cited" d="M8 2 L14 8 L8 14 L2 8 Z"/></svg>context cited in a reply</li>
     <li><svg width="16" height="16"><path class="context-returned" d="M8 2 L14 8 L8 14 L2 8 Z"/></svg>context only returned</li>
     <li><svg width="26" height="8"><path class="line cited" d="M0 4 H26"/></svg>cited by the session</li>
@@ -73,6 +81,8 @@ or context only one session used.</p>
   <svg id="map" role="group" aria-label="Map of sessions, shared files and shared context"></svg>
   <div class="card" id="details" aria-live="polite"><p class="muted">Nothing selected.</p></div>
   <h2>Shared files</h2>
+  <p class="muted">Two edits count as at the same time when the exchanges they were made in
+overlap. Edits made through a shell command are not seen.</p>
   <div id="files"></div>
   <h2>Shared context</h2>
   <div id="context"></div>

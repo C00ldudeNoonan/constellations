@@ -21,7 +21,7 @@ from stel.transcripts import CopiedSubagentError, convert_file, sync_transcripts
 from stel.transcripts.contract import TranscriptDocument
 from stel.transcripts.convert import SyncResult
 
-_FIXTURE = Path(__file__).parent / "fixtures" / "transcripts" / "claude-code-session.v1.5.json"
+_FIXTURES = Path(__file__).parent / "fixtures" / "transcripts"
 
 _SESSION = "0f5a2c1e-0000-4aaa-8bbb-000000000001"
 _OTHER_SESSION = "0f5a2c1e-0000-4aaa-8bbb-000000000002"
@@ -128,12 +128,13 @@ def _document(tmp_path: Path, agent: str = _AGENT, session: str = _SESSION) -> d
 
 
 def test_a_corpus_that_does_not_opt_in_is_unchanged(tmp_path: Path) -> None:
-    """The fixture is what stel wrote before subagents could land. Without the
-    flag nothing else lands, and with it the session's own document does not
-    move: a new schema version there would re-embed every session."""
+    """The fixture pins a landed document's bytes, because a change to them
+    re-embeds every session: it takes a new schema version. Without the flag
+    nothing else lands, and with it the session's own document does not move."""
     main = _main(tmp_path / "projects")
     _subagent(tmp_path / "projects", meta={"spawnDepth": 1})
-    expected = _FIXTURE.read_text(encoding="utf-8").replace('"<source>"', json.dumps(str(main)))
+    expected = (_FIXTURES / "claude-code-session.v1.7.json").read_text(encoding="utf-8")
+    expected = expected.replace('"<source>"', json.dumps(str(main)))
 
     _sync(tmp_path, include=False)
     before = _landed(tmp_path)
@@ -153,7 +154,7 @@ def test_a_subagent_lands_under_its_session_with_its_reads(tmp_path: Path) -> No
     _sync(tmp_path)
 
     document = _document(tmp_path)
-    assert document["schema_version"] == "transcript/v1.6"
+    assert document["schema_version"] == "transcript/v1.7"
     assert document["session_id"] == f"{_SESSION}-agent-{_AGENT}"
     assert document["session_group_id"] == document["parent_session_id"] == _SESSION
     # The same reduction as the session's: only the prompt differs.
@@ -292,12 +293,12 @@ def test_a_linked_file_is_neither_a_subagent_nor_its_parent_record(tmp_path: Pat
     assert _document(tmp_path)["parent_session_id"] is None
 
 
-def test_only_a_v16_document_can_name_a_parent(tmp_path: Path) -> None:
-    """The writer leaves the field out of every other version, so a parent there
-    would be dropped without a word."""
+def test_a_document_older_than_v16_cannot_name_a_parent(tmp_path: Path) -> None:
     _subagent(tmp_path / "projects", meta={"spawnDepth": 1})
     _sync(tmp_path)
-    payload = {**_document(tmp_path), "schema_version": "transcript/v1.5"}
+    landed = _document(tmp_path)
+    TranscriptDocument.model_validate({**landed, "schema_version": "transcript/v1.6"})
+    payload = {**landed, "schema_version": "transcript/v1.5"}
     with pytest.raises(ValidationError, match=r"needs transcript/v1\.6"):
         TranscriptDocument.model_validate(payload)
 

@@ -7742,10 +7742,10 @@ Reduction is the contract, not a tuning knob: user prompts (truncated beyond
 prose are kept; thinking blocks, tool result bodies, and tool argument values
 are dropped. Each tool call contributes one line — name, argument
 fingerprint, ok/error, and the byte count of the output that was dropped —
-and the file paths named by file-bearing arguments become per-exchange
-`files_touched`, the corpus's best search filter. Sidechain (subagent) records
-never land in the session's document, and meta records and Codex
-instruction/environment messages never land at all.
+and the file paths named by file-bearing arguments, or by Codex's own report of
+a patch, become per-exchange `files_touched`, the corpus's best search filter.
+Sidechain (subagent) records never land in the session's document, and meta
+records and Codex instruction/environment messages never land at all.
 
 Claude Code also writes some output as an ordinary user turn, and that is
 dropped too (issue #972): a `!` shell command and its output
@@ -7930,6 +7930,47 @@ every session still on disk, so models built from them, embeddings included,
 process those documents again. A session no longer on disk keeps its older
 document and the rows it had.
 
+**Token usage and models** (issue #1094). A document's `usage` has the tokens of
+the replies in it, and `models` the language models that wrote them:
+
+| Field | Value |
+|---|---|
+| `usage.output_tokens` | Tokens written, reasoning included |
+| `usage.new_input_tokens` | Input not read from the prompt cache, including what was written to it |
+| `usage.cache_read_tokens` | Input read from the prompt cache |
+| `models` | Names as the harness recorded them, sorted |
+
+- **Null means not recorded, never zero.** If one reply is missing a count, that
+  total is null, because the sum of the others would be too low.
+- **A reply is counted once.** Claude Code repeats its usage on every record the
+  reply spans, and Codex reports running totals; neither is added up.
+- **A document counts its own transcript.** A Claude Code session's `usage` leaves
+  out its subagents, and each Codex thread has its own, so adding them together
+  counts nothing twice. A session continued under a new id, or a fork, can open
+  with a copy of earlier replies, and those are in both documents.
+
+**Files edited** (issue #1095). `files_edited`, on each exchange and on the
+document, lists the files of `files_touched` that the harness's own editing tool
+changed: `Edit`, `MultiEdit`, `Write` or `NotebookEdit` in Claude Code, and
+`apply_patch` in Codex. Paths are as the harness wrote them, as in
+`files_touched`.
+
+- An edit that failed, was refused, or has no result in the transcript is not
+  listed.
+- An edit made by a shell command or an MCP server's tool is not seen.
+- **Null means not recorded.** Some Codex subagent rollouts hold a patch without
+  saying which files it changed. That exchange's `files_edited` is null, and so
+  is the document's. An empty list means no edit was seen.
+
+These fields make the document `transcript/v1.7`, the version of every document
+`sync` writes now, subagents included. `v1` to `v1.6` documents remain valid,
+with all of them null. **The next `sync` rewrites the document of every session
+still on disk**, so models built from them, embeddings included, process those
+documents again; set `embedding.cache_path` to avoid paying again for text that
+did not change. Only Codex documents with patches change in `text` and
+`files_touched`, which now name the patched files. No `--full-refresh` is needed
+unless you add the new fields to a model's `fields`.
+
 **Upgrading Codex documents landed before v1.4.** They were named by the shared
 id, so threads of one session overwrote each other and only the last one
 converted was kept.
@@ -8000,7 +8041,7 @@ stel transcripts convert <subagent.jsonl> --out <landing-dir> --include-subagent
 
 **The flag is per landing directory, and every model reading that directory gains
 the new documents**: search, retrieval judgments, correction inputs and any count
-of sessions. Without it nothing changes. With it, the sessions' own documents
+of sessions or sum of tokens. Without it nothing changes. With it, the sessions' own documents
 still do not change, so only the subagents are processed. To keep them out of
 one corpus, use a second `--out` directory outside the first (a source reads
 subdirectories by default), or give its source a `file_pattern`
@@ -8015,7 +8056,7 @@ and reads are recorded in the same fields. Its document has:
 | `session_id` | `<session id>-agent-<agent id>`, the same on every sync |
 | `session_group_id` | The id of the session it ran in, however deeply nested. That session's own document has null here, so group by `coalesce(session_group_id, session_id)` |
 | `parent_session_id` | The `session_id` of the document that started it: the session's, or another subagent's. Null when it is not known |
-| `schema_version` | `transcript/v1.6`. Only these documents use it; every other one stays `transcript/v1.5`, without `parent_session_id` |
+| `schema_version` | `transcript/v1.7`, as for every document; one landed before v1.7 is `transcript/v1.6` |
 
 The parent comes from the `agent-<id>.meta.json` Claude Code writes beside the
 transcript. Without that file, or when it does not say, `parent_session_id` is
@@ -8773,17 +8814,30 @@ run results under `target-path`:
     same way, not to the subagent that started it. If the main thread or session
     is not in the directory, the map shows that it was not found.
   - **What the browser gets.** Each session's harness, id, start and end time,
-    exchange count and repository; each shared file's path inside the session's
-    project, or its folder and name when it is outside; and each shared
-    record's id, models and scopes. Never the `text`, headings (the first line
+    exchange count, repository, token counts and language models; each shared
+    file's path inside the session's project, or its folder and name when it is
+    outside, with what each session did to it; and each shared record's id, models and scopes. Never the `text`, headings (the first line
     of each prompt), search text, branch, tool or workflow names, or an
     absolute path, so sessions have no titles. `/api/sessions` requires
     `Sec-Fetch-Site: same-origin` and reads nothing for any other request.
+  - **Tokens.** A session's circle grows with its output tokens. The details give
+    all three counts and the models, for that document only: a subagent or
+    thread has its own. What was not recorded is said to be, and the page counts
+    the sessions without an output count, which are drawn at the smallest size.
+  - **Edits at the same time.** A file is marked when two sessions each edited it
+    in an exchange, and the two exchanges overlap. That is as precise as it gets:
+    an exchange runs from its prompt to its last recorded step, so the edits
+    themselves can be some time apart. Threads of one session are not compared
+    with each other, nor are two exchanges that began at the same instant, which
+    are one exchange copied into a continued session. Where a document does not
+    record its edits, or an edit has no times, the page says "not known" instead
+    of "no". [What counts as an edit](#agent-transcripts) leaves out shell
+    commands. Marked files are drawn first when there are too many to draw.
   - **Which files match.** Two sessions share a file when its absolute path is
     the same, ignoring case for Windows paths. The same file in two worktrees is
     two files. A relative path is placed under the session's project, and left
-    out if the document records none. Codex documents list few files, because
-    its patch tool names them in a form the converter does not record.
+    out if the document records none. A Codex document landed before
+    `transcript/v1.7` lists few files, because its patches were not recorded.
   - **Links and bad documents.** A landing directory that is a symlink or Windows
     junction is refused. A linked `*.json` is skipped, as is one over 16 MiB, one
     that cannot be opened, one that is not a `transcript/v1.x` document this

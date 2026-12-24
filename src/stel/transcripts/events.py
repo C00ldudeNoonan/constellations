@@ -20,6 +20,7 @@ from .contract import (
     RequestedGroupModelStatus,
     RequestedScope,
     TranscriptRepository,
+    TranscriptUsage,
     WorkflowKind,
 )
 
@@ -106,11 +107,25 @@ class ToolCall:
     name: str
     args_fingerprint: str
     files: tuple[str, ...]
+    # The files this call changed: only an editing tool's, and only when the
+    # transcript shows it ran without an error. None when it may have changed
+    # files the transcript does not name.
+    files_edited: tuple[str, ...] | None
     # None when the transcript carries no verdict for this call.
     ok: bool | None
     result_bytes: int | None
     timestamp: datetime | None
     context: ContextCall | ContextRead | None = None
+
+
+@dataclass(frozen=True)
+class FileChange:
+    """Files a harness reports a tool acted on, apart from the call itself
+    (issue #1095). `files_edited` is empty when the change did not go through."""
+
+    files: tuple[str, ...]
+    files_edited: tuple[str, ...]
+    timestamp: datetime | None
 
 
 @dataclass(frozen=True)
@@ -124,7 +139,7 @@ class WorkflowStart:
     timestamp: datetime | None
 
 
-SessionEvent = UserTurn | AssistantProse | ToolCall | WorkflowStart
+SessionEvent = UserTurn | AssistantProse | ToolCall | FileChange | WorkflowStart
 
 
 @dataclass(frozen=True)
@@ -151,6 +166,9 @@ class ParsedSession:
     # False when this transcript's format cannot show a workflow, so finding
     # none would not mean there was none.
     records_workflows: bool
+    # See `contract.TranscriptDocument`; None when not recorded.
+    usage: TranscriptUsage | None
+    models: tuple[str, ...] | None
 
 
 def workflow_name(raw: str) -> str | None:

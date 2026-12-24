@@ -98,6 +98,7 @@ history (issue #311).
 | [0086](0086-stel-ui-previews-a-models-rows-behind-a-flag-through-the-adapter.md) | `stel ui` shows a model's sample rows only behind `--previews`, through the adapter's projected, bounded `read_table_sample`; columns a `redact_pii` model withholds are never selected, and a cross-site page load reads nothing | accepted; amends 0076 |
 | [0087](0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md) | A share leaves the personal side as a file, and a command on the group's side checks, redacts and lands it as a `warehouse://` row after review; the MCP server gains no write tool, and an intake endpoint waits for a contributor who is not the operator | accepted; amends 0083 |
 | [0088](0088-gateway-identity-stays-a-warned-opt-in-and-token-verification-is-preferred.md) | The FastMCP Gateway's `horizon-user-email` stays an opt-in identity source that needs operator-owned grants and logs a warning at every start, because stel cannot see whether the gateway's Authentication is on; token verification is the recommended source | accepted |
+| [0093](0093-a-session-is-shared-as-one-findings-file-and-its-sources-are-the-whole-sessions.md) | A session is shared as one findings file the person owns, landing as one row; its sources are everything the whole session read, and a gap in that record, an unrecorded subagent or a credential in the text refuses the share with no override | proposed |
 
 ## When to write one
 

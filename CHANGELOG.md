@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The FastMCP Gateway entrypoint logs a warning at every start with `STEL_MCP_TRUST_GATEWAY_IDENTITY=true` (#1074, ALE-1064, theme ALE-1058; ADR-0088). In that mode the caller comes from a header stel cannot verify, so with the gateway's Authentication off any caller can claim any subject and read what that subject was granted. The mode stays, as an opt-in that needs operator-owned grants. `docs/mcp.md` states the condition and recommends stel's own token verification first.
+
 - `stel init` given a path names the project after its last folder (#1072, ALE-1239, theme ALE-1124). `stel init work/acme` used to write `name: work/acme`, and an absolute Windows path became the name and broke the demo template's transforms. A plain name behaves as before.
 
 - `docs/mcp.md` describes a FastMCP Gateway deploy that works (#1065, ALE-1218, theme ALE-57). The first live deploy (ALE-1182) needed three things the page left out: `fastmcp` listed beside `stel[mcp]`, `target/manifests/` committed, and, for a project that ships its DuckDB file, a `server.py` that serves a writable copy, because the gateway's folder is read-only. The page now covers them, and the `identity:` a DuckDB search store needs for the copy to count as the published one; tests run its `server.py` and profile lines. It also records what that deploy showed: a `horizon-user-email` a caller sends itself did not reach stel, and token verification routes although the gateway's probes get a `401`. No behaviour changes.

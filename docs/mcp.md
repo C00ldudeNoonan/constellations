@@ -424,7 +424,9 @@ profile references in the gateway's environment, never in the repository.
 
 The rule is the network rule above: exactly one per-request identity source,
 or `create_server()` raises and the gateway reports a failed deploy. The
-gateway has two.
+gateway has two. Prefer the first where you have an authorization server that
+issues tokens for this deployment; [ADR-0088](adr/0088-gateway-identity-stays-a-warned-opt-in-and-token-verification-is-preferred.md)
+records why the second exists.
 
 **stel's own token verification** (`STEL_MCP_JWT_*` or
 `STEL_MCP_INTROSPECTION_*`, with `STEL_MCP_PUBLIC_URL`). stel verifies each
@@ -437,11 +439,14 @@ other unauthenticated request; on a live deploy on 2026-12-24 the server was
 routed all the same.
 
 **The gateway's identity** (`STEL_MCP_TRUST_GATEWAY_IDENTITY=true`, with
-`STEL_MCP_GRANTS_RELATION` required). Leave the gateway's Authentication on: it
-admits members of your organization and sets `horizon-user-email` on what it
-forwards, and stel takes that as the subject. [Grants](#operator-owned-grants)
-are keyed by that email address, so nothing the request carries decides what it
-reads. This is the **weakest** source, in the same class as
+`STEL_MCP_GRANTS_RELATION` required). Leave the gateway's Authentication on.
+With it off, or on any route to the server that does not pass the gateway, a
+caller can claim any subject and read what that subject was granted. stel cannot
+see that setting, so it logs a warning each time it starts in this mode. The
+gateway's Authentication admits members of your organization and sets
+`horizon-user-email` on what it forwards, and stel takes that as the subject.
+[Grants](#operator-owned-grants) are keyed by that email address, so nothing
+else the request carries decides what it reads. This is the **weakest** source, in the same class as
 `--trust-proxy-principal-headers`: the header is the gateway's assertion, not
 something stel verified. On a live deploy on 2026-12-24, a copy sent by a
 signed-in caller did not reach stel, whatever its case, sent twice, or sent

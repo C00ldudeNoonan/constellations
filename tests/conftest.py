@@ -68,6 +68,26 @@ _STEL_CHANNEL_ATTRS = (
 
 
 @pytest.fixture(autouse=True)
+def _restore_watch_run_project() -> Iterator[None]:
+    """Undo a fake `run_project` that `cli_services.watch` kept.
+
+    The CLI imports that module lazily, and it binds `run_project` by name. A
+    test that patches `stel.runner.run_project` and is the first to invoke
+    `stel run` therefore leaves the fake there after `monkeypatch` has undone
+    its own patch, and every later `run --watch` test in the process calls it.
+    Which tests failed depended on the order the workers ran the files in.
+
+    Autouse fixtures are torn down after the ones a test asks for, so the
+    runner holds the real function again by the time this reads it. Nothing is
+    imported here: `stel.runner` takes seconds, and most runs do not need it.
+    """
+    yield
+    watch = sys.modules.get("stel.cli_services.watch")
+    if watch is not None:
+        watch.__dict__["run_project"] = sys.modules["stel.runner"].__dict__["run_project"]
+
+
+@pytest.fixture(autouse=True)
 def _restore_adapter_registry() -> Iterator[None]:
     """Undo whatever a test did to the adapter registry (issue #518, #395).
 

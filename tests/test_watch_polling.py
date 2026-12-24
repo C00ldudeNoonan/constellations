@@ -8,6 +8,8 @@ symlink inside a watched tree is not followed.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -199,3 +201,22 @@ def test_junction_to_an_ancestor_does_not_recurse(
     make_junction(watched / "loop", watched)
 
     assert set(snapshot_paths([watched])) == {str(watched / "inside.txt")}
+
+
+def test_a_patched_runner_does_not_outlive_its_test() -> None:
+    """`conftest._restore_watch_run_project`: a fake `run_project` that the watch
+    module kept made later `--watch` tests fail, depending on the file order.
+    It takes a new process, because the module must not be imported yet."""
+    tests = Path(__file__).parent
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            f"{tests / 'test_optional_dependencies.py'}"
+            "::test_run_reports_missing_optional_dependency_without_traceback",
+            f"{tests / 'test_run_events_e2e.py'}"
+            "::test_watch_writes_one_file_per_run_with_its_own_id",
+        ],
+        cwd=tests.parent, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    assert result.returncode == 0, result.stdout
+    assert "2 passed" in result.stdout

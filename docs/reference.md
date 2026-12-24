@@ -550,8 +550,8 @@ stel grants revoke <subject> <attribute> [value] --target T   # remove one value
 stel grants identity set <subject> <principal> --target T     # the warehouse principal the subject reads as
 stel grants identity clear <subject> --target T               # remove it; denies under --enforce-warehouse-identity
 stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:` for under-documented dbt models
-stel share propose NOTE --access-group G --org-policy PATH [--source ID] [--title T] [--accept HASH]  # dry run of sharing a personal note; --accept starts the 24-hour hold
-stel share send NOTE --org-policy PATH --output FILE [--release-hold]  # after the hold: check again, write the submission file
+stel share propose NOTE --access-group G [--org-policy PATH] [--source ID] [--title T] [--accept HASH]  # dry run of sharing a personal note; --accept starts the 24-hour hold
+stel share send NOTE --output FILE [--org-policy PATH] [--release-hold]  # after the hold: check again, write the submission file
 stel share status                                        # what you proposed and shared, and whether each note changed
 stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
@@ -7500,7 +7500,7 @@ still reports the real published row count, matching what a full scan would
 have found.
 
 **`mcp_query_log`** (issues #329, #528) — one row per served tool call, for
-all five tools: `logged_at`, `tool`, `request_id`, `client_name`,
+every tool: `logged_at`, `tool`, `request_id`, `client_name`,
 `client_version`, `transport`, `principal_id`, `tenant_id`, `model_name`,
 `target_id`, `mode`, `query_fingerprint`, `requested_limit`,
 `candidate_limit`, `filters`, `result_count`, `zero_results`,
@@ -7522,8 +7522,8 @@ outside, so it is a column rather than something to reconstruct. On a
 `list_context_models` row it says something different and equally useful — a
 caller who can see no models at all is usually a grants misconfiguration.
 
-`tool` names which of `search_context`, `get_document`, `list_context_models`
-or `get_context_lineage` served the call. The schema is search-shaped because
+`tool` names which tool served the call. A `get_sharing_policy` row has a time
+and a principal, and names no model or target. The schema is search-shaped because
 that is where it started, so the columns a tool has no answer for are **null
 rather than zero**: a listing has no mode, no generation and no phases and
 does not claim any. `target_id` is what a call asked for when that is one
@@ -8114,9 +8114,9 @@ into a group's project, so today the person who receives it can only read it.
 The design is [ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md).
 
 You need the `pii` extra with its spaCy model, a
-[`sharing.yml`](#sharing-policy) in your project, and a copy of the group's own
-`sharing.yml`, such as one in a checkout of its repo. If you have no rules of
-your own, yours can be two lines:
+[`sharing.yml`](#sharing-policy) in your project, and the group's own policy
+(see [below](#where-the-groups-policy-comes-from)). If you have no rules of your
+own, yours can be two lines:
 
 ```yaml
 version: sharing_policy/v1
@@ -8124,14 +8124,14 @@ rules: []
 ```
 
 ```bash
-# 1. Dry run: shows the text, its audience and a hash. Writes nothing.
-stel share propose notes/retries.md --access-group platform --org-policy ../group/sharing.yml
+# 1. Dry run: shows the text, its audience and a hash. Proposes nothing.
+stel share propose notes/retries.md --access-group platform
 
 # 2. Accept exactly that text, by its hash. This starts a 24-hour hold.
-stel share propose notes/retries.md --access-group platform --org-policy ../group/sharing.yml --accept HASH
+stel share propose notes/retries.md --access-group platform --accept HASH
 
 # 3. After the hold: check everything again and write the file.
-stel share send notes/retries.md --org-policy ../group/sharing.yml --output retries.json
+stel share send notes/retries.md --output retries.json
 ```
 
 Then give the file to whoever runs the group's project, and delete it. It is a
@@ -8181,6 +8181,47 @@ the first can no longer be withdrawn.
 `stel share` is a command and not an MCP tool, so an agent connected to a stel
 server cannot share for you. An agent with a shell can run it. The hold is your
 time to notice.
+
+### Where the group's policy comes from
+
+`propose` and `send` each need the group's `sharing.yml`, and get it from one of
+two places:
+
+1. **`--org-policy PATH`**, such as a file in a checkout of the group's repo. It
+   is read afresh each time. **When you pass it, it wins**: the group's server is
+   not asked, even if the file is missing or not valid.
+2. **The group's MCP server**, when you do not. It is the one that
+   [`mcp-upstream`](mcp.md#one-server-that-reads-the-group-too) names in your
+   target, asked with your token. This needs the `mcp` extra. The group learns that
+   you asked, and nothing about the note.
+
+The dry run's `Org policy:` line says which was used. Either way the group is to
+check the share against its own policy on arrival, and that verdict stands.
+
+The server is asked every time, so a changed rule applies as soon as it serves
+it. stel keeps
+the last policy it got in `.stel/org_policy.json` and uses it only when the
+server cannot be reached, does not reply in time or is too busy, and only for 24
+hours. The file is readable by you only on Linux and macOS, holds no token or
+address, and is safe to delete.
+
+Without a policy the dry run still shows you the text, `Org:` says `unknown`,
+and nothing can be proposed or sent:
+
+| What happened | The share is refused because |
+| --- | --- |
+| No answer, and no copy | the policy could not be read |
+| No answer, and the copy is over 24 hours old, or dated later than your clock | the copy is too old |
+| The server has no such tool, as an older stel does not | there is no policy |
+| The group's project has no `sharing.yml` | there is no policy |
+| The policy is not valid, or uses something your version of stel does not know | it is not valid |
+| The server refused your token, or you may read none of its models | the policy could not be read |
+
+Only the first two rows look at the copy. An answer that there is no usable
+policy also deletes it.
+
+A clock that was set back by less than the copy's age makes the copy look
+younger than it is. The group's check on arrival is what catches that.
 
 ## Sharing policy
 
@@ -8259,6 +8300,11 @@ own text.
 `policy_version` is a hash of what the policy says: layout, comments, line
 endings and the order of keys, rules and list values do not change it. A rule is
 referred to as `<layer>:<rule id>`, such as `org:platform-sessions`.
+
+**Serving it.** `stel mcp serve` reads the `sharing.yml` of the project it serves
+once, at startup, and hands it out through the read-only
+[`get_sharing_policy`](mcp-reference.md#the-sharing-policy) tool. Restart the
+server to publish a change.
 
 ## Artifacts
 

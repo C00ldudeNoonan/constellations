@@ -31,6 +31,7 @@ from stel.agent_context import (
 )
 from stel.agent_context_grain import AgentContextGrain
 from stel.append_log import QUERY_LOG_SCHEMA, query_fingerprint
+from stel.config.sharing import SharingPolicy, parse_sharing_policy
 from stel.config.vocabulary import Vocabulary, VocabularyTerm
 from stel.manifest import SERVING_MANIFEST_VERSION
 from stel.mcp_server.authorization import (
@@ -49,6 +50,8 @@ from stel.mcp_server.contracts import (
     GetContextLineageRequest,
     GetDocumentRequest,
     GetEntityNeighborsRequest,
+    GetSharingPolicyRequest,
+    GetSharingPolicyResponse,
     LineageReferenceType,
     ListContextModelsRequest,
     MCPErrorCode,
@@ -62,6 +65,8 @@ from stel.mcp_server.service import (
     ContextSearch,
     ContextServerSettings,
     ContextService,
+    OrgPolicyProblem,
+    _load_org_policy,
 )
 from stel.search import (
     SearchFilter,
@@ -695,6 +700,7 @@ def _service(
     stale_after_seconds: int | None = None,
     class_declarations: list[str | dict[str, str]] | None = None,
     with_edges: bool = True,
+    org_policy: SharingPolicy | OrgPolicyProblem = "missing",
 ) -> tuple[ContextService, FakeSearch]:
     fake_search = search if search is not None else FakeSearch(hit_metadata)
     service = ContextService(
@@ -719,6 +725,7 @@ def _service(
         authorization=ClaimAuthorizationProvider(),
         warehouse_identity=warehouse_identity,
         settings=settings,
+        org_policy=org_policy,
     )
     return service, fake_search
 
@@ -1712,7 +1719,7 @@ def test_lineage_is_authorized_and_uses_safe_artifact_identities() -> None:
 
 
 @pytest.mark.anyio
-async def test_mcp_protocol_discovers_exactly_five_read_only_tools() -> None:
+async def test_mcp_protocol_discovers_exactly_six_read_only_tools() -> None:
     from mcp import Client
 
     
@@ -1730,6 +1737,7 @@ async def test_mcp_protocol_discovers_exactly_five_read_only_tools() -> None:
                 "get_document",
                 "get_context_lineage",
                 "get_entity_neighbors",
+                "get_sharing_policy",
             }
             search_tool = next(
                 tool for tool in tools.tools if tool.name == "search_context"
@@ -3882,3 +3890,91 @@ def test_a_neighbors_term_is_logged_under_capture_query_text() -> None:
 
     assert row["query_text"] == "Apple"
     assert row["target_id"] is None
+
+
+# ─── the org's sharing policy (issue #1070, ADR-0083) ──────────────────────
+
+_ORG_SHARING = """\
+version: sharing_policy/v1
+# distinctive-comment
+rules:
+  - {id: b, direction: out, action: deny, match: {session: [s-1]}}
+  - {id: a, direction: out, action: allow, access_groups: [platform]}
+"""
+
+
+def _sharing_policy(service: ContextService) -> GetSharingPolicyResponse:
+    try:
+        return service.get_sharing_policy(GetSharingPolicyRequest())
+    finally:
+        service.close()
+
+
+def test_the_policy_is_served_as_what_it_says_with_its_version() -> None:
+    policy = parse_sharing_policy(_ORG_SHARING, layer="org", origin=Path("sharing.yml"))
+    repository = FakeRepository(_fixture_rows())
+    service, _ = _service(org_policy=policy, repository=repository)
+
+    response = _sharing_policy(service)
+
+    assert response.error is None and response.problem is None
+    assert response.policy_version == policy.policy_version
+    assert response.policy == {
+        "version": "sharing_policy/v1",
+        "rules": [
+            {"id": "a", "direction": "out", "action": "allow", "access_groups": ["platform"]},
+            {"id": "b", "direction": "out", "action": "deny", "match": {"session": ["s-1"]}},
+        ],
+    }
+    (row,) = repository.logged
+    assert (row["tool"], row["principal_id"]) == ("get_sharing_policy", "local-user")
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["reads-nothing", "no-principal"])
+def test_the_policy_is_refused_to_a_caller_the_other_tools_refuse(known: bool) -> None:
+    """It names access groups and session ids. The refusal does not say whether
+    there is a policy, and leaves no log row."""
+    repository = FakeRepository(_fixture_rows())
+    service, _ = _service(
+        org_policy=parse_sharing_policy(_ORG_SHARING, layer="org", origin=Path("sharing.yml")),
+        principal=Principal("stranger"),
+        repository=repository,
+    )
+    if not known:
+        service._principal_resolver = StaticPrincipalResolver(None)
+
+    response = _sharing_policy(service)
+
+    assert response.error is not None
+    assert response.error.code is (
+        MCPErrorCode.NOT_FOUND_OR_DENIED if known else MCPErrorCode.MISSING_PRINCIPAL
+    )
+    assert (response.policy, response.policy_version, response.problem) == (None, None, None)
+    assert repository.logged == []
+
+
+@pytest.mark.parametrize(
+    ("text", "personal", "expected"),
+    [
+        (None, False, "missing"),
+        (_ORG_SHARING + "distinctive-key: 1\n", False, "invalid"),
+        # A personal project's file is the person's own rules, not an org's.
+        (_ORG_SHARING, True, "missing"),
+    ],
+    ids=["none", "invalid", "personal"],
+)
+def test_a_project_with_no_usable_org_policy_still_serves(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    text: str | None,
+    personal: bool,
+    expected: str,
+) -> None:
+    if text is not None:
+        (tmp_path / "sharing.yml").write_text(text, encoding="utf-8")
+
+    assert _load_org_policy(tmp_path, personal=personal) == expected
+
+    # The operator is told what is wrong, without the file's own text.
+    assert ("Nothing can be shared" in caplog.text) is (expected == "invalid")
+    assert "distinctive" not in caplog.text

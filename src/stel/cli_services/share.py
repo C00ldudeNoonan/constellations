@@ -21,15 +21,16 @@ from pydantic import TypeAdapter, ValidationError
 
 from ..agent_context import is_stable_id
 from ..config import load_project
+from ..config.project import ProjectConfig
 from ..config.sharing import (
     SHARING_POLICY_FILENAME,
     AccessGroup,
-    PolicyLayer,
     SharingPolicy,
     SharingPolicyError,
     load_sharing_policy,
 )
 from ..config.source import SourceConfig
+from ..profile import ProfileError, resolve_profile
 from ..sharing.evaluate import PolicyUnavailable, ShareFacts, ShareVerdict, evaluate_share
 from ..sharing.ledger import (
     Ledger,
@@ -41,6 +42,7 @@ from ..sharing.ledger import (
     write_ledger,
 )
 from ..sharing.notes import Note, NoteError, NoteId, discover_notes, note_id_for, read_note
+from ..sharing.org_policy import OrgPolicy, org_policy_from_file, org_policy_from_server
 from ..sharing.redaction import ShareRedactionError, redact_share
 from ..sharing.submission import (
     ShareSubmission,
@@ -73,6 +75,7 @@ class Preview:
     content_hash: str
     replaced: Mapping[str, int]
     verdict: ShareVerdict
+    org_policy_source: str
     # Why a policy could not be used, in the loader's words.
     policy_errors: tuple[str, ...]
 
@@ -112,7 +115,18 @@ class ShareStatus:
 @dataclass(frozen=True)
 class _Project:
     project_dir: Path
+    config: ProjectConfig
     sources: list[SourceConfig]
+
+
+@dataclass(frozen=True)
+class OrgPolicyOptions:
+    """Where the command line says to find the org policy. A `path` wins; without
+    one, the target's `mcp-upstream` is asked."""
+
+    path: Path | None
+    target: str | None
+    profiles_dir: Path | None
 
 
 def preview_share(
@@ -122,9 +136,10 @@ def preview_share(
     access_groups: tuple[str, ...],
     source_context_ids: tuple[str, ...],
     title: str | None,
-    org_policy: Path | None,
+    org_policy: OrgPolicyOptions,
+    now: datetime,
 ) -> Preview:
-    """The dry run. Writes nothing."""
+    """The dry run. Saves nothing about the share."""
     project = _personal_project(project_dir)
     return _prepare(
         project,
@@ -132,6 +147,7 @@ def preview_share(
         access_groups=_checked_groups(access_groups),
         source_context_ids=_checked_sources(source_context_ids),
         org_policy=org_policy,
+        now=now,
     )
 
 
@@ -169,7 +185,7 @@ def send_share(
     project_dir: Path,
     *,
     note: Path,
-    org_policy: Path | None,
+    org_policy: OrgPolicyOptions,
     output: Path,
     release_hold: bool,
     now: datetime,
@@ -200,6 +216,7 @@ def send_share(
         access_groups=proposal.access_groups,
         source_context_ids=proposal.source_context_ids,
         org_policy=org_policy,
+        now=now,
     )
     _require_allowed(preview)
     if preview.content_hash != proposal.content_hash:
@@ -306,7 +323,7 @@ def _personal_project(project_dir: Path) -> _Project:
             "`stel share` proposes notes from a personal project, one with `personal: true` "
             "in stel_project.yml. In a group's project, `sharing.yml` is the group's own policy"
         )
-    return _Project(project_dir=project_dir, sources=sources)
+    return _Project(project_dir=project_dir, config=config, sources=sources)
 
 
 def _prepare(
@@ -315,17 +332,15 @@ def _prepare(
     *,
     access_groups: tuple[str, ...],
     source_context_ids: tuple[str, ...] | None,
-    org_policy: Path | None,
+    org_policy: OrgPolicyOptions,
+    now: datetime,
 ) -> Preview:
     _require_shareable_text(note.id, note.title, note.body)
     errors: list[str] = []
-    person = _load_policy(project.project_dir / SHARING_POLICY_FILENAME, "person", errors)
-    org: SharingPolicy | PolicyUnavailable
-    if org_policy is None:
-        org = PolicyUnavailable("missing")
-        errors.append("No org policy. Pass the group's own `sharing.yml` with --org-policy")
-    else:
-        org = _load_policy(org_policy, "org", errors)
+    person = _load_person_policy(project.project_dir / SHARING_POLICY_FILENAME, errors)
+    org = _org_policy(project, org_policy, now=now)
+    if org.reason is not None:
+        errors.append(org.reason)
     verdict = evaluate_share(
         ShareFacts(
             kind="document",
@@ -342,7 +357,7 @@ def _prepare(
             sources=None,
         ),
         person=person,
-        org=org,
+        org=org.policy,
     )
     try:
         redacted = redact_share(note.title, note.body, extra=verdict.redact)
@@ -363,18 +378,45 @@ def _prepare(
         ),
         replaced=redacted.replaced,
         verdict=verdict,
+        org_policy_source=org.source,
         policy_errors=tuple(errors),
     )
 
 
-def _load_policy(
-    path: Path, layer: PolicyLayer, errors: list[str]
+def _load_person_policy(
+    path: Path, errors: list[str]
 ) -> SharingPolicy | PolicyUnavailable:
     try:
-        return load_sharing_policy(path, layer=layer)
+        return load_sharing_policy(path, layer="person")
     except SharingPolicyError as error:
         errors.append(str(error))
         return PolicyUnavailable(error.problem)
+
+
+def _org_policy(project: _Project, options: OrgPolicyOptions, *, now: datetime) -> OrgPolicy:
+    if options.path is not None:
+        return org_policy_from_file(options.path)
+    try:
+        profile = resolve_profile(
+            project.config,
+            project.project_dir,
+            target=options.target,
+            profiles_dir=options.profiles_dir,
+        )
+    except ProfileError as error:
+        raise ConfigClickError(str(error)) from error
+    if profile.mcp_upstream is None:
+        return OrgPolicy(
+            policy=PolicyUnavailable("missing"),
+            source="none",
+            reason=(
+                "No org policy. Pass the group's own `sharing.yml` with --org-policy, or "
+                "name the group's server as `mcp-upstream` in profiles.yml"
+            ),
+        )
+    return org_policy_from_server(
+        profile.mcp_upstream, project_dir=project.project_dir, now=now
+    )
 
 
 def _require_allowed(preview: Preview) -> None:

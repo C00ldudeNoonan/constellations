@@ -14,7 +14,7 @@ them imports `mcp`: a test written against the SDK's client would move with
 the SDK and could not tell the upgrade it was guarding had changed anything.
 
 What is pinned is what an operator documents (docs/mcp.md and
-docs/mcp-reference.md) or a client reads: the five tool names, each tool's
+docs/mcp-reference.md) or a client reads: the six tool names, each tool's
 argument and result contract, the shape of the `mcp_context/v2` responses,
 the refusals at the HTTP boundary, the OAuth discovery document, and the
 client identity a query-log row records. What is not pinned is the SDK's own
@@ -73,6 +73,7 @@ TOOL_NAMES = {
     "get_document",
     "get_context_lineage",
     "get_entity_neighbors",
+    "get_sharing_policy",
 }
 
 # Each tool as a client reads it from `tools/list`: argument name -> the
@@ -172,6 +173,11 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "error",
             "scope",
         ],
+    },
+    "get_sharing_policy": {
+        "arguments": {"schema_version": "mcp_context/v2"},
+        "required": [],
+        "result": ["schema_version", "policy_version", "policy", "problem", "error"],
     },
 }
 
@@ -673,14 +679,14 @@ def test_an_unknown_method_is_a_protocol_error_not_a_tool_result(
     assert raised.value.code in (-32601, -32602)
 
 
-# ─── the five tools ────────────────────────────────────────────────────────
+# ─── the six tools ─────────────────────────────────────────────────────────
 
 
-def test_exactly_five_tools_are_advertised(client: WireClient) -> None:
+def test_exactly_six_tools_are_advertised(client: WireClient) -> None:
     tools = client.rpc("tools/list")["tools"]
 
     assert {tool["name"] for tool in tools} == TOOL_NAMES
-    assert len(tools) == 5
+    assert len(tools) == 6
     # Every tool says what it is for: a client shows this to its model.
     assert all(tool["description"].strip() for tool in tools)
 
@@ -758,6 +764,17 @@ def test_list_context_models_response(client: WireClient) -> None:
     assert model["entity_types"] == ["series"]
     assert model["last_successful_materialization"] == "2026-07-20T12:00:00Z"
     assert {"chunk_id", "document_id", "text"} <= {f["name"] for f in model["schema_fields"]}
+
+
+def test_get_sharing_policy_response(client: WireClient) -> None:
+    """Additive in `mcp_context/v2` (ADR-0083). This server has no policy."""
+    assert _structured(_call(client, "get_sharing_policy", {})) == {
+        "schema_version": "mcp_context/v2",
+        "policy_version": None,
+        "policy": None,
+        "problem": "missing",
+        "error": None,
+    }
 
 
 def test_search_context_response(client: WireClient) -> None:

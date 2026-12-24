@@ -259,8 +259,8 @@ the operator's own files already have. On a shared host (a multi-user server,
 a jump box, a container with other tenants) another account can read
 whatever the server shows: `target/` artifacts, the warehouse path and last
 run's errors, and, under `stel ui --sentences` or `concept-cloud --serve`,
-governed sentences fetched with the operator's credentials and logged under
-their name, and under `stel ui --previews`, sample rows of every model. Run these servers only on a machine whose other users you would
+governed sentences fetched with the operator's credentials (and logged under
+their name where the query log is on), and under `stel ui --previews`, sample rows of every model. Run these servers only on a machine whose other users you would
 let read those, or not at all there.
 
 ### Trust model & filesystem boundaries
@@ -8126,8 +8126,9 @@ run results under `target-path`:
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
 - **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
-  8765; `--port`, `--sentences` and `--previews` are the only options), served through the same `stel.loopback` core
-  as `docs serve` (ADR-0076). Pages: `/` (project, sources, models), `/lineage.html`,
+  8765; `--port`, `--sentences` and `--previews` are its only options besides
+  the project, profiles and target ones), served through the same `stel.loopback` core
+  as `docs serve` (ADR-0076). [Watch a project in stel ui](stel-ui.md) shows how to use it. Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
   `/history.html` and `/runs/<invocation_id>.html` (past runs, below),
   `/plan.html` (`plan.json`) and `/pending.html` (`pending.json`); the docs
@@ -8160,8 +8161,10 @@ run results under `target-path`:
   that carry a context model (exported with `--context-model`). It is off by
   default, and the cost is the reason: it builds the project's governed
   `ContextService` (reading the profile and the warehouse or index, failing at
-  startup on a credential error) and every click writes a query-log row naming
-  `stel concept-cloud` as the client. Without the flag
+  startup on a credential error), and where the target enables `mcp-query-log`
+  (off by default) every click writes a row naming `stel concept-cloud` as the
+  client. The first click opens the search index and the UI keeps it open, so an
+  index in a `duckdb` store blocks `stel run` until the UI stops (ADR-0084). Without the flag
   `/star_map/<name>/_stel/source` and `/star_map/<name>/_stel/source/health` are
   ordinary 404s and the viewer shows no button. With it, a map's page asks the
   paths under its own name, so each map is answered through its own bundle and

@@ -511,7 +511,7 @@ _SEEDERS_BY_TYPE: dict[str, Seeder] = {
 }
 
 
-_AVAILABLE_TEMPLATES = ("json", "pdf", "markdown", "html", "demo", "personal")
+_AVAILABLE_TEMPLATES = ("json", "pdf", "markdown", "html", "demo", "personal", "group")
 _TEMPLATED_SUFFIXES = frozenset({".yml", ".yaml", ".md", ".py", ".sql"})
 _TEMPLATES_ROOT = Path(__file__).parent / "templates"
 # Importing a template's transform module (a test does; so can a user poking
@@ -530,8 +530,9 @@ _TEMPLATE_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
     show_default=True,
     help=(
         "Which backend to scaffold for, `demo` for a complete offline "
-        "project with its own documents, or `personal` for a local search "
-        "store over your own notes folder."
+        "project with its own documents, `personal` for a local search "
+        "store over your own notes folder, or `group` for a store over the notes "
+        "people share with their group."
     ),
 )
 def init(path: str, template: str) -> None:
@@ -577,6 +578,12 @@ def init(path: str, template: str) -> None:
         click.echo("  stel run")
         click.echo('  stel search --model notes_search --query "drafts" --mode text')
         click.echo("  # then follow README.md: serving it to an agent, and what embedding sends")
+        return
+    if template == "group":
+        click.echo("  # read README.md first: it says what sharing does not protect against")
+        click.echo("  # change the group in sharing.yml, then accept a share:")
+        click.echo("  stel intake FILE --from SUBJECT --target local")
+        click.echo("  stel run")
         return
     if template == "json":
         click.echo("  uv run stel seed --count 20")

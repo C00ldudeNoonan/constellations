@@ -459,6 +459,36 @@ def test_a_column_null_in_the_first_flush_does_not_break_a_later_one(
     assert sum(1 for note in notes if note[0] is not None) == DOCUMENTS - 4
 
 
+def test_a_list_column_passes_through_as_a_list(tmp_path: Path) -> None:
+    """It was turned into JSON text, which does not fit a list column, so every
+    value became NULL. A search index that filters on `access_groups` then had
+    none to filter on (issue #1086)."""
+    project = _project(tmp_path, flush_every=2)
+    (project / "transforms").mkdir()
+    (project / "transforms" / "grouped.py").write_text(
+        "import polars as pl\n\n\ndef run(deps):\n"
+        "    return deps['document_chunks'].with_columns(\n"
+        "        pl.lit(['eng', 'platform']).alias('access_groups')\n    )\n",
+        encoding="utf-8",
+    )
+    models = project / "models" / "documents.yml"
+    models.write_text(
+        models.read_text(encoding="utf-8").replace(
+            "    depends_on: [ref('document_chunks')]\n",
+            "    depends_on: [ref('grouped')]\n",
+        )
+        + "  - name: grouped\n    depends_on: [ref('document_chunks')]\n"
+        "    transform: {type: python, module: transforms.grouped}\n"
+        "    materialization: full\n",
+        encoding="utf-8",
+    )
+
+    run_project(project)
+
+    groups = _query(project, 'SELECT access_groups FROM "db".docs.document_embeddings')
+    assert groups == [(["eng", "platform"],)] * DOCUMENTS
+
+
 def test_a_warehouse_failure_is_not_reported_as_a_provider_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

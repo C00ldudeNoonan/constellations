@@ -44,7 +44,9 @@ read, and what they never found, and then propose the documentation fix.
   behind an MCP server that filters every row by tenant and grant. It can run
   locally, behind your own proxy or token verifier, or on the FastMCP Gateway.
   A personal project can name that server and search both in one call. See
-  [Serve context over MCP](docs/mcp.md).
+  [Serve context over MCP](docs/mcp.md). People can also share single notes
+  with it: `stel init ours --template group` starts a project that
+  [publishes them](docs/reference.md#publish-accepted-shares).
 - **Learning from use.** `stel transcripts sync` turns Claude Code and Codex
   sessions into searchable documents that record the context each session
   read. From that corpus, `stel suggest dbt` proposes a `description:` for

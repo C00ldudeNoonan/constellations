@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `stel init --template group` publishes the shares a group accepted (#1086, ALE-1215, theme ALE-1142; ADR-0083, ADR-0087). It reads `stel_shares`, checks every row against the group's `sharing.yml` on every `stel run`, and builds a search index filtered by access group. A share the policy stops allowing leaves the index and keeps its row, and the run says which and why. With a missing or invalid policy nothing is published. New `redact` types also apply to shares accepted earlier. The records a share declared as sources are not checked again. Tested on DuckDB only. See "Publish accepted shares" in `docs/reference.md`.
+
+- Fixed: an `embed:` model wrote NULL in place of every list column it passed through, such as `access_groups` (#1086). A search index that filters on one then refused to build, or matched no reader. Nobody could read more than they should. Rows embedded before this keep their NULLs until they are processed again, for example with `stel run --full-refresh --select <embed model>+`, which calls the embedding provider again unless `embedding.cache_path` is set.
+
 ## v0.35.0 - 2026-12-24
 
 - **Upgrading.** Five built-in backends changed identity in this release: `llm` (#941, #1079), `email` (#970), `markdown` (#968, #970, #997, #1006, #1022), `html` (#1022) and `pdf` (#968). Run `stel plan` after upgrading. Rows are unchanged for all of them but one case, so `stel adopt --select <model>` is enough: the exception is a markdown model whose frontmatter has unquoted dates or timestamps, which are now written as ISO 8601 text (#997). Reprocess those, with `--full-refresh` where the column was typed by inference.

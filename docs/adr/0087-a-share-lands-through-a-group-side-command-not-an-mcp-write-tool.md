@@ -1,6 +1,6 @@
 # ADR-0087: A share is a file the group's own command lands, not a write tool on the MCP server
 
-- **Status:** proposed
+- **Status:** accepted; amends 0083
 - **Date:** 2026-12-23
 - **Prompted by:** #1053 (ALE-1147, theme ALE-1142); fills in step 7 of
   [ADR-0083](0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md)

@@ -1,9 +1,10 @@
 # Constellations (`stel`)
 
-**dbt for unstructured data.** Declarative YAML pipelines that turn folders of
-documents — PDFs, markdown, HTML, JSON, email, free-form text — into warehouse
-tables. Incremental processing, schema tests, dbt-style selectors, profiles,
-and a manifest artifact you can wire into other tools.
+**Tested, governed context for AI agents, built from your own documents.**
+Declarative YAML pipelines turn folders of documents (PDFs, markdown, HTML,
+JSON, email, free-form text) into warehouse tables, search indexes and the
+context an agent reads over MCP. Incremental processing, schema tests,
+selectors, profiles, and a manifest artifact you can wire into other tools.
 
 stel is an active, pure-Python preview. It supports DuckDB, MotherDuck and
 BigQuery warehouses; local, GCS and Google Drive sources; document chunk
@@ -43,8 +44,9 @@ The 2026 landscape for unstructured document pipelines has two stable poles:
 stel is the **opinionated, declarative path through the second lane**.
 Where LlamaIndex is imperative Python, stel is YAML + a manifest + tests +
 lineage. Where Snowflake Cortex Search hides everything, stel makes every
-stage inspectable and reproducible. It's *dbt-shaped*: the same DAG +
-selectors + tests + artifacts pattern, applied to unstructured data.
+stage inspectable and reproducible: a dependency graph of declared models,
+with selectors, tests and artifacts, from documents through to the context an
+agent reads.
 
 ---
 
@@ -796,8 +798,8 @@ stays reserved even though no internal table uses it any more.
 
 ## Selectors
 
-dbt-shaped. Whitespace-separated tokens, optional `+` modifiers, and the
-`tag:`, `kind:` and `state:` prefixes.
+Whitespace-separated tokens, optional `+` modifiers, and the `tag:`,
+`kind:` and `state:` prefixes, in the syntax dbt users already know.
 
 ```bash
 stel run --select raw_pdf_text       # one model
@@ -8047,7 +8049,7 @@ run results under `target-path`:
   `new_rows`, `deleted_rows`, the partition span and oldest pending value,
   the first cluster column's distinct count, and the bytes estimate.
   `changed_rows` is null unless `--include-changed`. `schema_version: 1`. `--json` prints it.
-- **`sources.yml`** — only when you call `emit-dbt-sources`. dbt-shaped.
+- **`sources.yml`** — only when you call `emit-dbt-sources`, in dbt's `sources.yml` format.
 - **`docs/`** — static HTML site (`stel docs generate`) with project overview,
   Mermaid DAG, per-model pages. Serve locally with `stel docs serve`, which binds
   `127.0.0.1` only (the address is not configurable, and `--port` is the only
@@ -8230,7 +8232,7 @@ src/stel/
 ├── adapters/              # warehouse adapters + adapter-owned incremental state
 ├── runner.py              # extract → materialize orchestration
 ├── manifest.py            # target/manifest.json + run_results.json
-├── dbt_export.py          # target/sources.yml (dbt-shaped)
+├── dbt_export.py          # target/sources.yml, for a dbt project
 ├── freshness.py           # source mtime check
 ├── backends/              # json, markdown, pdf, html, email, llm
 ├── transforms/runner.py   # loads user Python transform modules + TransformContext

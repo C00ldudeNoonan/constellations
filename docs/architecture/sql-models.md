@@ -11,7 +11,7 @@ registries, tenants, ACLs, and taxonomies; normalization, deduplication,
 effective dating, masking, aggregation; and processing large tables without
 pulling them through Python.
 
-This document defines a first-class, dbt-shaped SQL transform that runs **inside
+This document defines a first-class SQL transform, with a compiled `ref()`, that runs **inside
 the warehouse** and never moves rows through the stel process, without turning
 stel into a dbt-core reimplementation.
 

@@ -1,7 +1,7 @@
 # Orchestrating stel with Dagster (dagster-dbt)
 
-stel is a dbt-shaped package: its materialized tables are declared as dbt
-**sources** (`stel emit-dbt-sources`). That means it slots straight into the
+stel can declare its materialized tables as dbt **sources**
+(`stel emit-dbt-sources`). That means it slots straight into the
 [`dagster-dbt`](https://docs.dagster.io/integrations/libraries/dbt) integration —
 when your dbt project is loaded with `@dbt_assets`, any model that does
 `{{ source('dbt_ml_<project>', '<table>') }}` gets an upstream asset dependency,

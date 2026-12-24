@@ -125,6 +125,8 @@ SessionEvent = UserTurn | AssistantProse | ToolCall | WorkflowStart
 class ParsedSession:
     harness: Harness
     session_id: str
+    # See `contract.TranscriptDocument.session_group_id`.
+    session_group_id: str | None
     source_path: Path
     project_path: str | None
     git_branch: str | None

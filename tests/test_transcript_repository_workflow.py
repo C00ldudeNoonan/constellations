@@ -462,9 +462,9 @@ def test_the_contract_refuses_an_inconsistent_repository(repository: dict[str, A
         )
 
 
-def test_a_landed_document_is_v1_3_and_validates(tmp_path: Path) -> None:
+def test_a_landed_document_is_the_current_version_and_validates(tmp_path: Path) -> None:
     landed = convert_file(_claude_session(tmp_path, "/work/app"), tmp_path / "out")
     assert landed is not None
     payload = json.loads(landed.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == "transcript/v1.3"
+    assert payload["schema_version"] == "transcript/v1.4"
     TranscriptDocument.model_validate(payload)

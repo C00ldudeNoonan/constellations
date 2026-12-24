@@ -147,6 +147,7 @@ def parse_claude_code(
     return ParsedSession(
         harness=HARNESS,
         session_id=session_id,
+        session_group_id=None,
         source_path=path,
         project_path=project_path,
         git_branch=git_branch,

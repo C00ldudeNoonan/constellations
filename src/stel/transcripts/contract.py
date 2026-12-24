@@ -1,7 +1,7 @@
 """The transcript/v1 landing contract (issue #360).
 
-One JSON document per agent session, written into a landing directory that an
-ordinary local source then consumes through the json backend. The rendered
+One JSON document per agent session (for Codex, per thread), written into a
+landing directory that an ordinary local source then consumes through the json backend. The rendered
 `text` carries the whole reduced session with one `## [<ordinal>] <prompt>`
 markdown heading per exchange, so the existing chunk splitter attributes every
 chunk to the exchange that produced it; `exchanges` carries the structured
@@ -25,7 +25,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # null in an older document, meaning "not recorded", never "nothing to record".
 # v1.3 adds `TranscriptDocument.repository` and `.workflows` (issue #1038), so a
 # sharing rule can match on them (ADR-0083). Additive, null when not recorded.
-TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.3"
+# v1.4 adds `TranscriptDocument.session_group_id` (issue #1052), when a Codex
+# document's `session_id` became its thread's own id. Additive, null when not
+# recorded.
+TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.4"
 
 Harness = Literal["claude-code", "codex"]
 
@@ -248,10 +251,20 @@ class TranscriptDocument(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal[
-        "transcript/v1", "transcript/v1.1", "transcript/v1.2", "transcript/v1.3"
+        "transcript/v1",
+        "transcript/v1.1",
+        "transcript/v1.2",
+        "transcript/v1.3",
+        "transcript/v1.4",
     ] = TRANSCRIPT_SCHEMA_VERSION
     harness: Harness
+    # Unique per document: the session's id for Claude Code, the thread's for
+    # Codex, where one session can hold several threads.
     session_id: str = Field(pattern=SESSION_ID_PATTERN)
+    # The id a Codex session's main, subagent and forked threads share. Equal
+    # to `session_id` on the main thread. Null means not recorded: a document
+    # older than v1.4, a rollout that has none, or a Claude Code session.
+    session_group_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
     source_path: str
     project_path: str | None
     git_branch: str | None

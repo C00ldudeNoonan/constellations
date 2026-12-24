@@ -9,6 +9,8 @@ headings unique when prompts repeat ("continue").
 Landing writes are atomic (temp file + replace) and named
 `{harness}-{session_id}.json`, so re-converting a grown live session rewrites
 exactly one document and content-hash-based extraction reprocesses only it.
+For Codex the id is the thread's, so a session's subagent and forked threads
+each land as their own document (issue #1052).
 """
 from __future__ import annotations
 
@@ -156,6 +158,7 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
     return TranscriptDocument(
         harness=session.harness,
         session_id=session.session_id,
+        session_group_id=session.session_group_id,
         source_path=str(session.source_path),
         project_path=session.project_path,
         git_branch=session.git_branch,

@@ -7577,8 +7577,8 @@ reading them is a downstream concern.
 ## Agent transcripts
 
 `stel transcripts` converts Claude Code and Codex session transcripts into
-`transcript/v1` landing documents — one reduced JSON file per session — that
-an ordinary local `json` source then consumes (issue #360). The session is
+`transcript/v1` landing documents — one reduced JSON file per session, or per
+thread for Codex — that an ordinary local `json` source then consumes (issue #360). The session is
 the document and the *exchange* (one user prompt plus every assistant and
 tool turn it caused) is the unit chunks attribute to: each exchange renders
 under a `## [<ordinal>] <prompt>` markdown heading, so a `chunk:` model with
@@ -7757,6 +7757,65 @@ an automation, so its `workflows` is null rather than empty.
 
 These fields make the document `transcript/v1.3`. `v1` to `v1.2` documents
 remain valid, with `repository` and `workflows` null, meaning not recorded.
+
+**Each Codex thread is its own document** (issue #1052). A Codex session's main
+thread, its subagents and its forks each write a rollout. A document's
+`session_id` is the thread's own id (`session_meta.id`), so each lands in its
+own file, and `session_group_id` is the id they share (`session_meta.session_id`):
+group by it to put a session back together. On the main thread the two are
+equal. A rollout with no `id` uses the shared id for both. `session_group_id`
+is null when it was not recorded: in a document older than `transcript/v1.4`,
+in a rollout with no usable `session_id`, and in every Claude Code document. A
+Claude Code session is one document: a subagent's own file has sidechain
+records only, so it converts to nothing.
+
+A fork's rollout can open with a copy of its parent's history. stel does not
+remove it, so those exchanges are in both documents, and so are the
+retrieval judgments and correction inputs derived from them, each under its own
+`session_id`. A count over those rows counts a repeated exchange once per
+document.
+
+This field makes the document `transcript/v1.4`. `v1` to `v1.3` documents remain
+valid.
+
+**Upgrading Codex documents landed before v1.4.** They were named by the shared
+id, so threads of one session overwrote each other and only the last one
+converted was kept.
+
+1. Run `stel transcripts sync`. Every thread whose rollout is still on disk
+   lands under its own id, and a main thread's file is rewritten in place.
+2. Remove the superseded files. `sync` never deletes one, and a file named by a
+   shared id that no remaining thread has is not rewritten, so it stays as a
+   second copy of one thread. This lists them:
+
+   ```python
+   import json
+   from pathlib import Path
+
+   landing = Path("<landing-dir>")
+   documents = {
+       path: json.loads(path.read_text(encoding="utf-8"))
+       for path in landing.glob("codex-*.json")
+   }
+
+
+   def rollout(document):
+       return Path(document["source_path"]).name.removesuffix(".zst")
+
+
+   relanded = {rollout(d) for d in documents.values() if "session_group_id" in d}
+   for path, document in documents.items():
+       if "session_group_id" not in document and rollout(document) in relanded:
+           print(path)
+   ```
+
+   Keep any other file without `session_group_id`: its rollout is gone or was
+   not converted, so it may be the only copy.
+3. Run the project as usual. Incremental models pick up the new, rewritten and
+   removed files, and no `--full-refresh` is needed unless you add
+   `session_group_id` to a model's `fields`. Golden sets already promoted are
+   files and do not change; one drafted from Codex sessions may cite a shared id
+   under `evidence.sessions`.
 
 `sync` skips any transcript modified within `--min-idle-seconds`
 (default 300): that file is a live session, and its sealed exchanges land on

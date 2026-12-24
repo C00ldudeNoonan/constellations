@@ -519,7 +519,7 @@ extraction models preflight credentials even if their response cache is warm.
 ## The CLI
 
 ```
-stel init <path> [--template {json,pdf,markdown,html,demo,personal}]  # scaffold a fresh project, named after the path's last folder
+stel init <path> [--template {json,pdf,markdown,html,demo,personal,group}]  # scaffold a fresh project, named after the path's last folder
 stel seed [--count N] [--type {invoices,posts,...,tickets,emails}]
 stel compile                                             # parse YAML, validate DAG, write manifest.json
 stel compile --check-models                              # also check each NLP route's model is installed and reports its language
@@ -8389,19 +8389,8 @@ soon: the group keeps the text until you do.
 keyed on `share_id`. Only `stel intake` should write to it. `policy_ref` names
 every org rule that allows the share, separated by commas, and `accepted_by` is
 `STEL_INTAKE_ACTOR` or the OS user. That name tells operators apart and does not
-authenticate them. Nothing is published until the project reads the relation:
-
-```yaml
-sources:
-  - name: shares
-    path: warehouse://stel_shares
-    key_column: share_id
-```
-
-stel has no ready-made models for the next step yet. Whoever writes them must
-check each row against the current policy on every build, as
-[ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md)
-describes.
+authenticate them. Nothing is published until the project reads the relation and
+builds: see [Publish accepted shares](#publish-accepted-shares).
 
 **Warehouses.** DuckDB is tested with real files. MotherDuck uses the same
 adapter, but nothing keeps two writers apart there, so run one `stel intake` at a
@@ -8410,6 +8399,65 @@ it has no null array, so a share with no declared sources reads back with an
 empty `source_context_ids`. Snowflake is refused: its adapter cannot write yet.
 
 Like `stel share`, this is a command and not an MCP tool.
+
+### Publish accepted shares
+
+`stel init <name> --template group` scaffolds a group's project: a
+`warehouse://` source over `stel_shares`, a model that checks every share
+against the policy, and a governed search index over what is left.
+
+**Before anyone shares, tell them this:**
+
+- **Withdrawing waits for the operator.** The text stays readable until they
+  process the withdrawal file and the next build ends.
+- **Submission files must be deleted by hand.** Each one holds the full text, and
+  stel cannot reach the copies.
+- **Redaction misses things.** Someone has to read the text.
+- **The operator vouches for the sender.** Nothing checks `--from`.
+
+```bash
+stel init ours --template group
+cd ours
+# edit sharing.yml, then for each share:
+stel intake ../retries.json --from ana --target local
+stel intake ../retries.json --from ana --target local --accept HASH
+stel run
+```
+
+The project's `README.md` walks through the whole path, from a personal note to a
+search. Until the first share is accepted there is no `stel_shares`, and
+`stel run` stops and says it cannot read it.
+
+**The policy is checked on every build.** `document_registry` calls
+`stel.sharing.permitted.permitted_shares`, which evaluates each landed row
+against `sharing.yml` as it is now. Keep that model `materialization: full`: an
+incremental one skips rows that did not change, and would keep publishing a share
+the policy has stopped allowing.
+
+| What changed | What the next complete `stel run` does |
+| --- | --- |
+| The policy no longer allows a share | It leaves the index. The run warns with its `share_id` and the reason, and its row stays in `stel_shares` |
+| The rule is restored | The share comes back |
+| `sharing.yml` is missing or not valid | Nothing is published, and the run warns. It does not fail, because that would leave the old index in use |
+| `redact` names a new type | It is applied to shares accepted under an older policy too, which needs the `pii` extra. A share it cannot run on is left out |
+| A new `hold` | Nothing. Accepting a share released its hold |
+| A withdrawal was accepted | The share leaves the index |
+
+A run with `--select` or `--source-filter` may not do any of this.
+
+**What a build does not check.** The records a share declared with `--source` are
+checked when it is accepted and not again. If one of them is restricted later,
+the share keeps its audience. Withdraw it, or narrow the policy.
+
+**Who can find a share.** Rows are never public, and the index filters on
+`access_groups`, so a reader needs one of the share's groups. `stel search` has
+no verified reader and refuses the index: search it through
+[`stel mcp serve`](mcp.md). `stel_shares` and `raw_shares` hold every accepted
+share, so do not give readers the warehouse itself. The owner is in
+`document_registry.owner_subject`, and not in the index.
+
+The template is tested on DuckDB. Reading shares from BigQuery or MotherDuck has
+not been run.
 
 ## Sharing policy
 

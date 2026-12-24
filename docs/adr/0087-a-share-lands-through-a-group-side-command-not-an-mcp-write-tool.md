@@ -293,3 +293,15 @@ room:
 - `access_groups` lands as an array on DuckDB, shown with a real file, and is
   still an array when read through a `warehouse://` source. On BigQuery only what
   is sent is tested. Extraction is not tested on either.
+
+Since built, by #1086 (ALE-1215), which adds the group's build as
+`stel init --template group`:
+
+- `stel.sharing.permitted` holds the check, so a project calls it and does not
+  copy it. A policy that cannot be used publishes nothing, and the build goes on.
+- An org `hold` added after a share landed does not unpublish it.
+- `redact` types added since a share landed are applied when it is built.
+- A share's declared sources are not looked up again. A context id changes when
+  its document is edited, so that would withdraw shares nobody meant to.
+- `access_groups` does not survive extraction as an array: it arrives as JSON
+  text, and the check reads it back. This is shown on DuckDB only.

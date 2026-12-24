@@ -1,0 +1,13 @@
+# What this group accepts from its people. `stel intake` checks a share against
+# this file when it arrives, and every build checks all of them again.
+#
+# Nothing is allowed unless a rule here says so. Change `team` to a group your
+# readers hold. A share may name any of the groups listed, and no others.
+version: sharing_policy/v1
+rules:
+  - id: team-notes
+    direction: out
+    match:
+      kind: [document]
+    action: allow
+    access_groups: [team]

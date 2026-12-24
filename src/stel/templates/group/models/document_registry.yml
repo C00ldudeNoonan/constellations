@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: document_registry
+    description: "Every share that sharing.yml allows today, as one agent_context/v1 document"
+    depends_on: [ref('raw_shares')]
+    transform:
+      type: python
+      module: transforms.document_registry
+    agent_context:
+      contract: agent_context/v1
+      grain: document_registry
+    fields:
+      - {name: title, data_type: string}
+      - {name: text, data_type: string}
+      - {name: owner_subject, data_type: string}
+    # Keep this `full`. It checks every share against sharing.yml on every run.
+    # An incremental model skips rows that did not change, so a share would stay
+    # published after the policy stopped allowing it.
+    materialization: full
+    tests:
+      - not_null: [document_id, document_version_id, source_key, title, text, policy_ref]
+      - unique: document_version_id

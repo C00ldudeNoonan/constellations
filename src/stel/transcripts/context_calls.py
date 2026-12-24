@@ -33,7 +33,14 @@ from typing import Any, get_args
 
 from ..append_log import query_fingerprint
 from ..mcp_server.contracts import MCP_CONTEXT_SCHEMA_VERSION, MCPErrorCode
-from .contract import ContextScope, ContextTool, IdsStatus
+from .contract import (
+    MODEL_NAME_PATTERN,
+    ContextScope,
+    ContextTool,
+    IdsStatus,
+    RequestedGroupModelStatus,
+    RequestedScope,
+)
 from .events import ContextCall, ContextRead
 
 # The tool whose calls carry a (query, returned ids) judgment. The others are
@@ -64,10 +71,9 @@ _RECOGNISED_SCHEMA_VERSIONS = frozenset({MCP_CONTEXT_SCHEMA_VERSION, "mcp_contex
 _ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 _ERROR_CODES = frozenset(code.value for code in MCPErrorCode)
 
-# A read's `model` is the agent's own text, so it lands only when it is spelled
-# as a stel model name (`config.identifiers`), within the request contract's
-# 128 characters.
-_MODEL_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+# A read's `model` and a search's `group_model` are the agent's own text, so
+# each lands only when it is spelled as a stel model name.
+_MODEL_PATTERN = re.compile(MODEL_NAME_PATTERN)
 
 
 def parse_context_call(
@@ -118,6 +124,7 @@ def _search_call(
     query_text = query if isinstance(query, str) else None
     model = args.get("model")
     error_code = _error_code(payload)
+    requested_scope, group_model, group_model_status = _requested_sides(args)
     return ContextCall(
         model=model if isinstance(model, str) else None,
         # Fingerprinted with the same function and domain the MCP query log
@@ -142,7 +149,36 @@ def _search_call(
         ids_status=_ids_status(
             results, ("context_id", "chunk_id"), failed=error_code is not None
         ),
+        requested_scope=requested_scope,
+        requested_group_model=group_model,
+        requested_group_model_status=group_model_status,
     )
+
+
+def _requested_sides(
+    args: dict[str, Any],
+) -> tuple[RequestedScope | None, str | None, RequestedGroupModelStatus | None]:
+    """The `scope`, `group_model` and group model status a search asked for.
+
+    All null when the arguments lack one the server requires. The server
+    answered, so they were sent: the transcript's copy is what is missing (an
+    unparseable one arrives here empty), and an argument absent from it was not
+    necessarily omitted.
+    """
+    if any(name not in args for name in _REQUIRED_ARGUMENTS[SEARCH_TOOL]):
+        return None, None, None
+    scope: RequestedScope = "unrecognized"
+    if "scope" not in args:
+        scope = "omitted"
+    elif args["scope"] == "personal":
+        scope = "personal"
+    elif args["scope"] == "group":
+        scope = "group"
+    # The server's own default is null, so passing null is leaving it out.
+    if args.get("group_model") is None:
+        return scope, None, "omitted"
+    name = _model_name(args, "group_model")
+    return scope, name, "unrecognized" if name is None else "named"
 
 
 def _read_call(
@@ -176,7 +212,7 @@ def _read_call(
         status = _ids_status(rows, (*document_keys, "context_id"), failed=failed)
     return ContextRead(
         tool=tool,
-        model=_model_name(args),
+        model=_model_name(args, "model"),
         requested_document_id=_requested_id(tool, args, "document_id"),
         requested_document_version_id=_requested_id(tool, args, "document_version_id"),
         returned_document_ids=_ids(document_rows, "document_id"),
@@ -193,7 +229,7 @@ def _unread(tool: ContextTool, args: dict[str, Any], status: IdsStatus) -> Conte
     """A call whose result says nothing readable about what it returned."""
     return ContextRead(
         tool=tool,
-        model=_model_name(args),
+        model=_model_name(args, "model"),
         requested_document_id=_requested_id(tool, args, "document_id"),
         requested_document_version_id=_requested_id(tool, args, "document_version_id"),
         returned_document_ids=(),
@@ -250,8 +286,8 @@ def _requested_id(tool: ContextTool, args: dict[str, Any], key: str) -> str | No
     return value if _is_id(value) else None
 
 
-def _model_name(args: dict[str, Any]) -> str | None:
-    model = args.get("model")
+def _model_name(args: dict[str, Any], key: str) -> str | None:
+    model = args.get(key)
     if isinstance(model, str) and _MODEL_PATTERN.fullmatch(model):
         return model
     return None

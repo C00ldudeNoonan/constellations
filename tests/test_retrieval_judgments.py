@@ -212,7 +212,8 @@ def test_an_exchange_without_context_calls_contributes_nothing() -> None:
 # Since #1027 one `search_context` call on a personal server can return hits
 # from the personal store and the group server together. The transcript labels
 # each returned id (`returned_context_scopes`, #1018), but `model` names only
-# the personal side, and the group model the call named is not recorded.
+# the personal side. A document older than transcript/v1.5 does not record what
+# the call asked for, so its group hits name no model.
 
 
 def test_a_group_hit_is_never_attributed_to_the_personal_model() -> None:
@@ -249,7 +250,7 @@ def test_the_same_id_from_both_scopes_keeps_distinct_child_keys() -> None:
 
 def test_a_combined_search_with_no_personal_hits_says_nothing_of_the_personal_model() -> None:
     """The personal side matched nothing and the group answered (#1043,
-    effect 3). The transcript cannot tell that from a `scope: group` search,
+    effect 3). A document older than v1.5 cannot tell that from a `scope: group` search,
     whose `model` names the group's model, so no row is attributed to `model`
     and no `zero_result` is invented for it: a false negative is worse than a
     missing one."""
@@ -302,3 +303,133 @@ def test_scopes_survive_a_json_scalarizing_backend() -> None:
     )
 
     assert out["scope"].to_list() == ["personal", "group"]
+
+
+# ─── the request: what the call asked for (#1056, ALE-1208) ─────────────────
+
+
+def _asked(
+    scope: str = "omitted", group_model: str | None = None, **overrides: Any
+) -> dict[str, Any]:
+    """A transcript/v1.5 call, by default the merged search's two hits."""
+    return _call(
+        ids_status="complete",
+        requested_scope=scope,
+        requested_group_model=group_model,
+        requested_group_model_status="omitted" if group_model is None else "named",
+        **overrides,
+    )
+
+
+def _empty(**overrides: Any) -> dict[str, Any]:
+    return {
+        "returned_context_ids": [],
+        "returned_context_scopes": [],
+        "cited_context_ids": [],
+        "zero_results": True,
+        **overrides,
+    }
+
+
+def _hits(out: pl.DataFrame) -> list[tuple[Any, ...]]:
+    return out.select("context_id", "scope", "context_model", "judgment").rows()
+
+
+def test_a_group_only_search_belongs_to_the_model_it_names() -> None:
+    """With `scope: group`, `model` is the group's. The personal store was
+    never searched, so nothing negative is said of it."""
+    out = _run(_frame(_asked("group", returned_context_scopes=["group", "group"])))
+
+    assert _hits(out) == [
+        (_CTX_A, "group", "context_search", "cited"),
+        (_CTX_B, "group", "context_search", "returned_not_cited"),
+    ]
+
+
+def test_a_group_only_zero_result_is_the_groups() -> None:
+    out = _run(_frame(_asked("group", **_empty())))
+
+    assert _hits(out) == [(None, "group", "context_search", "zero_result")]
+
+
+@pytest.mark.parametrize("scope", ["omitted", "personal"])
+def test_a_merged_search_names_each_sides_model(scope: str) -> None:
+    out = _run(
+        _frame(_asked(scope, "runbooks", returned_context_scopes=["personal", "group"]))
+    )
+
+    assert _hits(out) == [
+        (_CTX_A, "personal", "context_search", "cited"),
+        (_CTX_B, "group", "runbooks", "returned_not_cited"),
+    ]
+
+
+@pytest.mark.parametrize("scope", ["omitted", "personal"])
+def test_a_merged_search_with_an_empty_personal_side_is_a_personal_negative(
+    scope: str,
+) -> None:
+    """The personal store was searched and matched nothing, which the group's
+    hits used to hide (#1056)."""
+    out = _run(
+        _frame(_asked(scope, "runbooks", returned_context_scopes=["group", "group"]))
+    )
+
+    assert _hits(out) == [
+        (_CTX_A, "group", "runbooks", "cited"),
+        (_CTX_B, "group", "runbooks", "returned_not_cited"),
+        (None, "personal", "context_search", "zero_result"),
+    ]
+    assert out["candidate_id"].n_unique() == out.height
+
+
+def test_a_merged_search_that_matched_nothing_is_one_personal_negative() -> None:
+    """The transcript does not say whether the group answered, so nothing is
+    said of its model."""
+    out = _run(_frame(_asked("omitted", "runbooks", **_empty())))
+
+    assert _hits(out) == [(None, "personal", "context_search", "zero_result")]
+
+
+def test_a_personal_only_search_is_the_models() -> None:
+    """A negative carries no scope: a group's own server, asked directly, gets
+    the same request and labels nothing."""
+    found = _run(_frame(_asked(returned_context_scopes=["personal", "personal"])))
+    empty = _run(_frame(_asked(**_empty())))
+
+    assert found["context_model"].to_list() == ["context_search", "context_search"]
+    assert "zero_result" not in found["judgment"].to_list()
+    assert _hits(empty) == [(None, None, "context_search", "zero_result")]
+
+
+def test_a_response_with_a_refused_id_is_no_proof_of_an_empty_personal_side() -> None:
+    """The hit whose id was not stel's could have been the personal one."""
+    call = _asked("omitted", "runbooks", returned_context_scopes=["group", "group"])
+    out = _run(_frame({**call, "ids_status": "partial"}))
+
+    assert "zero_result" not in out["judgment"].to_list()
+
+
+@pytest.mark.parametrize("requested", [None, "unrecognized"])
+def test_an_unknown_request_is_never_read_as_the_default(requested: str | None) -> None:
+    """Null is "not recorded" and `omitted` is "the default applied". Only the
+    second says the personal store was searched."""
+    call = _asked("omitted", "runbooks", returned_context_scopes=["group", "group"])
+    out = _run(_frame({**call, "requested_scope": requested}))
+
+    assert out["context_model"].to_list() == [None, None]
+    assert "zero_result" not in out["judgment"].to_list()
+
+
+def test_a_group_model_that_was_not_a_name_leaves_its_hits_unattributed() -> None:
+    call = _asked("omitted", returned_context_scopes=["personal", "group"])
+    out = _run(_frame({**call, "requested_group_model_status": "unrecognized"}))
+
+    assert out["context_model"].to_list() == ["context_search", None]
+
+
+def test_group_hits_nobody_asked_for_say_nothing_of_either_side() -> None:
+    """A response that contradicts its request is no proof of what was searched."""
+    out = _run(_frame(_asked(returned_context_scopes=["group", "group"])))
+
+    assert out["context_model"].to_list() == [None, None]
+    assert "zero_result" not in out["judgment"].to_list()

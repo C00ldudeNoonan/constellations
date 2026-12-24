@@ -96,7 +96,7 @@ history (issue #311).
 | [0084](0084-a-served-duckdb-index-blocks-a-run-and-the-run-is-refused.md) | A server that has answered a search holds a DuckDB index's file, so `stel run` beside it is refused rather than the server releasing the file; only a non-DuckDB index can be rebuilt while served | accepted; amends 0009 |
 | [0085](0085-personal-is-a-project-declaration-checked-against-every-target.md) | `personal: true` is a project declaration, not a profile key or implied by `mcp-upstream`; profile resolution refuses any target whose warehouse is not a local DuckDB file or whose stores are not all local, before discovery, credentials or any write | accepted |
 | [0086](0086-stel-ui-previews-a-models-rows-behind-a-flag-through-the-adapter.md) | `stel ui` shows a model's sample rows only behind `--previews`, through the adapter's projected, bounded `read_table_sample`; columns a `redact_pii` model withholds are never selected, and a cross-site page load reads nothing | accepted; amends 0076 |
-| [0087](0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md) | A share leaves the personal side as a file, and a command on the group's side checks, redacts and lands it as a `warehouse://` row after review; the MCP server gains no write tool, and an intake endpoint waits for a contributor who is not the operator | proposed |
+| [0087](0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md) | A share leaves the personal side as a file, and a command on the group's side checks, redacts and lands it as a `warehouse://` row after review; the MCP server gains no write tool, and an intake endpoint waits for a contributor who is not the operator | proposed; amends 0083 |
 
 ## When to write one
 

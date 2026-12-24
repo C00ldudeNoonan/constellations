@@ -5,6 +5,8 @@
 - **Prompted by:** #1053 (ALE-1147, theme ALE-1142); fills in step 7 of
   [ADR-0083](0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md)
   and builds on ADR-0006, ADR-0047, ADR-0082 and ADR-0085
+- **Amends:** ADR-0083, in the three places listed under
+  [What this changes in ADR-0083](#what-this-changes-in-adr-0083)
 
 ## Context
 
@@ -136,8 +138,9 @@ and tests run as they do for any source.
 
 Withdrawing is explicit. A file missing from a listing may have been moved, or
 its folder may be unavailable (ADR-0047), and the group's readers should not
-lose a document over that. A withdrawal travels as a file too, needs no
-approval, and removes the row by `share_id`. The next complete, unfiltered
+lose a document over that. A withdrawal travels as a file too and needs no
+approval. The operator names the sender with `--from`, as for a share, and the
+command removes the row only if that person owns it. The next complete, unfiltered
 build then drops the document from the extraction. Immediate hiding and
 tombstones are ALE-1165.
 
@@ -164,6 +167,16 @@ could be shared. `stel share` therefore also accepts `--org-policy <path>`,
 such as a checkout of the group's repo, read afresh at each evaluation. The
 copy may be out of date. The check on arrival uses the group's own policy, and
 that verdict stands.
+
+### What this changes in ADR-0083
+
+- **The owner.** ADR-0083 sets the owner from the sender's verified identity.
+  Here the operator vouches for the sender, and `owner_verified_by` says so.
+- **The org policy's source.** ADR-0083 fetches it only through the group's MCP
+  server. Here a person may also point at a local copy.
+- **The matchers.** `kind` joins `session`, `repo`, `workflow` and `topic`.
+
+Everything else in ADR-0083 stands.
 
 ## Alternatives considered
 

@@ -10,7 +10,8 @@ from click.testing import CliRunner
 from stel.cli import cli
 from stel.compiler import ConfigError
 from stel.config import load_project
-from stel.config.model import ModelConfig, RetrievalTestConfig
+from stel.config.model import ModelConfig
+from stel.config.retrieval_test import RetrievalTestConfig
 from stel.retrieval_eval import (
     RetrievalEvalError,
     build_retrieval_eval_artifact,
@@ -428,7 +429,7 @@ def test_artifact_schema_has_no_secrets_and_expected_shape(eval_project: Path) -
     results = run_retrieval_evaluation(eval_project)
     project, _sources, _models = load_project(eval_project)
     artifact = build_retrieval_eval_artifact(project, results)
-    assert artifact["version"] == 3
+    assert artifact["version"] == 4
     assert "against" not in artifact
     assert artifact["project"] == "eval_demo"
     entry = artifact["results"][0]

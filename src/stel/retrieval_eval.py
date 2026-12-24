@@ -7,6 +7,9 @@ failures (required/excluded IDs) independently of ranking-metric averaging —
 a query that leaks an excluded ID must fail even if its average recall is
 excellent.
 
+A search group's `retrieval_tests` run here too, through the function the MCP
+server answers a group query with (ADR-0089).
+
 See docs/architecture/semantic-retrieval.md ("Evaluation (#137)") for the
 golden-set row contract and design decisions this module implements.
 """
@@ -16,7 +19,7 @@ import json
 import math
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -24,9 +27,11 @@ from typing import Any
 from .adapters import WarehouseAdapter, create_adapter
 from .compiler import validate_project_contract
 from .config import load_project
-from .config.model import ModelConfig, RetrievalTestConfig
+from .config.model import ModelConfig
 from .config.project import ProjectConfig
-from .dag import parse_ref
+from .config.retrieval_test import RetrievalTestConfig
+from .config.search_partition import SearchGroupConfig
+from .dag import ProjectDAG, SelectionError, parse_ref
 from .embedding import resolve_search_embedding_identity
 from .hashing import canonical_fingerprint
 from .profile import ResolvedProfile, resolve_profile
@@ -35,17 +40,26 @@ from .retrieval_metrics import (
     QueryMetrics,
     aggregate_metrics,
     evaluate_query,
+    percentile,
 )
 from .search import (
+    DEFAULT_MAX_GROUP_FANOUT,
     SEARCH_LIMIT_CEILING,
     SearchError,
     SearchFilter,
     SearchFilterOperator,
+    SearchGroupMember,
     SearchMode,
+    SearchOutcome,
     SearchRequest,
     SearchResult,
+    SearchSession,
+    _search_group,
+    compiled_group_members,
     search,
 )
+from .search_groups import group_version
+from .timing import PhaseTimings
 
 
 class RetrievalEvalError(Exception):
@@ -69,6 +83,48 @@ class ThresholdStatus:
     status: str  # "pass" | "warn" | "fail"
 
 
+@dataclass(frozen=True)
+class EvaluationTarget:
+    """What a retrieval test scores: one search model, or one search group."""
+
+    name: str
+    tests: tuple[RetrievalTestConfig, ...]
+    #: The model itself, or a group's first member. The compiler has proved a
+    #: group's members share query modes, store and embedding identity.
+    model: ModelConfig
+    group: SearchGroupConfig | None = None
+
+
+@dataclass(frozen=True)
+class QuerySearch:
+    """How one golden query was answered, beside what it scored."""
+
+    #: Wall clock of every request the ranking took, less one-time set-up.
+    latency_ms: float
+    requests: int
+    #: The group members this query was routed to; None for a search model.
+    members_searched: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class GroupMemberEvidence:
+    model: str
+    logical_collection: str
+    partition: Mapping[str, Any]
+    #: Every generation that answered, in the order first seen. Empty when no
+    #: query was routed here; more than one means it was republished mid-test.
+    generations: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GroupEvidence:
+    version: str
+    target: str
+    store_type: str
+    max_fanout: int
+    members: tuple[GroupMemberEvidence, ...]
+
+
 @dataclass
 class RetrievalTestResult:
     model_name: str
@@ -84,6 +140,30 @@ class RetrievalTestResult:
     embedding_identity: dict[str, Any] | None = None
     store_provenance: dict[str, Any] | None = None
     golden_set_hash: str = ""
+    #: By query id. Empty on a result read back from a recorded artifact.
+    searches: dict[str, QuerySearch] = field(default_factory=dict)
+    #: Set only when a search group was scored.
+    group: GroupEvidence | None = None
+
+    def latency_ms(self) -> dict[str, float] | None:
+        """Per-query latency summarized, or None when none was measured."""
+        measured = sorted(item.latency_ms for item in self.searches.values())
+        if not measured:
+            return None
+        return {
+            "p50": round(percentile(measured, 0.5), 3),
+            "p95": round(percentile(measured, 0.95), 3),
+            "max": measured[-1],
+        }
+
+    def fanout(self) -> tuple[int, int] | None:
+        """The fewest and most members one query searched, for a group."""
+        counts = [
+            len(item.members_searched)
+            for item in self.searches.values()
+            if item.members_searched is not None
+        ]
+        return (min(counts), max(counts)) if counts else None
 
     @property
     def status(self) -> str:
@@ -107,80 +187,144 @@ def run_retrieval_evaluation(
     exclude: str | None = None,
     target: str | None = None,
     profiles_dir: Path | None = None,
+    max_group_fanout: int = DEFAULT_MAX_GROUP_FANOUT,
 ) -> list[RetrievalTestResult]:
     project, sources, models = load_project(project_dir)
     dag = validate_project_contract(project, sources, models, project_dir)
+    selected = select_evaluation_targets(dag, project, select=select, exclude=exclude)
     resolved = resolve_profile(project, project_dir, target=target, profiles_dir=profiles_dir)
-    selected = set(dag.select_models(select=select, exclude=exclude))
     return evaluate_search_models(
         project_dir,
+        project,
         models,
         resolved,
         selected=selected,
         target=target,
         profiles_dir=profiles_dir,
+        max_group_fanout=max_group_fanout,
     )
+
+
+def evaluation_targets(
+    project: ProjectConfig, models: Sequence[ModelConfig]
+) -> dict[str, EvaluationTarget]:
+    """Every model, then every search group, by name. One namespace: the
+    compiler refuses a group named like a model."""
+    targets = {
+        model.name: EvaluationTarget(model.name, tuple(model.retrieval_tests), model)
+        for model in models
+    }
+    for group in project.search_groups:
+        first = targets[group.members[0]].model
+        targets[group.name] = EvaluationTarget(
+            group.name, group.retrieval_tests, first, group=group
+        )
+    return targets
+
+
+def select_evaluation_targets(
+    dag: ProjectDAG, project: ProjectConfig, *, select: str | None, exclude: str | None
+) -> set[str]:
+    """Models by the ordinary selector grammar, and search groups by name.
+
+    A group is not a DAG node, so it has no tags, kind or neighbors to select
+    it by; selecting a member or a tag its members share never pulls it in.
+    No `select` means every model and every group."""
+    group_names = {group.name for group in project.search_groups}
+    if select:
+        chosen, rest = _split_group_names(select, group_names)
+        if rest:
+            chosen |= set(dag.select_models(select=rest))
+    else:
+        chosen = group_names | set(dag.select_models())
+    if exclude:
+        dropped, rest = _split_group_names(exclude, group_names)
+        if rest:
+            dropped |= set(dag.select_models(select=rest))
+        chosen -= dropped
+    return chosen
+
+
+def _split_group_names(expression: str, group_names: set[str]) -> tuple[set[str], str]:
+    named: set[str] = set()
+    rest: list[str] = []
+    for token in expression.split():
+        if token in group_names:
+            named.add(token)
+            continue
+        if token.strip("+") in group_names:
+            raise SelectionError(
+                f"'{token}': a search group is not a graph node, so it takes no `+`; "
+                "select it by name"
+            )
+        rest.append(token)
+    return named, " ".join(rest)
 
 
 def evaluate_search_models(
     project_dir: Path,
+    project: ProjectConfig,
     models: list[ModelConfig],
     resolved: ResolvedProfile,
     *,
     selected: set[str],
     target: str | None,
     profiles_dir: Path | None,
+    max_group_fanout: int,
 ) -> list[RetrievalTestResult]:
-    """Every `retrieval_tests` entry on the selected search models, in
-    project order, against one warehouse connection. The loaded-project
-    entry point for callers that already validated and resolved (the
-    comparison in `retrieval_compare.py`), so a project is compiled once."""
+    """Every `retrieval_tests` entry on the selected search models and groups,
+    in project order with groups last, against one warehouse connection. The
+    loaded-project entry point for callers that already validated and resolved
+    (the comparison in `retrieval_compare.py`), so a project is compiled once.
+
+    Each golden set is read once and shared, so two targets judged on one
+    golden set answer the same questions even if its model is rebuilt while
+    the evaluation runs."""
     models_by_name = {m.name: m for m in models}
-    targets = [
-        (model, test)
-        for model in models
-        if model.name in selected and model.search is not None
-        for test in model.retrieval_tests
+    work = [
+        (item, test)
+        for item in evaluation_targets(project, models).values()
+        if item.name in selected and item.model.search is not None
+        for test in item.tests
     ]
 
     results: list[RetrievalTestResult] = []
+    golden_sets: dict[str, list[dict[str, Any]]] = {}
     with create_adapter(resolved.warehouse, project_dir=project_dir) as adapter:
-        for model, test in targets:
-            results.append(
-                _run_one(
-                    project_dir,
-                    model,
-                    test,
-                    models_by_name,
-                    adapter,
-                    resolved,
-                    target=target,
-                    profiles_dir=profiles_dir,
+        for item, test in work:
+            golden_name = parse_ref(test.golden_set)
+            if golden_name not in golden_sets:
+                golden_sets[golden_name] = _read_golden_set(adapter, golden_name, test.name)
+            # One session per test, as a server would hold: a session per query
+            # would put project compilation in every latency, and one shared by
+            # all would hand the second target the first one's warm store.
+            session = SearchSession(project_dir, target=target, profiles_dir=profiles_dir)
+            try:
+                results.append(
+                    _run_one(
+                        session,
+                        item,
+                        test,
+                        golden_name,
+                        golden_sets[golden_name],
+                        models_by_name,
+                        resolved,
+                        max_group_fanout=max_group_fanout,
+                    )
                 )
-            )
+            finally:
+                session.close()
     return results
 
 
-def _run_one(
-    project_dir: Path,
-    model: ModelConfig,
-    test: RetrievalTestConfig,
-    models_by_name: dict[str, ModelConfig],
-    adapter: WarehouseAdapter,
-    resolved: ResolvedProfile,
-    *,
-    target: str | None,
-    profiles_dir: Path | None,
-) -> RetrievalTestResult:
-    assert model.search is not None
-    start = time.monotonic()
-    golden_name = parse_ref(test.golden_set)
+def _read_golden_set(
+    adapter: WarehouseAdapter, golden_name: str, test_name: str
+) -> list[dict[str, Any]]:
     golden_rows = adapter.read_table(golden_name).to_dicts()
     if not golden_rows:
         raise RetrievalEvalError(
-            f"Retrieval test '{test.name}' golden_set '{golden_name}' has no rows"
+            f"Retrieval test '{test_name}' golden_set '{golden_name}' has no rows"
         )
-
     query_ids = [_require_str(row, "query_id", golden_name) for row in golden_rows]
     repeated = sorted(query_id for query_id, n in Counter(query_ids).items() if n > 1)
     if repeated:
@@ -190,19 +334,139 @@ def _run_one(
             f"Golden-set '{golden_name}' repeats query_id {repeated}; query_id "
             "must be unique within a golden set"
         )
+    return golden_rows
 
+
+# Phases a long-lived server pays once rather than per query, so they are not
+# part of the latency a caller would see.
+_SETUP_PHASES = ("compile", "store_open", "warehouse_connect")
+
+
+class _Searcher:
+    """Answers one test's queries as a server would, noting time and routing."""
+
+    def __init__(
+        self, session: SearchSession, item: EvaluationTarget, *, max_group_fanout: int
+    ) -> None:
+        self._session = session
+        self._max_group_fanout = max_group_fanout
+        self.members: tuple[SearchGroupMember, ...] = (
+            compiled_group_members(session, item.group) if item.group is not None else ()
+        )
+        self._generations: dict[str, list[str]] = {}
+        self._seconds = 0.0
+        self._requests = 0
+        self._searched: set[str] = set()
+
+    def fetch(
+        self, request: SearchRequest, policy_filters: Sequence[SearchFilter]
+    ) -> Sequence[SearchResult]:
+        timings = PhaseTimings()
+        started = time.perf_counter()
+        outcome = self._search(request, policy_filters, timings)
+        elapsed = time.perf_counter() - started
+        phases = timings.snapshot()
+        self._seconds += max(0.0, elapsed - sum(phases.get(n, 0.0) for n in _SETUP_PHASES))
+        self._requests += 1
+        for model, generation in outcome.member_generations.items():
+            self._searched.add(model)
+            seen = self._generations.setdefault(model, [])
+            if generation not in seen:
+                seen.append(generation)
+        return outcome.results
+
+    def _search(
+        self,
+        request: SearchRequest,
+        policy_filters: Sequence[SearchFilter],
+        timings: PhaseTimings,
+    ) -> SearchOutcome:
+        if self.members:
+            return _search_group(
+                self._session,
+                request,
+                self.members,
+                max_fanout=self._max_group_fanout,
+                policy_filters=policy_filters,
+                timings=timings,
+            )
+        return search(
+            self._session.project_dir,
+            request,
+            policy_filters=policy_filters,
+            timings=timings,
+            session=self._session,
+        )
+
+    def take_query(self) -> QuerySearch:
+        """The query just answered; the next `fetch` starts another."""
+        taken = QuerySearch(
+            latency_ms=round(self._seconds * 1000, 3),
+            requests=self._requests,
+            members_searched=tuple(sorted(self._searched)) if self.members else None,
+        )
+        self._seconds, self._requests, self._searched = 0.0, 0, set()
+        return taken
+
+    def group_evidence(
+        self, model: ModelConfig, resolved: ResolvedProfile
+    ) -> GroupEvidence | None:
+        if not self.members:
+            return None
+        assert model.search is not None and resolved.retrieval is not None
+        alias = model.search.store or resolved.retrieval.default
+        members = tuple(
+            GroupMemberEvidence(
+                model=member.model,
+                logical_collection=member.logical_collection,
+                partition=member.partition.identity(),
+                generations=tuple(self._generations.get(member.model, ())),
+            )
+            for member in self.members
+        )
+        return GroupEvidence(
+            version=group_version(
+                [{"model": m.model, "partition": m.partition} for m in members]
+            ),
+            target=resolved.target_name,
+            store_type=resolved.retrieval.stores[alias].type,
+            max_fanout=self._max_group_fanout,
+            members=members,
+        )
+
+
+def _run_one(
+    session: SearchSession,
+    item: EvaluationTarget,
+    test: RetrievalTestConfig,
+    golden_name: str,
+    golden_rows: list[dict[str, Any]],
+    models_by_name: dict[str, ModelConfig],
+    resolved: ResolvedProfile,
+    *,
+    max_group_fanout: int,
+) -> RetrievalTestResult:
+    model = item.model
+    assert model.search is not None
+    start = time.monotonic()
     mode = SearchMode(test.mode) if test.mode else _default_mode(model.search.query.modes)
+    try:
+        searcher = _Searcher(session, item, max_group_fanout=max_group_fanout)
+    except SearchError as e:
+        raise RetrievalEvalError(f"Retrieval test '{test.name}' failed: {e}") from e
 
     per_query: list[QueryMetrics] = []
+    searches: dict[str, QuerySearch] = {}
     violations: list[PolicyViolation] = []
     store_provenance: dict[str, Any] | None = None
-    for row, query_id in zip(golden_rows, query_ids, strict=True):
+    for row in golden_rows:
+        query_id = _require_str(row, "query_id", golden_name)
 
         def _ctx(field_name: str, _query_id: str = query_id) -> str:
             return _field_context(golden_name, _query_id, field_name)
 
         request = SearchRequest(
-            model=model.name,
+            model=item.name,
             query=row.get("query_text") or None,
             vector=_parse_vector(row.get("query_vector"), context=_ctx("query_vector")),
             mode=SearchMode(row["mode"]) if row.get("mode") else mode,
@@ -217,13 +481,7 @@ def _run_one(
             _query_id: str = query_id,
         ) -> Sequence[SearchResult]:
             try:
-                return search(
-                    project_dir,
-                    replace(_request, limit=limit),
-                    target=target,
-                    profiles_dir=profiles_dir,
-                    policy_filters=_policy,
-                ).results
+                return searcher.fetch(replace(_request, limit=limit), _policy)
             except SearchError as e:
                 raise RetrievalEvalError(
                     f"Retrieval test '{test.name}' query '{_query_id}' failed: {e}"
@@ -232,7 +490,8 @@ def _run_one(
         hits, ranked_ids = _retrieve_ranking(
             _fetch, test, context=f"Retrieval test '{test.name}' query '{query_id}'"
         )
-        if store_provenance is None and hits:
+        searches[query_id] = searcher.take_query()
+        if store_provenance is None and hits and item.group is None:
             # Safe store identity (type, target, logical/physical collection) —
             # the same provenance a real caller sees, captured once per test
             # rather than re-derived; never includes credentials.
@@ -283,7 +542,7 @@ def _run_one(
             }
 
     return RetrievalTestResult(
-        model_name=model.name,
+        model_name=item.name,
         test_name=test.name,
         golden_set=golden_name,
         mode=mode.value,
@@ -298,6 +557,8 @@ def _run_one(
         golden_set_hash=canonical_fingerprint(
             golden_rows, domain="dbt_ml/retrieval_eval/golden_set"
         ),
+        searches=searches,
+        group=searcher.group_evidence(model, resolved),
     )
 
 
@@ -505,10 +766,48 @@ RETRIEVAL_EVAL_FILENAME = "retrieval_eval.json"
 # 2: each result carries `granularity` (issue #532).
 # 3: an optional top-level `against` block, present only on a run made with
 #    `--against` (issue #957).
-RETRIEVAL_EVAL_ARTIFACT_VERSION = 3
+# 4: each result carries `latency_ms` and `group`, and each query `latency_ms`,
+#    `requests` and `members_searched` (ADR-0089). `model` may name a search
+#    group; then `group` is an object and `store` is null.
+RETRIEVAL_EVAL_ARTIFACT_VERSION = 4
 # The oldest artifact `--against` can read: version 2 is the first to carry
 # every field the comparison pairs on (golden set hash, granularity).
 _OLDEST_COMPARABLE_VERSION = 2
+
+
+def group_to_dict(result: RetrievalTestResult) -> dict[str, Any] | None:
+    """The `group` block of both eval artifacts; None for a search model."""
+    group = result.group
+    if group is None:
+        return None
+    fewest, most = result.fanout() or (0, 0)
+    return {
+        "version": group.version,
+        "target": group.target,
+        "store_type": group.store_type,
+        "max_fanout": group.max_fanout,
+        "fanout": {"min": fewest, "max": most},
+        "members": [
+            {
+                "model": member.model,
+                "logical_collection": member.logical_collection,
+                "partition": dict(member.partition),
+                "generations": list(member.generations),
+            }
+            for member in group.members
+        ],
+    }
+
+
+def _search_to_dict(search_record: QuerySearch | None) -> dict[str, Any]:
+    if search_record is None:
+        return {"latency_ms": None, "requests": None, "members_searched": None}
+    members = search_record.members_searched
+    return {
+        "latency_ms": search_record.latency_ms,
+        "requests": search_record.requests,
+        "members_searched": None if members is None else list(members),
+    }
 
 
 def build_retrieval_eval_artifact(
@@ -532,9 +831,11 @@ def build_retrieval_eval_artifact(
                 "mode": r.mode,
                 "granularity": r.granularity,
                 "store": r.store_provenance,
+                "group": group_to_dict(r),
                 "embedding": r.embedding_identity,
                 "status": r.status,
                 "duration_seconds": r.duration_seconds,
+                "latency_ms": r.latency_ms(),
                 "thresholds": [
                     {
                         "key": t.key,
@@ -557,6 +858,7 @@ def build_retrieval_eval_artifact(
                         "ranked_ids": list(q.ranked_ids),
                         "missing_ids": list(q.missing_ids),
                         "metrics": q.values,
+                        **_search_to_dict(r.searches.get(q.query_id)),
                     }
                     for q in r.per_query
                 ],

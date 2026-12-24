@@ -2117,16 +2117,21 @@ def test(
 
 @cli.command("eval")
 @click.option(
-    "--select", "select", default=None, help="Selector expression for search models to evaluate."
+    "--select",
+    "select",
+    default=None,
+    help="Selector expression for search models, or search group names, to evaluate.",
 )
-@click.option("--exclude", default=None, help="Selector expression for models to skip.")
+@click.option(
+    "--exclude", default=None, help="Selector expression, or search group names, to skip."
+)
 @click.option(
     "--compare",
     "compare",
     default=None,
     metavar="EXPR",
     help=(
-        "Selector for two or more variants of one search model to score on the same "
+        "Selector for two or more search models or search groups to score on the same "
         "golden set and report side by side, with each variant's delta from the baseline "
         "and the queries that moved. Writes target-path/retrieval_compare.json."
     ),
@@ -2167,6 +2172,16 @@ def test(
         "from the recorded run. Without it the comparison only reports."
     ),
 )
+@click.option(
+    "--max-group-fanout",
+    type=click.IntRange(min=1, max=1000),
+    default=16,
+    show_default=True,
+    help=(
+        "Most members one query on a search group may search, as on `stel mcp serve`; "
+        "a query that selects more fails the evaluation."
+    ),
+)
 @click.option("--json", "as_json", is_flag=True, help="Print the eval artifact to stdout.")
 @_verbose_option
 @_project_context_options
@@ -2180,14 +2195,15 @@ def eval_(
     bootstrap_seed: int,
     against: Path | None,
     tolerance: float | None,
+    max_group_fanout: int,
     as_json: bool,
     verbose: int,
     diagnostics_file: Path | None,
 ) -> None:
     """Run golden-set retrieval evaluations declared as `retrieval_tests:` on
-    search models (issue #137): recall/precision/hit-rate/MRR/NDCG@k against
-    labeled queries, plus hard policy-filter assertions. Writes
-    target-path/retrieval_eval.json."""
+    search models and search groups (issue #137): recall/precision/hit-rate/
+    MRR/NDCG@k against labeled queries, plus hard policy-filter assertions.
+    Writes target-path/retrieval_eval.json."""
     from .adapters import AdapterError
     from .cli_services.context import (
         CONFIG_ERRORS as _CONFIG_ERRORS,
@@ -2224,6 +2240,7 @@ def eval_(
             compare=compare,
             baseline=baseline,
             bootstrap_seed=bootstrap_seed,
+            max_group_fanout=max_group_fanout,
             target=target,
             profiles_dir=profiles_dir,
             as_json=as_json,
@@ -2243,6 +2260,7 @@ def eval_(
             exclude=exclude,
             target=target,
             profiles_dir=profiles_dir,
+            max_group_fanout=max_group_fanout,
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
@@ -2287,6 +2305,12 @@ def eval_(
             for t in r.thresholds
         )
         click.echo(f"{r.model_name:<{nw}}{r.test_name:<{tw}}{r.status:<8}{threshold_summary}")
+        fanout = r.fanout()
+        if r.group is not None and fanout is not None:
+            click.echo(
+                f"    search group: {fanout[0]} to {fanout[1]} of {len(r.group.members)} "
+                f"members searched per query (max {r.group.max_fanout})"
+            )
         for violation in r.policy_violations:
             click.echo(
                 f"    POLICY VIOLATION [{violation.query_id}] {violation.kind}: "
@@ -2321,6 +2345,7 @@ def _eval_compare(
     compare: str,
     baseline: str | None,
     bootstrap_seed: int,
+    max_group_fanout: int,
     target: str | None,
     profiles_dir: Path | None,
     as_json: bool,
@@ -2352,6 +2377,7 @@ def _eval_compare(
             target=target,
             profiles_dir=profiles_dir,
             bootstrap_seed=bootstrap_seed,
+            max_group_fanout=max_group_fanout,
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e

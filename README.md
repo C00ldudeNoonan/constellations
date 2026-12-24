@@ -11,14 +11,18 @@ an agent sees it.
 
 ```mermaid
 flowchart LR
-    docs[("your documents<br/><i>files · Drive · GCS · tables</i>")]
-    tables["tested tables<br/><i>extract · chunk · link</i>"]
-    index["search index<br/><i>vector + full text</i>"]
-    mcp["MCP server<br/><i>checks who is asking</i>"]
+    docs[("your documents<br/><i>files · Drive · GCS · tables</i>")]:::source
+    tables["tested tables<br/><i>extract · chunk · link</i>"]:::extraction
+    index["search index<br/><i>vector + full text</i>"]:::serve
+    mcp["MCP server<br/><i>checks who is asking</i>"]:::serve
     agent(["your agent"])
-    transcripts[("agent transcripts")]
+    transcripts[("agent transcripts")]:::source
     docs --> tables --> index --> mcp --> agent
     agent -. sessions .-> transcripts -. what was missing .-> tables
+    classDef source fill:#d9770622,stroke:#d97706,stroke-width:2px
+    classDef extraction fill:#10b98122,stroke:#10b981,stroke-width:2px
+    classDef transform fill:#8b5cf622,stroke:#8b5cf6,stroke-width:2px
+    classDef serve fill:#3b82f622,stroke:#3b82f6,stroke-width:2px
 ```
 
 The loop at the bottom is where stel is heading. It reads the agents' own
@@ -56,15 +60,19 @@ what a change makes stale:
 
 ```mermaid
 flowchart LR
-    src[("handbook/*.md")]
-    raw["raw_documents<br/><i>markdown backend</i>"]
-    chunks["handbook_chunks<br/><i>recursive chunks</i>"]
-    reg["document_registry<br/><i>agent_context/v1</i>"]
-    ctx["document_chunks<br/><i>agent_context/v1</i>"]
-    emb["chunk_embeddings"]
-    search["handbook_search<br/><i>governed index</i>"]
+    src[("handbook/*.md")]:::source
+    raw["raw_documents<br/><i>markdown backend</i>"]:::extraction
+    chunks["handbook_chunks<br/><i>recursive chunks</i>"]:::transform
+    reg["document_registry<br/><i>agent_context/v1</i>"]:::transform
+    ctx["document_chunks<br/><i>agent_context/v1</i>"]:::transform
+    emb["chunk_embeddings"]:::transform
+    search["handbook_search<br/><i>governed index</i>"]:::serve
     src --> raw --> chunks --> ctx --> emb --> search
     raw --> reg --> ctx
+    classDef source fill:#d9770622,stroke:#d97706,stroke-width:2px
+    classDef extraction fill:#10b98122,stroke:#10b981,stroke-width:2px
+    classDef transform fill:#8b5cf622,stroke:#8b5cf6,stroke-width:2px
+    classDef serve fill:#3b82f622,stroke:#3b82f6,stroke-width:2px
 ```
 
 One model, splitting each page into chunks:

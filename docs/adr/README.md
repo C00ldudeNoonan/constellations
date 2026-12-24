@@ -101,6 +101,7 @@ history (issue #311).
 | [0089](0089-a-search-groups-retrieval-tests-are-declared-on-the-group.md) | A search group's `retrieval_tests` are declared on its `search_groups:` entry and scored through the MCP server's group search at document grain; both sides of a comparison get the same request and one reading of the golden set | accepted |
 | [0092](0092-stel-ui-draws-agent-sessions-from-the-landing-directory-behind-a-flag.md) | `stel ui` draws agent sessions only behind `--sessions <landing-dir>`, from the landed documents and nothing else; the reply is an allow-list with no conversation text or title, links are never followed, and a Codex session's threads count as one session | accepted; amends 0076 |
 | [0094](0094-claude-code-subagents-land-on-request-as-their-own-documents.md) | A Claude Code subagent lands only with `--include-subagents`, flat beside the sessions, as a `transcript/v1.6` document naming its session and its parent; every other document stays v1.5, unchanged | accepted |
+| [0098](0098-a-context-change-is-decided-in-a-sealed-record-and-reviewed-against-exposure.md) | A change to context is decided in one sealed `context_decision/v1` file with a review date, and judged at review by how often the signal could have appeared; the loop adds no command, and a validator waits for a registered comparison against plain reading | proposed |
 
 ## When to write one
 

@@ -228,7 +228,7 @@ class GroupProject:
             connection.execute("SET TimeZone='UTC'")
             if not connection.execute(
                 "SELECT 1 FROM information_schema.tables WHERE table_name = ?", [LANDING_RELATION]
-            ).fetchone():
+            ).fetchall():
                 return []
             return connection.sql(f"SELECT * FROM {LANDING_RELATION}").pl().to_dicts()
 

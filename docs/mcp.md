@@ -327,14 +327,73 @@ of one line:
 from stel.mcp_server.gateway import create_server
 ```
 
-Set the gateway's entrypoint to `server.py:create_server`, and list `stel[mcp]`
-in the repository's `requirements.txt` or `pyproject.toml`. The gateway
-installs it, calls `create_server()` and serves what it returns. To try the
+List both packages in the repository's `requirements.txt` (or
+`pyproject.toml`), with the extras the project uses:
+
+```text
+stel[mcp]
+fastmcp>=4.2.7,<5
+```
+
+`fastmcp` has to be there by name. `stel[mcp]` brings `fastmcp-slim`, which
+provides the same import, so the gateway's build takes `fastmcp` as installed
+and then fails with `No package metadata was found for fastmcp`.
+
+Run `stel compile --target <target>` and commit `target/manifests/`. The
+server reads its manifest from there and does not compile one, and a
+`.gitignore` that covers `target/` leaves it out.
+
+Set the gateway's entrypoint to `server.py:create_server`. The gateway installs
+the packages, calls `create_server()` and serves what it returns. To try the
 same load locally:
 
 ```bash
 fastmcp run server.py:create_server --transport http
 ```
+
+### A project that ships its DuckDB file
+
+A DuckDB file committed with the project needs one more step, because the
+gateway's copy of the repository is read-only and stel opens the file to write:
+serving a search records a lease there, and the query log if it is on. With the
+one-line `server.py` the deploy fails at startup with
+`code=duckdb_connect_failed`. Serve a writable copy instead:
+
+```python
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+from stel.mcp_server.gateway import create_server
+
+project = Path(tempfile.mkdtemp(prefix="stel-")) / "project"
+shutil.copytree(
+    Path(__file__).parent,
+    project,
+    copy_function=shutil.copyfile,
+    ignore=shutil.ignore_patterns(".git"),
+)
+os.environ["STEL_PROJECT_DIR"] = str(project)
+```
+
+The copy is made each time the server starts and is lost when it stops, and
+query-log rows written to the file go with it.
+
+A search index in a `duckdb` store also needs an `identity:`. Without one the
+store is known by its path, so the copy is a different store and
+`search_context` answers that the index has not been published. Name the store
+in the profile before you run the project that builds the index:
+
+```yaml
+          local:
+            type: duckdb
+            path: ./target/warehouse.duckdb
+            identity: my-project
+```
+
+An index already built without one needs its
+[scope moved](reference.md#a-stores-identity-and-moving-a-store) first.
 
 ### Settings
 
@@ -372,9 +431,10 @@ gateway has two.
 caller's bearer token exactly as `--jwt-*` and `--introspection-*` do, and
 publishes the discovery metadata. Turn the gateway's own **Authentication**
 off: with it on, the bearer token a client sends is the gateway's, not one
-your issuer signed. Not yet confirmed on a live deploy: the gateway probes a
-deployed server with unauthenticated `initialize` calls, and in this mode
-those are challenged with `401` like any other unauthenticated request.
+your issuer signed. The gateway probes a deployed server with unauthenticated
+`initialize` calls, and in this mode those are challenged with `401` like any
+other unauthenticated request; on a live deploy on 2026-12-24 the server was
+routed all the same.
 
 **The gateway's identity** (`STEL_MCP_TRUST_GATEWAY_IDENTITY=true`, with
 `STEL_MCP_GRANTS_RELATION` required). Leave the gateway's Authentication on: it
@@ -383,8 +443,10 @@ forwards, and stel takes that as the subject. [Grants](#operator-owned-grants)
 are keyed by that email address, so nothing the request carries decides what it
 reads. This is the **weakest** source, in the same class as
 `--trust-proxy-principal-headers`: the header is the gateway's assertion, not
-something stel verified, and whether the gateway strips a copy a caller sends
-itself has not been verified. A request with no `horizon-user-email`, a blank
+something stel verified. On a live deploy on 2026-12-24, a copy sent by a
+signed-in caller did not reach stel, whatever its case, sent twice, or sent
+with `horizon-actor-email`. That is what the gateway did that day, not a
+guarantee it publishes. A request with no `horizon-user-email`, a blank
 one, two of them, or a `horizon-actor-email` naming someone else, is refused as
 unauthenticated. The handshake and tool discovery need no identity, so the
 gateway's probes pass; every tool call does.

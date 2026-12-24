@@ -147,9 +147,10 @@ class GatewayIdentityPrincipalResolver:
     for the same reason (ALE-960). With its authentication enabled, the
     gateway admits only members of the operator's organization and sets
     `horizon-user-email` on what it forwards. That header is an assertion by
-    the gateway, not something stel verified, and whether the gateway strips a
-    copy a caller sends itself has not been verified (ALE-735). Reachable other
-    than through an authenticating gateway, it is not authentication at all.
+    the gateway, not something stel verified. A copy a caller sent itself did
+    not reach stel on a live deploy (ALE-1182), which is what the gateway did
+    that day and not a guarantee it publishes. Reachable other than through an
+    authenticating gateway, it is not authentication at all.
 
     Only the subject is taken, the email address. Authorization comes from the
     grant store keyed by that subject (#396), which is why the gateway

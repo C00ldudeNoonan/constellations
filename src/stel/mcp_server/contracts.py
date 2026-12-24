@@ -645,3 +645,27 @@ class GetEntityNeighborsResponse(BaseModel):
     truncated: bool = False
     error: ToolError | None = None
     scope: ContextScope | None = None
+
+
+class GetSharingPolicyRequest(BaseModel):
+    model_config = _STRICT_CONFIG
+
+    schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION
+
+
+class GetSharingPolicyResponse(BaseModel):
+    """The org's sharing policy, or why this server has none (ADR-0083).
+
+    `policy` is a `sharing_policy/v1` document, typed as plain JSON on purpose:
+    a client reads this response leniently, and a typed policy would then lose
+    an unknown matcher without a word. The client validates it strictly instead
+    (`config/sharing.py`), and compares `policy_version` with its own hash.
+    """
+
+    model_config = _STRICT_CONFIG
+
+    schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION
+    policy_version: str | None = None
+    policy: dict[str, JsonValue] | None = None
+    problem: Literal["missing", "invalid", "unreadable"] | None = None
+    error: ToolError | None = None

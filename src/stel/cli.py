@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from .adapters import AdapterError
     from .adapters.bigquery import BigQueryAdapter
     from .checks import TestResult
+    from .cli_services.share import OrgPolicyOptions
     from .cli_services.share import Preview as SharePreview
     from .concept_cloud import ConceptCloudExport
     from .config.model import ModelConfig
@@ -4445,7 +4446,8 @@ _ORG_POLICY_OPTION = click.option(
     type=click.Path(path_type=Path),
     default=None,
     help="The group's `sharing.yml`, such as one in a checkout of its repo. Read "
-    "afresh each time; without it nothing can be shared.",
+    "afresh each time, and used instead of the group's server. Without it, the "
+    "server that `mcp-upstream` names in profiles.yml is asked.",
 )
 
 
@@ -4491,6 +4493,7 @@ def share_propose(
     from .cli_services.share import HOLD, format_time, preview_share, propose_share
 
     project_dir: Path = ctx.obj["project_dir"]
+    now = datetime.now(UTC)
     with _share_errors():
         preview = preview_share(
             project_dir,
@@ -4498,7 +4501,8 @@ def share_propose(
             access_groups=access_groups,
             source_context_ids=source_context_ids,
             title=title,
-            org_policy=org_policy,
+            org_policy=_org_policy_options(ctx, org_policy),
+            now=now,
         )
         _echo_share_preview(preview)
         if preview.refusals:
@@ -4513,7 +4517,7 @@ def share_propose(
             )
             return
         record = propose_share(
-            project_dir, preview, title=title, accept=accept, now=datetime.now(UTC)
+            project_dir, preview, title=title, accept=accept, now=now
         )
     assert record.pending is not None
     click.echo(
@@ -4553,7 +4557,7 @@ def share_send(
         sent = send_share(
             ctx.obj["project_dir"],
             note=note,
-            org_policy=org_policy,
+            org_policy=_org_policy_options(ctx, org_policy),
             output=output,
             release_hold=release_hold,
             now=datetime.now(UTC),
@@ -4643,6 +4647,14 @@ def share_withdraw(ctx: click.Context, note: str, output: Path | None) -> None:
         )
 
 
+def _org_policy_options(ctx: click.Context, path: Path | None) -> OrgPolicyOptions:
+    from .cli_services.share import OrgPolicyOptions
+
+    return OrgPolicyOptions(
+        path=path, target=ctx.obj["target"], profiles_dir=ctx.obj["profiles_dir"]
+    )
+
+
 @contextmanager
 def _share_errors() -> Iterator[None]:
     from .cli_services.context import ConfigClickError
@@ -4680,6 +4692,8 @@ def _echo_share_preview(preview: SharePreview) -> None:
         refs = f" ({', '.join(side.policy_refs)})" if side.policy_refs else ""
         version = f", policy {side.policy_version}" if side.policy_version else ""
         click.echo(f"{label:<12}{side.outcome.replace('_', ' ')}{refs}{version}")
+    policy_source, _ = _visible_on_stdout(preview.org_policy_source)
+    click.echo(f"Org policy: {policy_source}")
     replaced = ", ".join(f"{count} {kind}" for kind, count in preview.replaced.items())
     click.echo(f"Redacted:   {replaced or 'nothing was found'}")
     if verdict.notify:

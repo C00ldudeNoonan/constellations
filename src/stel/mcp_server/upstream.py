@@ -31,6 +31,8 @@ from .contracts import (
     GetDocumentResponse,
     GetEntityNeighborsRequest,
     GetEntityNeighborsResponse,
+    GetSharingPolicyRequest,
+    GetSharingPolicyResponse,
     ListContextModelsRequest,
     ListContextModelsResponse,
     MCPErrorCode,
@@ -108,6 +110,11 @@ class UpstreamFailure(Enum):
             "size limit"
         ),
     )
+    # Only for a tool that an older group server may lack; see `call_tool`.
+    NOT_OFFERED = ToolError(
+        code=MCPErrorCode.CAPABILITY_UNAVAILABLE,
+        message="The group context server does not offer this tool",
+    )
     # The two below are this server's own limits, met while answering a merged
     # search: the group half is left out so that the personal half is not lost.
     MERGED_TOO_LARGE = ToolError(
@@ -129,7 +136,11 @@ class UpstreamFailure(Enum):
 
 
 class GroupContext(Protocol):
-    """The group's five tools. Failures are in each response's `error`."""
+    """The group's five context tools. Failures are in each response's `error`.
+
+    `get_sharing_policy` is not one of them: `stel share` asks for that itself,
+    and a personal server never does.
+    """
 
     @property
     def timeout_seconds(self) -> float:
@@ -165,6 +176,7 @@ ResponseT = TypeVar(
     GetDocumentResponse,
     GetContextLineageResponse,
     GetEntityNeighborsResponse,
+    GetSharingPolicyResponse,
 )
 
 
@@ -211,6 +223,20 @@ class HttpGroupContext:
     ) -> GetEntityNeighborsResponse:
         return self._call("get_entity_neighbors", request, GetEntityNeighborsResponse)
 
+    def get_sharing_policy(self) -> GetSharingPolicyResponse | UpstreamFailure:
+        """The group's sharing policy (ADR-0083).
+
+        Unlike the tools above, a failure is returned as what it was: whether an
+        earlier copy may stand in depends on whether the group answered. The
+        policy itself is not validated here.
+        """
+        return self._ask(
+            "get_sharing_policy",
+            GetSharingPolicyRequest(),
+            GetSharingPolicyResponse,
+            may_be_absent=True,
+        )
+
     def _call(
         self,
         tool: str,
@@ -219,9 +245,29 @@ class HttpGroupContext:
         *,
         within_seconds: float = math.inf,
     ) -> ResponseT:
+        answer = self._ask(
+            tool,
+            request,
+            response_type,
+            may_be_absent=False,
+            within_seconds=within_seconds,
+        )
+        if isinstance(answer, UpstreamFailure):
+            return response_type(error=answer.value)
+        return answer
+
+    def _ask(
+        self,
+        tool: str,
+        request: BaseModel,
+        response_type: type[ResponseT],
+        *,
+        may_be_absent: bool,
+        within_seconds: float = math.inf,
+    ) -> ResponseT | UpstreamFailure:
         token = self._token()
         if token is None:
-            return response_type(error=UpstreamFailure.NO_TOKEN.value)
+            return UpstreamFailure.NO_TOKEN
         wire = import_optional_dependency(
             "stel.mcp_server.upstream_http", extra="mcp", feature="mcp-upstream"
         )
@@ -234,9 +280,10 @@ class HttpGroupContext:
             ),
             timeout_seconds=min(self._config.timeout_seconds, within_seconds),
             max_payload_bytes=self._max_response_bytes,
+            may_be_absent=may_be_absent,
         )
         if isinstance(reply, UpstreamFailure):
-            return response_type(error=reply.value)
+            return reply
         return self._read(reply, response_type)
 
     def _token(self) -> ProtectedCredential | None:
@@ -251,28 +298,28 @@ class HttpGroupContext:
 
     def _read(
         self, payload: Mapping[str, Any], response_type: type[ResponseT]
-    ) -> ResponseT:
+    ) -> ResponseT | UpstreamFailure:
         """The reply as this version's contract, or why it is not one.
 
         Read leniently: a field this version does not know is ignored, so a
         group server one additive field ahead still answers (ADR-0008).
         """
         if payload.get("schema_version") != MCP_CONTEXT_SCHEMA_VERSION:
-            return response_type(error=UpstreamFailure.NOT_THE_CONTRACT.value)
+            return UpstreamFailure.NOT_THE_CONTRACT
         size = len(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
                 "utf-8", "replace"
             )
         )
         if size > self._max_response_bytes:
-            return response_type(error=UpstreamFailure.TOO_LARGE.value)
+            return UpstreamFailure.TOO_LARGE
         response: ResponseT | None = None
         try:
             response = response_type.model_validate(payload, extra="ignore")
         except ValidationError:
             response = None
         if response is None:
-            return response_type(error=UpstreamFailure.NOT_THE_CONTRACT.value)
+            return UpstreamFailure.NOT_THE_CONTRACT
         if response.error is None:
             return response
         # An error carries nothing else, whatever came with it.

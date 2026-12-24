@@ -7,8 +7,6 @@ hashes, titles given with `--title`, and times, never a note's text.
 """
 from __future__ import annotations
 
-import os
-import tempfile
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -16,10 +14,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 
 from ..paths import is_link
 from .notes import NoteId
+from .private_files import PRIVATE_DIR, write_private
 from .submission import HexId
 
 LEDGER_VERSION = "share_ledger/v1"
-LEDGER_PATH = Path(".stel") / "shares.json"
+LEDGER_PATH = PRIVATE_DIR / "shares.json"
 
 
 class LedgerError(Exception):
@@ -95,21 +94,7 @@ def write_ledger(project_dir: Path, ledger: Ledger) -> None:
     """Replace the ledger in one step, readable by its owner only."""
     path = project_dir / LEDGER_PATH
     _refuse_links(path)
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    ignore = path.parent / ".gitignore"
-    if not ignore.exists(follow_symlinks=False):
-        # It names private notes, and a personal project may be a git repository.
-        ignore.write_text("*\n", encoding="utf-8")
-    # `mkstemp` creates the file with owner-only permissions.
-    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix="shares-", suffix=".tmp")
-    temporary = Path(name)
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(ledger.model_dump_json(indent=2).encode("utf-8"))
-        temporary.replace(path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    write_private(path, ledger.model_dump_json(indent=2).encode("utf-8"))
 
 
 def _refuse_links(path: Path) -> None:

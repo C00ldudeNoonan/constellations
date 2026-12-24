@@ -31,6 +31,13 @@ from ..agent_context import (
 )
 from ..append_log import query_fingerprint
 from ..config.class_hierarchy import class_ancestors
+from ..config.sharing import (
+    SHARING_POLICY_FILENAME,
+    SharingPolicy,
+    SharingPolicyError,
+    load_sharing_policy,
+    sharing_policy_document,
+)
 from ..retrieval.servability import (
     DEFAULT_CONTEXT_TIMEOUT_SECONDS,
     MAX_CONTEXT_TIMEOUT_SECONDS,
@@ -79,6 +86,8 @@ from .contracts import (
     GetDocumentResponse,
     GetEntityNeighborsRequest,
     GetEntityNeighborsResponse,
+    GetSharingPolicyRequest,
+    GetSharingPolicyResponse,
     GraphEntity,
     LineageReferenceType,
     ListContextModelsRequest,
@@ -547,6 +556,9 @@ class _AuthorizedResource:
     warehouse_identity: WarehouseIdentity
 
 
+OrgPolicyProblem = Literal["missing", "invalid", "unreadable"]
+
+
 class ContextService:
     def __init__(
         self,
@@ -559,8 +571,10 @@ class ContextService:
         warehouse_identity: WarehouseIdentityResolver | None = None,
         settings: ContextServerSettings | None = None,
         group_context: GroupContext | None = None,
+        org_policy: SharingPolicy | OrgPolicyProblem = "missing",
     ) -> None:
         self._group_context = group_context
+        self._org_policy = org_policy
         self._catalog = catalog
         self._repository = repository
         self._search = context_search
@@ -626,7 +640,8 @@ class ContextService:
             if enforce_warehouse_identity:
                 _refuse_unenforceable_identity(session)
                 warehouse_identity = GrantWarehouseIdentityResolver(store)
-        profile = session.resolve(None).profile
+        resolved = session.resolve(None)
+        profile = resolved.profile
         catalog = ArtifactCatalog.load(project_dir, expected_target=profile.target_name)
         effective_settings = settings or ContextServerSettings()
         # Built, not contacted: a personal server has to start with no network
@@ -650,6 +665,7 @@ class ContextService:
             warehouse_identity=warehouse_identity,
             settings=effective_settings,
             group_context=group_context,
+            org_policy=_load_org_policy(project_dir, personal=resolved.project_config.personal),
         )
 
     @property
@@ -971,6 +987,22 @@ class ContextService:
             },
         )
 
+    def get_sharing_policy(
+        self,
+        request: GetSharingPolicyRequest,
+        *,
+        caller: CallerInfo | None = None,
+    ) -> GetSharingPolicyResponse:
+        del request  # only its schema version, which is already validated
+        pending: list[Mapping[str, Any]] = []
+        return self._respond_and_log(
+            lambda: self._get_sharing_policy(pending, caller),
+            lambda error: GetSharingPolicyResponse(error=error),
+            pending=pending,
+            error_row=lambda error: self._base_log_row("get_sharing_policy", caller)
+            | {"error_code": error.code.value},
+        )
+
     def _neighbor_target_columns(
         self, request: GetEntityNeighborsRequest
     ) -> Mapping[str, Any]:
@@ -1190,27 +1222,10 @@ class ContextService:
         cursor = _decode_list_cursor(
             request.cursor, federated=self._group_context is not None
         )
-        available: list[ContextResource] = []
-        # Per resource, not once for the catalog: a caller with no warehouse
-        # identity may still list every public model, and resolving once up
-        # front would deny the whole catalog instead.
-        identities: dict[str, WarehouseIdentity] = {}
-        for resource in () if cursor.on_group else self._catalog.all():
-            try:
-                self._authorization.search_policy_filters(
-                    principal,
-                    access=resource.access,
-                    attributes=resource.policy_attributes,
-                )
-            except GrantConfigurationError as exc:
-                raise ContextServiceError(MCPErrorCode.INTERNAL, str(exc)) from None
-            except AuthorizationError:
-                continue
-            identity = self._identity_or_none(principal, access=resource.access)
-            if identity is None:
-                continue
-            identities[resource.name] = identity
-            available.append(resource)
+        identities = {} if cursor.on_group else self._readable_models(principal)
+        available = [
+            resource for resource in self._catalog.all() if resource.name in identities
+        ]
         after = cursor.after
         if after is not None:
             available = [resource for resource in available if resource.name > after]
@@ -1267,6 +1282,53 @@ class ContextService:
         return self._with_group_catalog(
             self._group_context, personal, cursor, room=page_limit - len(page)
         )
+
+    def _readable_models(self, principal: Principal) -> dict[str, WarehouseIdentity]:
+        """The models this caller may list, and the identity each is read as.
+
+        Per resource, not once for the catalog: a caller with no warehouse
+        identity may still list every public model, and resolving once up
+        front would deny the whole catalog instead.
+        """
+        identities: dict[str, WarehouseIdentity] = {}
+        for resource in self._catalog.all():
+            try:
+                self._authorization.search_policy_filters(
+                    principal,
+                    access=resource.access,
+                    attributes=resource.policy_attributes,
+                )
+            except GrantConfigurationError as exc:
+                raise ContextServiceError(MCPErrorCode.INTERNAL, str(exc)) from None
+            except AuthorizationError:
+                continue
+            identity = self._identity_or_none(principal, access=resource.access)
+            if identity is not None:
+                identities[resource.name] = identity
+        return identities
+
+    def _get_sharing_policy(
+        self, pending_log: list[Mapping[str, Any]], caller: CallerInfo | None
+    ) -> GetSharingPolicyResponse:
+        started = monotonic()
+        # The policy names access groups, rule ids and session ids, so a caller
+        # who may read nothing here is not shown it either.
+        if not self._readable_models(self._principal()):
+            raise _not_found_or_denied()
+        policy = self._org_policy
+        response = (
+            GetSharingPolicyResponse(
+                policy_version=policy.policy_version,
+                policy=sharing_policy_document(policy),
+            )
+            if isinstance(policy, SharingPolicy)
+            else GetSharingPolicyResponse(problem=policy)
+        )
+        pending_log.append(
+            self._base_log_row("get_sharing_policy", caller)
+            | {"elapsed_ms": round((monotonic() - started) * 1000, 3)}
+        )
+        return response
 
     def _with_group_catalog(
         self,
@@ -2784,6 +2846,27 @@ class ContextService:
 # readable. Those lookups must not hit the scan limit themselves, or a hidden
 # batch would reveal itself through them instead.
 _ADMISSION_SCAN_ROWS = 10_000
+
+
+def _load_org_policy(
+    project_dir: Path, *, personal: bool
+) -> SharingPolicy | OrgPolicyProblem:
+    """The org policy this server serves until it stops (ADR-0083).
+
+    One that cannot be used does not stop the server: search has nothing to do
+    with sharing. It is reported to whoever asks, by kind only, and in full in
+    this server's own log.
+    """
+    if personal:
+        # That project's `sharing.yml` is the person's own rules.
+        return "missing"
+    try:
+        return load_sharing_policy(project_dir / SHARING_POLICY_FILENAME, layer="org")
+    except SharingPolicyError as error:
+        if error.problem == "missing":
+            return "missing"
+        log.warning("Nothing can be shared with this group. %s", error)
+        return "invalid" if error.problem == "invalid" else "unreadable"
 
 
 def _not_found_or_denied() -> ContextServiceError:

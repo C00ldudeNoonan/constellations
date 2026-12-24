@@ -4,7 +4,9 @@ What it cannot enforce it must refuse, and a refusal must not repeat the file.
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,8 @@ from stel.config.sharing import (
     SharingPolicyError,
     load_sharing_policy,
     parse_sharing_policy,
+    read_sharing_policy_document,
+    sharing_policy_document,
 )
 
 # Stands for anything private a policy could hold. No error may contain it.
@@ -327,3 +331,33 @@ def test_the_documented_policy_loads_and_does_what_the_reference_says() -> None:
         ("platform-notes", "allow", ("document",)),
         ("incident-review", "deny", ("session",)),
     ]
+
+
+def test_a_policy_sent_as_data_is_the_same_policy() -> None:
+    """The group's server sends the document and the version (issue #1070). The
+    receiver hashes what it read, so the two have to agree through JSON."""
+    policy = _parse(ORG_POLICY)
+    sent = json.loads(json.dumps(sharing_policy_document(policy)))
+    assert read_sharing_policy_document(sent, layer="org", origin="from a server") == replace(
+        policy, rules=tuple(sorted(policy.rules, key=lambda rule: rule.id))
+    )
+
+
+def test_a_policy_sent_as_data_is_validated_like_a_file_and_never_quoted() -> None:
+    secret = "distinctive-policy-text"
+    rule = {"id": "a", "direction": "out", "action": "deny"}
+    for rules, reason in (
+        ([{**rule, secret: 1}], "[rules.0]"),
+        ([{**rule, "match": {"repo": [secret]}}], "does not implement matching on `repo`"),
+        ([{**rule, "match": {"kind": [secret]}}], "[rules.0.match.kind.0]"),
+        ([{**rule, "action": "allow"}], "must list `access_groups`"),
+        ([rule, rule], "another rule has this `id`"),
+        ([{**rule, "id": f"{secret} {n}"} for n in range(500)], "and 480 more"),
+    ):
+        with pytest.raises(SharingPolicyError) as raised:
+            read_sharing_policy_document(
+                {"version": "sharing_policy/v1", "rules": rules}, layer="org", origin="from x"
+            )
+        assert reason in str(raised.value)
+        assert secret not in str(raised.value)
+        assert raised.value.problem == "invalid"

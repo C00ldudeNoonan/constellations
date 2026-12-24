@@ -76,6 +76,7 @@ from stel.config.identifiers import LEGACY_SCHEMA_NAME
 from stel.credentials import CredentialReference, ProtectedCredential
 from stel.interrupts import check_interruption, interrupt_on_termination
 from stel.logging_setup import configure_diagnostics_file
+from stel.sharing.landing import LANDING_RELATION, LandingRow, land, landing_schema
 from stel.timing import PhaseTimings
 
 # ─── config ─────────────────────────────────────────────────────────────────
@@ -7199,3 +7200,44 @@ def test_integration_dataframe_type_drift_is_refused_before_any_write() -> None:
             ) == [(7.0,)]
     finally:
         adapter._reset_storage_for_test()
+
+
+def _share_row() -> LandingRow:
+    at = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
+    return LandingRow(
+        share_id="s", kind="document", owner_subject="ana", owner_verified_by="operator",
+        origin_id="a" * 32, origin_locator=None, title="t", body="b", submitted_content_hash="h",
+        content_hash="h", access_groups=("eng", "platform"), policy_ref="org:notes",
+        policy_version="v", source_context_ids=None, prepared_at=at, accepted_at=at,
+        accepted_by="operator-1",
+    )
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_a_landed_share_is_sent_with_access_groups_as_an_array(exists: bool) -> None:
+    """Not run against BigQuery. What is pinned is what it is sent: a Parquet
+    list, with the list inference that makes it an ARRAY (issue #226), and no
+    type-drift refusal against a table that already has the ARRAY."""
+    client = _FakeClient()
+    if exists:
+        repeated = ("access_groups", "source_context_ids")
+        client.tables[f"proj.ds.{LANDING_RELATION}"] = [
+            SimpleNamespace(
+                name=name,
+                field_type="TIMESTAMP" if name.endswith("_at") else "STRING",
+                mode="REPEATED" if name in repeated else "NULLABLE",
+            )
+            for name in landing_schema()
+        ]
+
+    land(_adapter(client), _share_row())
+
+    payload, table, job_config = client.loads[0]
+    assert LANDING_RELATION in table
+    assert job_config.parquet_options.enable_list_inference is True
+    frame = pl.read_parquet(io.BytesIO(payload))
+    assert frame.schema["access_groups"] == pl.List(pl.String)
+    assert frame.schema["source_context_ids"] == pl.List(pl.String)
+    assert frame["access_groups"].to_list() == [["eng", "platform"]]
+    merged = [sql for sql, _ in client.queries if "MERGE" in sql]
+    assert bool(merged) is exists

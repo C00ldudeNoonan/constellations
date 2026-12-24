@@ -8,15 +8,13 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from click.testing import CliRunner, Result
 
-import stel.cli as cli_module
 from stel import mcp_server
 from stel.cli import cli
 from stel.sharing import redaction
@@ -28,108 +26,25 @@ from stel.sharing.submission import (
     share_content_hash,
     visible_text,
 )
-
-START = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
-AFTER_HOLD = START + timedelta(hours=24)
-SOURCE_ID = "0123456789abcdef0123456789abcdef"
-NOTE = """\
----
-owner: private-frontmatter
----
-# Retry budgets
-
-Ask ops@example.com before raising the limit.
-"""
-
-
-@pytest.fixture(scope="session")
-def blank_pipeline(tmp_path_factory: pytest.TempPathFactory) -> str:
-    import spacy
-
-    path = tmp_path_factory.mktemp("spacy") / "blank_en"
-    spacy.blank("en").to_disk(path)
-    return str(path)
-
-
-class Clock:
-    now = START
-
-
-class _Datetime(datetime):
-    clock: Clock
-
-    @classmethod
-    def now(cls, tz: Any = None) -> datetime:
-        return cls.clock.now
+from tests.support_share import (
+    AFTER_HOLD,
+    NOTE,
+    SOURCE_ID,
+    START,
+    Clock,
+    Project,
+    allow,
+    assert_refused,
+    install_clock,
+    line_of,
+    shown_hash,
+    write_policy,
+)
 
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
-    clock = Clock()
-    _Datetime.clock = clock
-    monkeypatch.setattr(cli_module, "datetime", _Datetime)
-    return clock
-
-
-def _allow(**settings: Any) -> dict[str, Any]:
-    return {
-        "id": "notes", "direction": "out", "action": "allow",
-        "match": {"kind": ["document"]}, "access_groups": ["eng", "platform"], **settings,
-    }
-
-
-def _write_policy(path: Path, *rules: dict[str, Any]) -> None:
-    path.write_text(
-        yaml.safe_dump({"version": "sharing_policy/v1", "rules": list(rules)}), encoding="utf-8"
-    )
-
-
-class Project:
-    def __init__(self, root: Path) -> None:
-        self.dir = root / "mine"
-        self.note = self.dir / "notes" / "secret-folder" / "retries.md"
-        self.org = root / "group" / "sharing.yml"
-        self.out = root / "handover.json"
-        self.note.parent.mkdir(parents=True)
-        self.org.parent.mkdir()
-        (self.dir / "sources").mkdir()
-        self.configure(personal=True)
-        (self.dir / "sources" / "notes.yml").write_text(
-            "version: 2\nsources:\n  - name: notes\n    path: ./notes/\n"
-            "    file_pattern: '*.*'\n    recursive: true\n",
-            encoding="utf-8",
-        )
-        self.note.write_text(NOTE, encoding="utf-8")
-        _write_policy(self.dir / "sharing.yml")
-        _write_policy(self.org, _allow())
-
-    def configure(self, *, personal: bool) -> None:
-        (self.dir / "stel_project.yml").write_text(
-            f"name: mine\nversion: '0.1.0'\npersonal: {str(personal).lower()}\n", encoding="utf-8"
-        )
-
-    def run(self, *args: str) -> Result:
-        return CliRunner().invoke(cli, ["--project-dir", str(self.dir), "share", *args])
-
-    def propose(self, *args: str, org: bool = True) -> Result:
-        policy = ["--org-policy", str(self.org)] if org else []
-        return self.run("propose", str(self.note), "--access-group", "eng", *policy, *args)
-
-    def accept(self, *args: str) -> str:
-        """Propose what the dry run shows, and return its output."""
-        shown = self.propose(*args)
-        assert shown.exit_code == 0, shown.output
-        accepted = self.propose(*args, "--accept", _hash(shown))
-        assert accepted.exit_code == 0, accepted.output
-        return shown.output
-
-    def send(self, *args: str) -> Result:
-        return self.run(
-            "send", str(self.note), "--org-policy", str(self.org), "--output", str(self.out), *args
-        )
-
-    def submission(self) -> ShareSubmission:
-        return ShareSubmission.model_validate_json(self.out.read_bytes())
+    return install_clock(monkeypatch)
 
 
 @pytest.fixture
@@ -138,24 +53,6 @@ def project(
 ) -> Project:
     monkeypatch.setattr(redaction, "SPACY_MODEL", blank_pipeline)
     return Project(tmp_path)
-
-
-def _hash(result: Result) -> str:
-    return _line(result.output, "Hash:")
-
-
-def _line(output: str, label: str) -> str:
-    return next(
-        line.removeprefix(label).strip()
-        for line in output.splitlines()
-        if line.startswith(label)
-    )
-
-
-def _refused(result: Result, reason: str, project: Project) -> None:
-    assert result.exit_code == 1, result.output
-    assert reason in result.output
-    assert not project.out.exists()
 
 
 # --- what leaves -------------------------------------------------------------
@@ -171,12 +68,12 @@ def test_the_file_holds_exactly_what_the_dry_run_showed(project: Project, clock:
     body = [line[4:] for line in shown.splitlines() if line.startswith("  | ")]
     assert "\n".join(body) == submission.body
     assert submission.body == "# Retry budgets\n\nAsk [EMAIL_ADDRESS] before raising the limit.\n"
-    assert _line(shown, "Title:") == submission.title == "Retry budgets"
-    assert _line(shown, "Audience:") == ", ".join(submission.access_groups) == "eng"
+    assert line_of(shown, "Title:") == submission.title == "Retry budgets"
+    assert line_of(shown, "Audience:") == ", ".join(submission.access_groups) == "eng"
     assert submission.source_context_ids == (SOURCE_ID,)
-    assert SOURCE_ID in _line(shown, "Sources:")
-    assert _line(shown, "Hash:") == submission.content_hash
-    assert _line(shown, "Redacted:") == "1 EMAIL_ADDRESS"
+    assert SOURCE_ID in line_of(shown, "Sources:")
+    assert line_of(shown, "Hash:") == submission.content_hash
+    assert line_of(shown, "Redacted:") == "1 EMAIL_ADDRESS"
     assert submission.prepared_at == AFTER_HOLD
     assert "delete it" in sent.output
 
@@ -215,13 +112,13 @@ def test_text_that_cannot_be_shared_whole_and_clean(
     if reason is None:
         assert result.exit_code == 0
         return
-    _refused(result, reason, project)
+    assert_refused(result, reason, project)
     assert "private-frontmatter" not in result.output
 
 
 def test_a_note_that_is_only_frontmatter_has_nothing_to_share(project: Project) -> None:
     project.note.write_text("---\nowner: x\n---\n\n", encoding="utf-8")
-    _refused(project.propose("--title", "T"), "no body text", project)
+    assert_refused(project.propose("--title", "T"), "no body text", project)
 
 
 def test_a_byte_order_mark_does_not_let_frontmatter_through(project: Project) -> None:
@@ -259,7 +156,7 @@ def test_a_note_the_console_cannot_print_does_not_fail(project: Project) -> None
     shown = run(*command)
     assert shown.exit_code == 0, shown.exception
     assert b"| r\xe9seau \\u4e2d" in shown.stdout_bytes
-    accepted = run(*command, "--accept", _hash(shown))
+    accepted = run(*command, "--accept", shown_hash(shown))
     assert accepted.exit_code == 0, accepted.exception
     status = run("status")
     assert status.exit_code == 0, status.exception
@@ -270,11 +167,11 @@ def test_only_a_note_of_this_project_can_be_shared(project: Project, tmp_path: P
     outside = tmp_path / "outside.md"
     outside.write_text(NOTE, encoding="utf-8")
     result = project.run("propose", str(outside), "--access-group", "eng")
-    _refused(result, "not in the folder of any local source", project)
+    assert_refused(result, "not in the folder of any local source", project)
 
     pdf = project.note.with_suffix(".pdf")
     pdf.write_bytes(b"%PDF-1.4")
-    _refused(
+    assert_refused(
         project.run("propose", str(pdf), "--access-group", "eng"), "notes can be shared", project
     )
 
@@ -298,28 +195,28 @@ def test_the_dry_run_writes_nothing(project: Project) -> None:
 
 
 def test_accepting_is_for_the_content_and_the_audience_shown(project: Project) -> None:
-    shown = _hash(project.propose())
+    shown = shown_hash(project.propose())
     wider = project.propose("--access-group", "platform", "--accept", shown)
-    _refused(wider, "names other content", project)
+    assert_refused(wider, "names other content", project)
     project.note.write_text(NOTE + "One more line.\n", encoding="utf-8")
-    _refused(project.propose("--accept", shown), "names other content", project)
+    assert_refused(project.propose("--accept", shown), "names other content", project)
     assert read_ledger(project.dir).shares == ()
 
 
 def test_a_missing_policy_on_either_side_refuses(project: Project) -> None:
-    _refused(project.propose(org=False), "org: there is no sharing policy", project)
+    assert_refused(project.propose(org=False), "org: there is no sharing policy", project)
     (project.dir / "sharing.yml").unlink()
     result = project.propose()
-    _refused(result, "person: there is no sharing policy", project)
+    assert_refused(result, "person: there is no sharing policy", project)
     # The text is still shown, so the person can see what they were about to share.
     assert "| # Retry budgets" in result.output
-    _refused(project.propose("--accept", _hash(result)), "person:", project)
+    assert_refused(project.propose("--accept", shown_hash(result)), "person:", project)
     assert read_ledger(project.dir).shares == ()
 
 
 def test_the_persons_own_deny_beats_their_command(project: Project) -> None:
-    _write_policy(project.dir / "sharing.yml", {"id": "no", "direction": "out", "action": "deny"})
-    _refused(project.propose(), "person:no", project)
+    write_policy(project.dir / "sharing.yml", {"id": "no", "direction": "out", "action": "deny"})
+    assert_refused(project.propose(), "person:no", project)
 
 
 def test_policies_are_read_again_before_the_file_is_written(
@@ -327,9 +224,9 @@ def test_policies_are_read_again_before_the_file_is_written(
 ) -> None:
     project.accept()
     clock.now = AFTER_HOLD
-    _write_policy(project.org, _allow(access_groups=["platform"]))
-    _refused(project.send(), "wider than the org's rules allow", project)
-    _refused(
+    write_policy(project.org, allow(access_groups=["platform"]))
+    assert_refused(project.send(), "wider than the org's rules allow", project)
+    assert_refused(
         project.run("send", str(project.note), "--output", str(project.out)),
         "No org policy", project,
     )
@@ -337,10 +234,10 @@ def test_policies_are_read_again_before_the_file_is_written(
 
 def test_a_hold_rule_waits_for_the_person(project: Project, clock: Clock) -> None:
     project.accept()
-    _write_policy(project.org, _allow(), {"id": "wait", "direction": "out", "action": "hold"})
-    _refused(project.send("--release-hold"), "is on hold until", project)
+    write_policy(project.org, allow(), {"id": "wait", "direction": "out", "action": "hold"})
+    assert_refused(project.send("--release-hold"), "is on hold until", project)
     clock.now = AFTER_HOLD
-    _refused(project.send(), "org:wait", project)
+    assert_refused(project.send(), "org:wait", project)
     assert project.send("--release-hold").exit_code == 0
 
 
@@ -350,13 +247,13 @@ def test_a_hold_rule_waits_for_the_person(project: Project, clock: Clock) -> Non
 def test_missing_redaction_refuses(project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(redaction, "SPACY_MODEL", "no_such_model")
     result = project.propose()
-    _refused(result, "redaction cannot run", project)
+    assert_refused(result, "redaction cannot run", project)
     assert "ops@example.com" not in result.output
 
 
 def test_a_policy_type_nothing_recognizes_refuses(project: Project) -> None:
-    _write_policy(project.org, _allow(redact=["PERSONS"]))
-    _refused(project.propose(), "no recognizer for PERSONS", project)
+    write_policy(project.org, allow(redact=["PERSONS"]))
+    assert_refused(project.propose(), "no recognizer for PERSONS", project)
 
 
 def test_a_policy_adds_to_the_baseline(project: Project) -> None:
@@ -364,7 +261,7 @@ def test_a_policy_adds_to_the_baseline(project: Project) -> None:
         "# T\n\nops@example.com and https://intranet.example.com/x\n", encoding="utf-8"
     )
     assert "https://intranet" in project.propose().output
-    _write_policy(project.org, _allow(redact=["URL"]))
+    write_policy(project.org, allow(redact=["URL"]))
     result = project.propose()
     assert "intranet" not in result.output
     assert "[EMAIL_ADDRESS]" in result.output
@@ -378,16 +275,16 @@ def test_a_redaction_error_does_not_quote_the_note(
 
     monkeypatch.setattr(redaction, "redact_pii", fail)
     result = project.propose()
-    _refused(result, "redaction failed (ValueError)", project)
+    assert_refused(result, "redaction failed (ValueError)", project)
     assert "Retry budgets" not in result.output
 
 
 def test_redaction_that_changed_during_the_hold_refuses(project: Project, clock: Clock) -> None:
     project.note.write_text("# T\n\nSee https://example.com/x\n", encoding="utf-8")
     project.accept()
-    _write_policy(project.org, _allow(redact=["URL"]))
+    write_policy(project.org, allow(redact=["URL"]))
     clock.now = AFTER_HOLD
-    _refused(project.send(), "redacted differently now", project)
+    assert_refused(project.send(), "redacted differently now", project)
 
 
 # --- the hold ----------------------------------------------------------------
@@ -396,7 +293,7 @@ def test_redaction_that_changed_during_the_hold_refuses(project: Project, clock:
 def test_nothing_is_written_before_24_hours(project: Project, clock: Clock) -> None:
     project.accept()
     clock.now = AFTER_HOLD - timedelta(seconds=1)
-    _refused(project.send(), "is on hold until 2026-12-25 09:00 UTC", project)
+    assert_refused(project.send(), "is on hold until 2026-12-25 09:00 UTC", project)
 
 
 @pytest.mark.parametrize("when", [START, AFTER_HOLD])
@@ -406,16 +303,16 @@ def test_an_edit_or_deletion_during_the_hold_refuses(
     project.accept()
     clock.now = when
     project.note.write_text(NOTE.replace("Ask", "Do not ask"), encoding="utf-8")
-    _refused(project.send(), "was edited after you proposed it", project)
+    assert_refused(project.send(), "was edited after you proposed it", project)
     project.note.unlink()
-    _refused(project.send(), "is not there", project)
+    assert_refused(project.send(), "is not there", project)
 
 
 def test_an_edit_redaction_hides_is_still_an_edit(project: Project, clock: Clock) -> None:
     project.accept()
     clock.now = AFTER_HOLD
     project.note.write_text(NOTE.replace("ops@", "cfo@"), encoding="utf-8")
-    _refused(project.send(), "was edited", project)
+    assert_refused(project.send(), "was edited", project)
 
 
 def test_withdrawing_during_the_hold_leaves_nothing(project: Project, clock: Clock) -> None:
@@ -424,7 +321,7 @@ def test_withdrawing_during_the_hold_leaves_nothing(project: Project, clock: Clo
     assert result.exit_code == 0
     assert "never written to a file" in result.output
     clock.now = AFTER_HOLD
-    _refused(project.send(), "has no proposal waiting", project)
+    assert_refused(project.send(), "has no proposal waiting", project)
     assert read_ledger(project.dir).shares == ()
 
 
@@ -445,7 +342,7 @@ def test_a_new_version_keeps_the_origin_id_and_waits_again(
     project: Project, clock: Clock
 ) -> None:
     first = _share(project, clock)
-    _refused(project.send(), "has no proposal waiting", project)
+    assert_refused(project.send(), "has no proposal waiting", project)
     project.note.write_text(NOTE + "More.\n", encoding="utf-8")
     second = _share(project, clock)
     assert second.origin_id == first.origin_id
@@ -535,7 +432,7 @@ def test_a_damaged_ledger_is_not_replaced(project: Project) -> None:
     project.accept()
     ledger = project.dir / LEDGER_PATH
     ledger.write_text("{}x", encoding="utf-8")
-    shown = _hash(project.propose())
+    shown = shown_hash(project.propose())
     result = project.propose("--accept", shown)
     assert result.exit_code == 2
     assert "Could not read the share ledger" in result.output
@@ -587,7 +484,8 @@ def test_a_submission_is_strict() -> None:
 
 def test_the_mcp_server_cannot_reach_sharing() -> None:
     """ADR-0087 rules out a write tool: an agent that read a hostile document
-    could submit whatever it holds. `test_mcp_server.py` pins the five tools."""
+    could submit whatever it holds. `test_mcp_server.py` pins the tools, and
+    `get_sharing_policy` only reads."""
     files = list(Path(mcp_server.__file__).parent.rglob("*.py"))
     assert files
     for path in files:

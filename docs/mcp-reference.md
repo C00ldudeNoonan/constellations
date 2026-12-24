@@ -14,7 +14,7 @@ answers every protocol revision the SDK serves, from `2024-11-05` through
 `2026-07-28`, on stdio, `streamable-http` and `sse`. The newest revision has no
 `initialize` handshake: the client states who it is in each request, and a
 client that states nothing is logged with no client name or version rather than
-a placeholder. The five tools and their `mcp_context/v2` responses are the same
+a placeholder. The six tools and their `mcp_context/v2` responses are the same
 on every revision, and the move to FastMCP left them as they were on the wire:
 input schemas keep their `$defs`, and the handshake still advertises no
 `listChanged` notification, because stel's tools never change while it runs.
@@ -311,6 +311,35 @@ carries the `entity_id` that context's links carry. See
 for the columns, and `validate_context_entity_edges` for the check that every
 edge names a context that exists. A project that declares no edges model is
 unchanged: the tool answers `capability_unavailable` for it.
+
+## The sharing policy
+
+`get_sharing_policy` returns the org's [`sharing.yml`](reference.md#sharing-policy)
+as the server read it when it started, for
+[`stel share`](reference.md#where-the-groups-policy-comes-from) to check a note
+against. It takes no arguments, changes nothing, and nothing can be shared
+through this server.
+
+| Field | Meaning |
+| --- | --- |
+| `policy` | The `sharing_policy/v1` document, with its rules in `id` order |
+| `policy_version` | The hash of what it says |
+| `problem` | Why both are null: `missing`, `invalid` or `unreadable` |
+
+An unusable `sharing.yml` does not stop the server. The caller gets only the
+`problem`; the server's log says what is wrong. A `personal: true` project
+always answers `missing`, because its `sharing.yml` is that person's own rules.
+
+**What it reveals.** The whole policy: every rule's `id`, its action, the access
+groups and entity types it names, and any session ids it matches on. Comments
+are not included. It goes to every caller who may read at least one context model
+on this server, so on a server with a public model, to every caller it
+authenticates. Anyone else gets `not_found_or_denied`, or `missing_principal`
+with no identity, as from the other tools. Keep anything more private than that
+out of rule ids. The query log records who asked, when it is on.
+
+The tool is additive in `mcp_context/v2`. A client that finds it missing treats
+the group as having no policy, and shares nothing.
 
 ## Lean and full results
 

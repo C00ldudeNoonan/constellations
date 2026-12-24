@@ -163,3 +163,14 @@ def make_junction() -> Iterator[Callable[[Path, Path], None]]:
     for link in made:
         if link.exists(follow_symlinks=False):
             os.rmdir(link)
+
+
+@pytest.fixture(scope="session")
+def blank_pipeline(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """A spaCy pipeline with no model. Presidio still finds whatever it matches by
+    pattern, which is every entity type a share always redacts."""
+    import spacy
+
+    path = tmp_path_factory.mktemp("spacy") / "blank_en"
+    spacy.blank("en").to_disk(path)
+    return str(path)

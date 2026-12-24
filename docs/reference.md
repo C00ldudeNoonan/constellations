@@ -549,6 +549,10 @@ stel grants revoke <subject> <attribute> [value] --target T   # remove one value
 stel grants identity set <subject> <principal> --target T     # the warehouse principal the subject reads as
 stel grants identity clear <subject> --target T               # remove it; denies under --enforce-warehouse-identity
 stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:` for under-documented dbt models
+stel share propose NOTE --access-group G --org-policy PATH [--source ID] [--title T] [--accept HASH]  # dry run of sharing a personal note; --accept starts the 24-hour hold
+stel share send NOTE --org-policy PATH --output FILE [--release-hold]  # after the hold: check again, write the submission file
+stel share status                                        # what you proposed and shared, and whether each note changed
+stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
@@ -8098,13 +8102,91 @@ What it does and does not do:
   path passing through a symlink, matching the loader, which will not read a
   golden set through one.
 
-## Sharing policy (groundwork)
+## Share a note with a group
 
-**Nothing is shared yet.** stel has no command, MCP tool or job that shares a
-document or a session with a group, and none reads this file. What exists is
-the policy file's format, its loader (`stel.config.sharing`) and the one
-function that will decide a share (`stel.sharing.evaluate`). Writing a
-`sharing.yml` today has no effect.
+`stel share` proposes a note from a
+[personal project](#a-personal-project-keeps-its-data-local) to a group. The
+result is one JSON file that you hand over. stel sends nothing itself.
+
+**The group's side is not built yet.** stel has no command that reads the file
+into a group's project, so today the person who receives it can only read it.
+The design is [ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md).
+
+You need the `pii` extra with its spaCy model, a
+[`sharing.yml`](#sharing-policy) in your project, and a copy of the group's own
+`sharing.yml`, such as one in a checkout of its repo. If you have no rules of
+your own, yours can be two lines:
+
+```yaml
+version: sharing_policy/v1
+rules: []
+```
+
+```bash
+# 1. Dry run: shows the text, its audience and a hash. Writes nothing.
+stel share propose notes/retries.md --access-group platform --org-policy ../group/sharing.yml
+
+# 2. Accept exactly that text, by its hash. This starts a 24-hour hold.
+stel share propose notes/retries.md --access-group platform --org-policy ../group/sharing.yml --accept HASH
+
+# 3. After the hold: check everything again and write the file.
+stel share send notes/retries.md --org-policy ../group/sharing.yml --output retries.json
+```
+
+Then give the file to whoever runs the group's project, and delete it. It is a
+copy of the text, and withdrawing the share cannot reach it.
+
+**What the file holds.** The title and body after redaction, the groups that may
+read it, the context ids you declared, a hash of those, the time, and a random
+`origin_id`. It has no frontmatter, attachments, file path or personal document
+id. The title is the note's first `# ` heading or `--title`, never its file
+name. The dry run prints hidden characters as escapes, so what you read is what
+is there.
+
+**What can be shared.** A `.md`, `.markdown` or `.txt` file that one of the
+project's local sources matches, up to 256 KiB of title and body. A longer note
+is refused, not cut. So is one with a frontmatter block that never closes.
+
+**Redaction** always replaces email addresses, phone numbers, IP addresses, and
+bank, card, crypto wallet, medical licence and US identity numbers. A policy's
+`redact` adds [Presidio entity types](https://microsoft.github.io/presidio/supported_entities/),
+such as `PERSON`. If any of it cannot run, the share is refused. It looks for
+patterns and misses things, and **it does not look for passwords or API keys**.
+Read the dry run.
+
+**When `send` refuses.** Nothing is written if the note was edited or deleted
+since you proposed it, if either policy is missing or now refuses it, or if it
+is redacted differently than before. Propose it again to go on. Each new
+proposal waits 24 hours. A `hold` rule needs `--release-hold` as well.
+
+**`--source ID`** declares a group record you used, by its context id. This
+machine does not check it. The group is to check, on arrival, that everyone who
+may read the share can also read that record. With none declared, nothing checks
+it.
+
+**`stel share status`** lists your shares, when each hold ends, and whether the
+note has changed or gone since.
+
+**`stel share withdraw NOTE`** cancels a proposal. If a file was already
+written, add `--output FILE` to write a withdrawal for the group. The group
+keeps its copy until they process it and their next build finishes. `NOTE` can
+also be the id that `status` shows.
+
+stel remembers your shares in `.stel/shares.json`, in the project. It holds note
+paths, hashes, any `--title` and times, never a note's text. `stel clean` leaves
+it alone. Keep it: without it, sharing a note again makes a second document, and
+the first can no longer be withdrawn.
+
+`stel share` is a command and not an MCP tool, so an agent connected to a stel
+server cannot share for you. An agent with a shell can run it. The hold is your
+time to notice.
+
+## Sharing policy
+
+A `sharing.yml` decides what may leave a personal project for a group.
+[`stel share`](#share-a-note-with-a-group) reads it for notes. Agent sessions
+cannot be shared yet, so rules about them have no effect today, except that a
+`deny` or `hold` that names a session also covers notes (see "The decision").
 
 The design is [ADR-0083](adr/0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md),
 and [ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md)
@@ -8477,7 +8559,7 @@ src/stel/
 ├── backends/              # json, markdown, pdf, html, email, llm
 ├── transforms/runner.py   # loads user Python transform modules + TransformContext
 ├── checks/                # schema tests + custom Python tests + severity
-├── sharing/               # decides whether a share is allowed (groundwork, nothing calls it)
+├── sharing/               # `stel share`: the policy decision, redaction, the submission file, the ledger
 ├── synth/                 # synthetic data generators per shape
 └── templates/             # init scaffolds for {json,pdf,markdown,html,demo}
 ```

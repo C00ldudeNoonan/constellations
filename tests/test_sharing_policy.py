@@ -319,7 +319,7 @@ def test_policy_version_changes_with_what_the_policy_says(old: str, new: str) ->
 
 def test_the_documented_policy_loads_and_does_what_the_reference_says() -> None:
     reference = Path(__file__).parents[1] / "docs" / "reference.md"
-    section = reference.read_text(encoding="utf-8").split("## Sharing policy (groundwork)")[1]
+    section = reference.read_text(encoding="utf-8").split("\n## Sharing policy\n")[1]
     policy = _parse(section.split("```yaml\n")[1].split("```")[0])
 
     assert [(rule.id, rule.action, rule.kinds) for rule in policy.rules] == [

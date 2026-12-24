@@ -6843,11 +6843,16 @@ runnable stel → dbt → stel → dbt round trip.
 graph a downstream store (Neo4j, Graphiti, a triple store) can load, so each
 consumer does not write its own join of the links table to the relation table
 and re-derive node identity (issue #762, [ADR-0055](adr/0055-graph-export-is-a-cli-over-per-fact-edges.md)).
+This page is the detail of its formats, files and guarantees. For the steps from
+a project to a loaded database, see
+[Load a graph into Neo4j](load-a-graph-into-neo4j.md).
 
 ```bash
 stel graph-export --linking-model entity_links --relation-model entity_relations \
   --entity-name system -o target/graph
 ```
+
+### Shards and the manifest
 
 It reads only the two models' output tables and writes one *shard* per
 document, plus a manifest. A document's shard is two files, named by a hash of
@@ -6876,7 +6881,9 @@ edges has no file of that kind):
   fingerprint of its two files' content. It is written last, so a directory
   that has one is complete.
 
-**JSON-LD and Turtle.** `--format jsonld` or `--format turtle` writes the same
+### JSON-LD and Turtle
+
+`--format jsonld` or `--format turtle` writes the same
 graph as RDF instead of JSON Lines (issue #811, [ADR-0063](adr/0063-graph-export-rdf-is-a-shard-format-behind-the-rdf-extra.md)).
 It needs the `rdf` extra, `pip install 'stel[rdf]'`; without it the command
 exits 2 naming that install, before the project or warehouse is read. The
@@ -6902,7 +6909,9 @@ validity instants typed `xsd:double`, `xsd:boolean`, `xsd:integer` and
 `xsd:dateTime`. A null column has no triple. The edge is a resource, not a bare
 predicate, so the fact keeps its provenance and interval.
 
-**Graphiti.** `--format graphiti` writes the records graphiti-core's own models
+### Graphiti records
+
+`--format graphiti` writes the records graphiti-core's own models
 take, and `stel graph-load` saves them, so an export loads into a Graphiti store
 with no hand transformation (issue #815, [ADR-0065](adr/0065-graph-export-graphiti-is-a-record-format-with-a-loader-behind-the-graphiti-extra.md)).
 It needs the `graphiti` extra, `pip install 'stel[graphiti]'`; without it either
@@ -6956,14 +6965,18 @@ them. Only Neo4j is wired into the command; the library function
 `stel.graph_load.load_graphiti_export(export_dir, driver)` takes any
 graphiti-core driver, and the test suite loads into an embedded Kuzu file.
 
-**Node ids join to governed metrics.** `entity_id` is the agent-context
+### Node ids join to governed metrics
+
+`entity_id` is the agent-context
 `make_entity_id(entity_namespace, entity_name, canonical_id)`, the same id
 `context_entity_links` carries. `--entity-name` is required because the links
 table does not record it: it is whatever your governed metrics and context
 models use (the demo uses `system`), and a different value gives ids that do
 not join.
 
-**What becomes an edge.** A relation row whose `status` is `asserted` and
+### What becomes an edge
+
+A relation row whose `status` is `asserted` and
 whose two mentions resolve to two different *matched* entities. Ambiguous and
 unmatched links name no single entity, so relations touching them are left out,
 as are non-asserted relations and relations between two mentions of one entity;
@@ -6972,12 +6985,16 @@ as are non-asserted relations and relations between two mentions of one entity;
 its ends in `entity_id` order. A mention matched to two different entities, or
 a repeated `relation_id`, fails the export rather than letting row order decide.
 
-**Deterministic.** Rows are sorted, keys are sorted, and nothing carries a
+### Deterministic output
+
+Rows are sorted, keys are sorted, and nothing carries a
 timestamp, so two exports of unchanged tables are byte-identical. No mention
 text is read, so nothing withheld upstream (`include_mention_text`) reaches the
 files.
 
-**Incremental.** Exporting again into the same directory rewrites only what
+### Incremental re-export
+
+Exporting again into the same directory rewrites only what
 moved (issue #807, [ADR-0061](adr/0061-graph-export-is-incremental-by-document-shards.md)).
 Both tables are streamed in batches, ordered by `document_id`, and joined one
 document at a time, so memory follows one document and the manifest's
@@ -7001,42 +7018,28 @@ is bounded by what the manifest names, so after a crash that left no
 manifest the next export removes files shaped like shards that nothing
 names, and touches nothing else in the directory.
 
-**An earlier export is protected.** A directory holding a v1 or v2 export
+### An earlier export is protected
+
+A directory holding a v1 or v2 export
 (`nodes.jsonl`, `edges.jsonl`) is left untouched until the v3 export has
 committed, then those two files are removed. A manifest that is unreadable,
 malformed, or from a newer stel is refused, and nothing in the directory is
 changed.
 
-**Not yet.** JSON Lines only (no JSON-LD, Turtle or Graphiti format), and
-no `iri`. The manifest schema is versioned so adding them is a version bump,
-not a column of nulls. v3 changed the layout from two whole files to shards:
+### Not exported yet
+
+There is no `iri`. The manifest schema is versioned so adding it is a version
+bump, not a column of nulls. v3 changed the layout from two whole files to shards:
 a loader written for v1 or v2 reads `nodes/` and `edges/` instead.
 
-**Loading into Neo4j.** With the APOC plugin and the files under Neo4j's
-import directory, nothing needs hand-transforming. Run each statement once per
-shard file (list them from `nodes/` and `edges/`); the merges are idempotent,
-so a shard loaded twice, or an entity that appears in several, is harmless.
-Load every `nodes/` file before any `edges/` file. This snippet is not
-exercised by stel's tests (they need no database); treat it as a starting point:
+### Loading the shards
 
-```cypher
-CREATE CONSTRAINT entity_id IF NOT EXISTS FOR (n:Entity) REQUIRE n.entity_id IS UNIQUE;
-
-CALL apoc.load.json('file:///graph/nodes/ab/<shard>.jsonl') YIELD value
-MERGE (n:Entity {entity_id: value.entity_id})
-SET n.canonical_id = value.canonical_id, n.entity_namespace = value.entity_namespace,
-    n.class = value.class, n.class_ancestors = value.class_ancestors;
-
-CALL apoc.load.json('file:///graph/edges/ab/<shard>.jsonl') YIELD value
-MATCH (s:Entity {entity_id: value.subject_entity_id}),
-      (o:Entity {entity_id: value.object_entity_id})
-CALL apoc.merge.relationship(s, toUpper(value.relation_type),
-  {relation_id: value.relation_id},
-  {document_id: value.document_id, extractor: value.extractor,
-   extractor_version: value.extractor_version, method: value.method,
-   confidence: value.confidence, directed: value.directed}, o) YIELD rel
-RETURN count(rel);
-```
+Nothing in the JSON Lines export needs hand-transforming, and
+[Load a graph into Neo4j](load-a-graph-into-neo4j.md) has the statements. A
+loader may read one shard file at a time (list them from `nodes/` and `edges/`)
+or several joined end to end. Load every `nodes/` file before any `edges/` file,
+and merge on `entity_id` and `relation_id`: a shard loaded twice, or an entity
+that appears in several, is then harmless.
 
 ## Star map (visualization)
 
@@ -7045,6 +7048,11 @@ map**: concepts positioned by meaning, colored by declared or usage-derived
 dimensions, with a toggleable *lineage mode* that drops the dbt DAG plane in
 beneath and ties each concept down to the model that produced it (issues
 #255, #345).
+
+This page is the detail of what the command takes and what the map shows. To
+make a first one, see [Export a star map](export-a-star-map.md).
+
+### Output file
 
 The command writes a single **self-contained HTML file** (the rendering library
 is inlined, so it opens offline in any browser — the inline preview panels in
@@ -7071,6 +7079,8 @@ stel --project-dir path/to/stel_project concept-cloud \
   -o cloud.html
 ```
 
+### Title and subtitle
+
 **`--title`** and **`--subtitle`** set the page heading and browser-tab title,
 and the text after it, in place of the hardcoded "stel star map" and its
 computed "· `<project>` · N of M concepts" caption (see *Built-in lenses*
@@ -7080,6 +7090,8 @@ below) — that pair names the tool, not the map it renders:
 stel concept-cloud --demo -o cloud.html \
   --title "Risk factors" --subtitle "2010-2024, SEC 10-Ks"
 ```
+
+### Where the data comes from
 
 The export job is a three-way join over artifacts stel already produces: the
 entity-linking output supplies canonical concepts (sized by mention frequency,
@@ -7095,6 +7107,9 @@ project before exporting, and pass the same `--source-name` here. A project
 that adds star-map models on the stel side has to re-run it; without that
 step, the export refuses rather than rendering a cloud whose DAG join is
 silently empty.
+
+### The viewer
+
 The viewer has orbit controls, a color-by picker over every dimension, a
 text search, per-value legend toggles, an orphan highlight, a min-frequency
 filter, and lineage mode (off by default) with click-to-trace beams. It opens
@@ -7109,6 +7124,8 @@ is what turns "which regulator does this sector co-mention most" from a
 reading exercise into a drag. The control appears only when the edges actually
 carry different weights — with a time axis it filters on the pair's count *in
 the selected period*, not its total.
+
+### Time axis
 
 **A time axis** (`--time-field <column> [--time-grain year|quarter|month]`).
 Point the export at a column on the linking model carrying each mention's date
@@ -7147,6 +7164,8 @@ counts the history strip already reads; no export or schema change. For a
 risk-factor map this is usually the headline a single frozen view hides most
 completely: Ukraine and inflation entering in 2022, COVID-19 fading by 2024.
 
+### Focus on a constellation
+
 **"Focus on its constellation"** (issue #555 item 5) answers *what does X
 name?* A selected concept's card offers it: every concept outside that star's
 constellation is hidden rather than dimmed, and the camera re-frames on what
@@ -7158,6 +7177,8 @@ more — a neighbour the legend or the min-frequency filter has hidden stays
 hidden. Clicking a neighbour moves the focus to it, so the graph can be walked
 one constellation at a time; clicking empty space clears the selection and
 brings the whole map back. Viewer-only; no export or schema change.
+
+### Biggest concepts per period
 
 **`--top-n-per-period N` keeps what mattered *within* a period.** `--top-n`
 ranks on total frequency across the corpus, which trims exactly what a time
@@ -7171,6 +7192,8 @@ It is off by default because it grows the bundle, and node count is what the
 viewer's performance follows. It needs `--time-field`, and says so rather than
 quietly doing nothing without one.
 
+### Semantic positions
+
 **Semantic positions** (`--embed-model <model>`). Point the export at an embed
 model over the linking mentions and each concept is placed at the centroid of
 its mention vectors, projected to 3D at export time (PCA; deterministic).
@@ -7178,6 +7201,8 @@ Proximity then means how the corpus uses a concept. Only coordinates enter the
 bundle — never vectors or text — and concepts stay pinned to their positions
 in the viewer, because position *is* the meaning. Without the flag, layout
 falls back to the force simulation.
+
+### Declared class, definition and broader term
 
 **Declared class, definition and broader term** (issue #629). A concept whose
 canonical id is a term in one of the project's `vocabularies:` carries what
@@ -7193,6 +7218,8 @@ Scope: this carries what a declaration states about each concept. It does not
 lay concepts out by class or by hierarchy (issue #345), and it does not add a
 time-varying history of a concept's definition (issue #555).
 
+### Entity type
+
 **Entity type prefers the alias table's namespace** (issue #555). When a
 concept was linked through an `alias_table` resolver sourced from a declared
 vocabulary (`aliases: vocab.<name>`), the viewer's "type" is that vocabulary's
@@ -7207,6 +7234,8 @@ hand-maintained alias table or a fuzzy/vector-similarity match carries one
 too, an identifier namespace like `ticker` or `cik`, never a type — so a
 namespace counts here only when it, and the concept's own id, are a term this
 project's `vocabularies:` actually declares.
+
+### Who names a concept
 
 **Who names a concept** (`--breakdown name=model.column`, repeatable; issue
 #555 item 5). "Focus" above answers *what does X name?*; this answers *who
@@ -7244,6 +7273,8 @@ A *dimension* (below) gives a concept one value and colors the star by it. A
 breakdown gives it a count per value, because a concept named across hundreds
 of filings has no single sector of its own.
 
+### Names and descriptions
+
 **Names and descriptions** (`--names-model <model>`, issue #554). Without it a
 concept is named by its **most frequent** mention text, ties broken lexically —
 deterministic, but still whatever the corpus happens to call the thing, so a
@@ -7274,6 +7305,8 @@ stel --project-dir path/to/stel_project concept-cloud \
   -o cloud.html
 ```
 
+### Categorical dimensions
+
 **Categorical dimensions** (issue #345). Beyond the built-in entity-type
 coloring:
 
@@ -7285,6 +7318,8 @@ coloring:
 - `--dimension name=model.column` (repeatable) turns any concept-keyed
   categorical column into a dimension. `llm:` enum fields fit directly: the
   label set is already declared and validated upstream.
+
+### Built-in lenses
 
 **Built-in lenses** (issue #345). Every export also carries four lenses,
 listed in the picker after the declared dimensions, built from fields every
@@ -7323,6 +7358,8 @@ The caption counts what the cloud leaves out. A `--top-n` cap reads "200 of
 4,318 concepts" rather than "200 concepts", and mentions entity linking left
 unmatched, which have no node to draw, are given as a number: "1,204 unmatched
 mentions not drawn".
+
+### Reach the source
 
 **Reach the source** (issue #678). The map is an aggregate: it says a concept
 was named in 300 documents and by whom, never what was said. `--context-model`
@@ -7369,16 +7406,20 @@ stel --project-dir path/to/stel_project concept-cloud \
 the export. `--context-model` without `--serve` is useful on its own: it
 records the model in the bundle, ready for whenever it is served.
 
-**Prerequisites.** The cloud is keyed on `canonical_id`, so an entity-linking
+### Star map prerequisites
+
+The cloud is keyed on `canonical_id`, so an entity-linking
 (`link_entities`) model must have run; and human-readable node labels require the
 NLP/linking models to set `include_text: true` (otherwise nodes show ids), or a
 `--names-model` that supplies them directly.
 
-**Boundaries.** The artifact reads only exported/queried output tables — no
+### What the artifact contains
+
+The artifact reads only exported/queried output tables — no
 warehouse credentials ever enter it, and raw document text appears only when the
 operator opted into it upstream. The bundle is a versioned contract
 (`ConceptCloudExport`, `schema_version`), so the static viewer and the export job
-evolve independently. The current version is 7. A bundle from any other version
+evolve independently. The current version is 8. A bundle from any other version
 is refused by the artifact rather than read as current.
 
 ## Append-only logs

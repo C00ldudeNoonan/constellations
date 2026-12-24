@@ -527,6 +527,7 @@ _FINGERPRINT_GOLDENS: tuple[tuple[str, int, str], ...] = (
     ("stel-context-assembly-snapshot", 1, "2a6fcfc460581147146fae1086c7f03e"),
     ("stel-context-assembly-prompt", 1, "fc38c297359e6c1afec708d5dd7226df"),
     ("stel-context-assembly-answer", 1, "0d42690d91105c8959d16fac6af19cfa"),
+    ("stel-sharing-policy", 1, "99273d9fe08fb20bff1112e8ec076adf"),
     ("stel-summary-page", 1, "9ec423f5c63e427b261cb0b64d817a16"),
     ("stel-summary-page-document", 1, "4507c7af8aab77262cd529e213224e54"),
     ("stel-summary-page-chunk", 1, "f0b48822368ff85044237fef658d3e33"),

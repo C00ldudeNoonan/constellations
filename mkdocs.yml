@@ -131,6 +131,7 @@ nav:
           - Agent context contract v1: architecture/agent-context-v1.md
           - SQL models: architecture/sql-models.md
           - Bounded warehouse snapshots: reference/bounded-warehouse-snapshots.md
+          - Sharing policy (groundwork): reference/sharing-policy-groundwork.md
   - Concepts:
       - Where stel fits: reference/where-stel-fits.md
       - What stel does: reference/what-stel-actually-does.md

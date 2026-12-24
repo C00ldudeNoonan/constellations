@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `stel ui --sessions <landing-dir>` draws a map of your agent sessions (#1071, ALE-1234, theme ALE-1142; ADR-0092): the sessions `stel transcripts sync` landed there, the files more than one of them touched, and the context records more than one of them retrieved, with context a reply cited drawn differently from context that was only returned. A Codex session's subagent and forked threads are linked to their main thread and count as one session. Off by default: without the flag the page says how to turn it on and no landing directory is read. No prompt, reply, search text, session title, branch or absolute path is sent to the browser, and `/api/sessions` answers same-origin requests only. A linked directory is refused; a linked, oversized, unreadable or invalid document is skipped and counted. It reads the newest 500 documents, up to 256 MiB. No artifact schema moves.
+
 - The FastMCP Gateway entrypoint logs a warning at every start with `STEL_MCP_TRUST_GATEWAY_IDENTITY=true` (#1074, ALE-1064, theme ALE-1058; ADR-0088). In that mode the caller comes from a header stel cannot verify, so with the gateway's Authentication off any caller can claim any subject and read what that subject was granted. The mode stays, as an opt-in that needs operator-owned grants. `docs/mcp.md` states the condition and recommends stel's own token verification first.
 
 - `stel init` given a path names the project after its last folder (#1072, ALE-1239, theme ALE-1124). `stel init work/acme` used to write `name: work/acme`, and an absolute Windows path became the name and broke the demo template's transforms. A plain name behaves as before.

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}sessions{% endblock %}
+{% block head_extra %}
+{{ super() }}
+{% if sessions_on %}
+  <script src="/static/sessions.js" defer></script>
+  <style>
+    #map { width: 100%; height: 540px; background: white; border: 1px solid var(--border);
+           border-radius: 6px; cursor: grab; touch-action: none; }
+    #map text { font-size: var(--label, 11px); fill: var(--fg); pointer-events: none;
+                stroke: white; stroke-width: 3; paint-order: stroke; }
+    #map .node { cursor: pointer; }
+    #map .dim { opacity: 0.12; }
+    #map .node:focus { outline: none; }
+    #map .node:focus .mark, #map .chosen .mark { stroke: #1a1a1a; stroke-width: 3; }
+    .line { stroke: #9ca3af; stroke-width: 1; fill: none; }
+    .line.cited { stroke: #6d28d9; stroke-width: 2; }
+    .line.returned { stroke: #6d28d9; stroke-dasharray: 3 4; }
+    .line.thread { stroke: #1a1a1a; stroke-width: 3; }
+    .claude-code { fill: #2563eb; stroke: #2563eb; }
+    .codex { fill: #047857; stroke: #047857; }
+    .absent { fill: white; stroke: #1a1a1a; stroke-dasharray: 2 2; }
+    .file { fill: #b45309; stroke: #b45309; }
+    .context-cited { fill: #6d28d9; stroke: #6d28d9; }
+    .context-returned { fill: white; stroke: #6d28d9; stroke-width: 2; }
+    .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; list-style: none;
+              padding: 0; font-size: 0.85rem; }
+    .legend svg { vertical-align: middle; margin-right: 0.3rem; }
+    .pick { background: none; border: 0; padding: 0; color: var(--accent); font: inherit;
+            cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+    .pick:hover { text-decoration: underline; }
+    td { overflow-wrap: anywhere; }
+    [hidden] { display: none; }
+  </style>
+{% endif %}
+{% endblock %}
+{% block content %}
+<h1>Sessions</h1>
+{% if not sessions_on %}
+<p class="muted">Sessions are off. This page can draw your agent sessions, the
+files more than one of them touched and the context more than one of them
+retrieved. To turn it on, land your transcripts and restart with the same
+directory:</p>
+<pre><code>stel transcripts sync --out &lt;landing-dir&gt;
+stel ui --sessions &lt;landing-dir&gt;</code></pre>
+<p class="muted">Until then nothing outside <code>target/</code> is read.</p>
+{% else %}
+<p class="muted">From the documents <code>stel transcripts sync</code> landed on this machine.
+Reload to read them again. Shown: each session's harness, id, times, exchange
+count and repository; the paths of shared files; and shared context's ids,
+models and scopes. Not shown: prompts, replies, search text, branches, and files
+or context only one session used.</p>
+<p id="status" role="status">Reading the landing directory…</p>
+<ul id="notices" class="muted"></ul>
+<noscript><p>This page needs JavaScript to draw the map.</p></noscript>
+<div id="drawn" hidden>
+  <ul class="legend">
+    <li><svg width="14" height="14"><circle class="claude-code" cx="7" cy="7" r="5"/></svg>Claude Code session</li>
+    <li><svg width="14" height="14"><circle class="codex" cx="7" cy="7" r="5"/></svg>Codex session or thread</li>
+    <li><svg width="14" height="14"><rect class="file" x="2" y="2" width="10" height="10"/></svg>shared file</li>
+    <li><svg width="16" height="16"><path class="context-cited" d="M8 2 L14 8 L8 14 L2 8 Z"/></svg>context cited in a reply</li>
+    <li><svg width="16" height="16"><path class="context-returned" d="M8 2 L14 8 L8 14 L2 8 Z"/></svg>context only returned</li>
+    <li><svg width="26" height="8"><path class="line cited" d="M0 4 H26"/></svg>cited by the session</li>
+    <li><svg width="26" height="8"><path class="line returned" d="M0 4 H26"/></svg>returned to it, not cited</li>
+    <li><svg width="26" height="8"><path class="line thread" d="M0 4 H26"/></svg>thread of the same Codex session</li>
+  </ul>
+  <p>
+    <button type="button" id="zoom-in">Zoom in</button>
+    <button type="button" id="zoom-out">Zoom out</button>
+    <button type="button" id="fit">Show all</button>
+    <span class="muted">Drag to move. Select a shape for its details.</span>
+  </p>
+  <svg id="map" role="group" aria-label="Map of sessions, shared files and shared context"></svg>
+  <div class="card" id="details" aria-live="polite"><p class="muted">Nothing selected.</p></div>
+  <h2>Shared files</h2>
+  <div id="files"></div>
+  <h2>Shared context</h2>
+  <div id="context"></div>
+</div>
+{% endif %}
+{% endblock %}

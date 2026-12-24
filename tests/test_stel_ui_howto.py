@@ -3,7 +3,8 @@
 `docs/stel-ui.md` starts servers that run until Ctrl-C, so its commands are
 parsed by the real CLI rather than executed: a renamed command, a removed flag
 or a missing argument fails here. What the commands do is pinned by
-`test_ui.py`, `test_ui_previews.py` and `test_ui_sentences.py`.
+`test_ui.py`, `test_ui_previews.py`, `test_ui_sentences.py` and
+`test_ui_sessions.py`.
 """
 from __future__ import annotations
 
@@ -56,6 +57,7 @@ def test_the_page_shows_each_way_to_start_the_ui() -> None:
     commands = _commands()
     assert {"stel ui", "stel ui --port 8080", "stel ui --previews"} <= set(commands)
     assert "STEL_MCP_PRINCIPAL_ID=me stel ui --sentences" in commands
+    assert {"stel transcripts sync --out landing", "stel ui --sessions landing"} <= set(commands)
 
 
 def test_the_page_describes_every_page_in_the_ui_menu() -> None:

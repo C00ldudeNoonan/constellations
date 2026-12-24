@@ -41,6 +41,7 @@ file while something is writing to it.
 | **plan** (`/plan.html`) | What the next run would reprocess, and why | `stel plan` |
 | **pending** (`/pending.html`) | New and deleted rows waiting for each model that tracks them | `stel plan --pending` |
 | **star map** (`/star_map.html`) | The [star maps](reference.md#star-map-visualization) you have exported, each a link to the map | `stel concept-cloud` |
+| **sessions** (`/sessions.html`) | Your agent sessions and what they share, [when you turn it on](#see-how-your-agent-sessions-relate-sessions) | `stel transcripts sync --out landing` |
 
 A page whose file does not exist yet names the command that writes it. Pages
 reload by themselves when a file changes. History does not reload when a run
@@ -100,19 +101,46 @@ What it costs:
 Leave the flag off while you are watching runs, and turn it on to explore a
 map.
 
+## See how your agent sessions relate: `--sessions`
+
+Land your Claude Code and Codex transcripts, then name the same directory:
+
+```bash
+stel transcripts sync --out landing
+stel ui --sessions landing
+```
+
+Open **sessions**. The map draws each session, the files more than one session
+touched, and the context more than one session retrieved from a stel MCP server.
+A solid purple line means the session cited the context in a reply; a dotted one
+means it was only returned. Select a shape to see its details. To pick up new
+sessions, run `sync` again and reload the page.
+
+What it shows, and what it leaves out:
+
+- **No conversation.** Prompts, replies, search text and session titles are
+  never sent to the page. Sessions are labelled by repository and start time.
+- **Names you may consider private.** Repository names, file names and context
+  ids are on the page. A file outside the session's project shows only its
+  folder and name.
+- **The newest 500 sessions and threads.** The page says how many it left out,
+  and how many documents it could not read.
+- **The same file in two worktrees counts as two files.** Codex sessions show
+  few files, because their transcripts record edits in another form.
+
 ## Who can see it
 
 The UI listens on `127.0.0.1` only, and there is no option to change that. It
 refuses requests that come from other websites. It has no login, so any
 program or other user on the same machine can read what it shows, including
-sample rows and sentences when those flags are on. Run it on a machine only you
+sample rows, sentences and sessions when those flags are on. Run it on a machine only you
 use. [Local servers assume a single-user machine](reference.md#local-servers-assume-a-single-user-machine)
 has the details.
 
 ## Related
 
 - [Artifacts](reference.md#artifacts): every page and JSON endpoint, and the
-  exact rules for previews and sentences.
+  exact rules for previews, sentences and sessions.
 - [Planning a change](reference.md#planning-a-change-stel-plan): reading the
   plan and the pending report.
 - `stel docs generate` writes a static copy of the project pages that you can

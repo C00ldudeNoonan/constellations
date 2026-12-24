@@ -68,7 +68,7 @@ class _Client:
 
 @pytest.fixture
 def serve(project: Path) -> Iterator[_Client]:
-    httpd = ui_server(project, port=0, sentences=False, previews=False)
+    httpd = ui_server(project, port=0, sentences=False, previews=False, sessions=None)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:

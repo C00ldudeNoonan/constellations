@@ -277,7 +277,8 @@ a jump box, a container with other tenants) another account can read
 whatever the server shows: `target/` artifacts, the warehouse path and last
 run's errors, and, under `stel ui --sentences` or `concept-cloud --serve`,
 governed sentences fetched with the operator's credentials (and logged under
-their name where the query log is on), and under `stel ui --previews`, sample rows of every model. Run these servers only on a machine whose other users you would
+their name where the query log is on), under `stel ui --previews`, sample rows of every model, and under
+`stel ui --sessions`, which agent sessions ran, when, and the files and context they share. Run these servers only on a machine whose other users you would
 let read those, or not at all there.
 
 ### Trust model & filesystem boundaries
@@ -556,7 +557,7 @@ stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
-stel ui [--port N] [--sentences] [--previews]            # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages)
+stel ui [--port N] [--sentences] [--previews] [--sessions DIR]   # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages, --sessions to a map of the agent sessions landed in DIR)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
@@ -8386,7 +8387,7 @@ run results under `target-path`:
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
 - **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
-  8765; `--port`, `--sentences` and `--previews` are its only options besides
+  8765; `--port`, `--sentences`, `--previews` and `--sessions` are its only options besides
   the project, profiles and target ones), served through the same `stel.loopback` core
   as `docs serve` (ADR-0076). [Watch a project in stel ui](stel-ui.md) shows how to use it. Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
@@ -8473,6 +8474,46 @@ run results under `target-path`:
     columns' bytes despite the `LIMIT`; the profile's `maximum_bytes_billed`
     applies. A failure shows the adapter's own message, or only the
     exception's type for a native error.
+
+  **`stel ui --sessions <landing-dir>`** turns on `/sessions.html`, a map of the
+  agent sessions [`stel transcripts sync`](#agent-transcripts) landed in that
+  directory (ADR-0092). Without the flag the page says how to turn it on,
+  `/api/sessions` answers 404 and no landing directory is read. It reads
+  `transcript/v1.x` documents only: no raw transcript, warehouse or profile.
+  The rules:
+
+  - **What is drawn.** Every session read, each file more than one session
+    touched, and each context record more than one session retrieved, by
+    `search_context` or by a call in `context_reads`. A record is *cited* by a
+    session when a reply there named an id its search had returned
+    (`cited_context_ids`); otherwise it was only *returned*. A model is shown
+    when the document says which one a record came from.
+  - **Codex threads.** Threads with one `session_group_id` are linked to their
+    main thread and count as one session, since a fork repeats its parent's
+    history: a file only they touched is not shared. If the main thread is not
+    in the directory, the map shows that it was not found.
+  - **What the browser gets.** Each session's harness, id, start and end time,
+    exchange count and repository; each shared file's path inside the session's
+    project, or its folder and name when it is outside; and each shared
+    record's id, models and scopes. Never the `text`, headings (the first line
+    of each prompt), search text, branch, tool or workflow names, or an
+    absolute path, so sessions have no titles. `/api/sessions` requires
+    `Sec-Fetch-Site: same-origin` and reads nothing for any other request.
+  - **Which files match.** Two sessions share a file when its absolute path is
+    the same, ignoring case for Windows paths. The same file in two worktrees is
+    two files. A relative path is placed under the session's project, and left
+    out if the document records none. Codex documents list few files, because
+    its patch tool names them in a form the converter does not record.
+  - **Links and bad documents.** A landing directory that is a symlink or Windows
+    junction is refused. A linked `*.json` is skipped, as is one over 16 MiB, one
+    that cannot be opened, one that is not a `transcript/v1.x` document this
+    version reads, and a second copy of a session. The page says how many of
+    each, without naming them. Subdirectories are not read.
+  - **Limits.** The newest 500 documents, up to 256 MiB together, and at most 300
+    shared files and 300 shared records, the most shared first, with 3,000 lines
+    to each. The page counts what it left out. The first load of a large
+    directory can take several seconds; after that, a document is read again
+    only when it changes. The page does not refresh by itself.
 
   `/live.html` (and `/api/live`) follows the newest file under `target/runs/`,
   so a `stel run` or `stel build` started in another terminal shows up without a

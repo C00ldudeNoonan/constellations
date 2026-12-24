@@ -57,6 +57,8 @@ class CandidateRow:
     query_text: str | None
     id_space: str
     context_id: str | None
+    # `personal`, `group`, `unknown` or None, as `retrieval_judgments` wrote it.
+    scope: str | None
     judgment: str
 
 
@@ -137,6 +139,30 @@ def _resolve_context_model(rows: list[CandidateRow]) -> str:
     return models[0]
 
 
+def _one_side(
+    rows: list[CandidateRow], model: str
+) -> tuple[list[CandidateRow], list[SkippedQuery]]:
+    """`rows` without the group's, when the name is also a model of this project's.
+
+    A group can have a model of the same name as a personal one (#1056), and
+    then the name alone does not say which index holds an id. The personal
+    index is the one this project can run a golden set against. When every row
+    is the group's there is only one index, and nothing is left out.
+    """
+    own = [row for row in rows if row.scope != "group"]
+    if not own:
+        return rows, []
+    left_out = sorted(
+        {
+            row.query_fingerprint
+            for row in rows
+            if row.scope == "group" and row.judgment == JUDGMENT_CITED
+        }
+    )
+    reason = f"left out ids cited from the group's own '{model}', a different index"
+    return own, [SkippedQuery(query_fingerprint=key, reason=reason) for key in left_out]
+
+
 def _query_id(fingerprint: str) -> str:
     return f"q-{fingerprint[:12]}"
 
@@ -169,6 +195,7 @@ def draft_golden_set(
     # such as a group hit in a merged personal search (#1043). Leaving it in
     # would put another index's ids into this one's golden set.
     rows = [row for row in rows if row.context_model == model]
+    rows, skipped = _one_side(rows, model)
     id_space = _resolve_id_space(rows)
 
     grouped: dict[str, list[CandidateRow]] = defaultdict(list)
@@ -180,7 +207,6 @@ def draft_golden_set(
         grouped[row.query_fingerprint].append(row)
 
     drafted: list[DraftedQuery] = []
-    skipped: list[SkippedQuery] = []
     queries: list[PromotedQuery] = []
     for fingerprint in sorted(grouped):
         group = grouped[fingerprint]

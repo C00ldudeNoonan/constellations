@@ -29,26 +29,33 @@ Failed calls are excluded entirely: a denied or timed-out search returned
 nothing because it failed, not because the corpus lacked a match, so it is
 neither a judgment nor a negative (that is what `error_code` is for).
 
-**Which index a hit belongs to (#1043).** A personal server's search can merge
-the group's hits into its own (ADR-0082), and `transcript/v1.2` labels each
-returned id `personal`, `group` or `unknown`. `context_model` is the call's
-`model`, which names the personal side only; the group model the call asked
-is not in the transcript. So `scope` is carried on every row, and a hit is
-attributed to `model` only when it is certainly that index's:
+**Which index a hit belongs to (#1043, #1056).** A personal server's search can
+merge the group's hits into its own (ADR-0082). `transcript/v1.2` labels each
+returned id `personal`, `group` or `unknown`, and `transcript/v1.5` records the
+`scope` and `group_model` the call asked for. `scope` is carried on every hit,
+and `context_model` names the index it came from:
 
 - `personal`, or no scope recorded (a document older than v1.2, before any
-  search could merge): `model`'s.
+  search could merge): the call's `model`.
+- `group`: the call's `model` when it asked for `scope: group`, since `model`
+  is then the group's; otherwise its `group_model`. Null when the request was
+  not recorded (older than v1.5) or the name was not a stel model name.
 - `unknown` when no hit of the call is labelled: a server without an upstream
   labels nothing, so this is the ordinary one-store search, and `model`'s.
-- `group`, or `unknown` beside a labelled hit: kept as a row, so a reviewer
-  sees what came back, but with a null `context_model`. A `scope: group`
-  search names the group's model in `model`, and the transcript cannot tell it
-  from a merged search, so neither name is safe to write.
+- `unknown` beside a labelled hit: null, since it could be either side.
 
-A merged search whose personal side matched nothing writes no `zero_result`:
-`zero_results` is false because the group answered, and from the transcript
-that call is indistinguishable from a `scope: group` one, where `model` is the
-group's and a negative for it would be false.
+A personal and a group model can share a name, so the pair (`context_model`,
+`scope`) identifies an index, not `context_model` alone.
+
+**Whose zero result it is.** A call that matched nothing is a `zero_result` for
+`model`: with `scope` `group` when it searched the group alone, `personal` when
+it also asked a group model, and null when nothing says which side `model` is.
+A merged search the group alone answered matched nothing in the personal store,
+so it writes a `personal` `zero_result` beside the group's hits, but only when
+the request is recorded and every returned id is. Without the request that call
+cannot be told from a `scope: group` one, which never searched the personal
+store. No `zero_result` is written for the group's side of a merged search: the
+transcript does not say whether the group answered.
 """
 from __future__ import annotations
 
@@ -76,6 +83,10 @@ JUDGMENT_ZERO_RESULT = "zero_result"
 # backend hands back reads as `unknown`, as the converter reads it.
 _LABELLED_SCOPES = frozenset({"personal", "group"})
 
+# The `requested_scope` values of a call that searched the server's own store.
+# `omitted` is one of them: `personal` is the server's default.
+_PERSONAL_REQUESTS = frozenset({"personal", "omitted"})
+
 _SCHEMA: dict[str, pl.DataType] = {
     "candidate_id": pl.String(),
     "source_document_id": pl.String(),
@@ -89,7 +100,8 @@ _SCHEMA: dict[str, pl.DataType] = {
     "id_space": pl.String(),
     "context_id": pl.String(),
     # `personal`, `group` or `unknown` as the transcript labelled the hit; null
-    # for a zero result, or a document that recorded no scopes.
+    # for a document that recorded no scopes. On a zero result, the side that
+    # matched nothing, null when the call does not say.
     "scope": pl.String(),
     "judgment": pl.String(),
     "observed_at": pl.String(),
@@ -184,13 +196,16 @@ def _call_candidates(
     if not fingerprint:
         return []
     context_model = _text(call.get("context_model") or call.get("model")) or None
+    group_model = _group_model(call, context_model)
     query_text = call.get("query_text")
     returned = [_text(value) for value in _sequence(call.get("returned_context_ids"))]
     scopes = _aligned_scopes(call.get("returned_context_scopes"), len(returned))
     cited = {_text(value) for value in _sequence(call.get("cited_context_ids"))}
     any_labelled = any(scope in _LABELLED_SCOPES for scope in scopes)
 
-    def row(context_id: str | None, scope: str | None, judgment: str) -> dict[str, Any]:
+    def row(
+        context_id: str | None, scope: str | None, model: str | None, judgment: str
+    ) -> dict[str, Any]:
         return {
             "candidate_id": canonical_fingerprint(
                 {
@@ -214,9 +229,7 @@ def _call_candidates(
             "harness": harness,
             "exchange_ordinal": ordinal,
             "call_ordinal": call_ordinal,
-            "context_model": (
-                context_model if _is_models(scope, any_labelled=any_labelled) else None
-            ),
+            "context_model": model,
             "query_fingerprint": fingerprint,
             "query_text": query_text if isinstance(query_text, str) else None,
             "id_space": ID_SPACE,
@@ -228,7 +241,7 @@ def _call_candidates(
 
     if bool(call.get("zero_results")):
         # Nothing came back from either side, so `model` matched nothing.
-        return [row(None, None, JUDGMENT_ZERO_RESULT)]
+        return [row(None, _empty_side(call), context_model, JUDGMENT_ZERO_RESULT)]
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str | None]] = set()
     for context_id, scope in zip(returned, scopes, strict=True):
@@ -238,19 +251,56 @@ def _call_candidates(
             continue
         seen.add((context_id, scope))
         judgment = JUDGMENT_CITED if context_id in cited else JUDGMENT_RETURNED_NOT_CITED
-        rows.append(row(context_id, scope, judgment))
+        if scope == "group":
+            model = group_model
+        elif scope == "unknown" and any_labelled:
+            model = None
+        else:
+            model = context_model
+        rows.append(row(context_id, scope, model, judgment))
+    if _only_the_group_answered(call, scopes):
+        rows.append(row(None, "personal", context_model, JUDGMENT_ZERO_RESULT))
     return rows
 
 
-def _is_models(scope: str | None, *, any_labelled: bool) -> bool:
-    """Whether a hit is certainly from the index the call's `model` names.
+def _group_model(call: Mapping[str, Any], context_model: str | None) -> str | None:
+    """The index a `group` hit of this call came from, or None if not known."""
+    requested = call.get("requested_scope")
+    if requested == "group":
+        return context_model
+    if requested in _PERSONAL_REQUESTS:
+        return _text(call.get("requested_group_model")) or None
+    return None
 
-    See the module docstring: `group` never is, and `unknown` is only when no
-    hit of the call carries a label.
+
+def _empty_side(call: Mapping[str, Any]) -> str | None:
+    """Which side `model` is, for a call that matched nothing.
+
+    A plain search leaves it null: there is no hit to carry a label, and a
+    group's own server asked directly gets the same request.
     """
-    if scope is None or scope == "personal":
-        return True
-    return scope == "unknown" and not any_labelled
+    requested = call.get("requested_scope")
+    if requested == "group":
+        return "group"
+    asked_group = call.get("requested_group_model_status") in ("named", "unrecognized")
+    return "personal" if requested in _PERSONAL_REQUESTS and asked_group else None
+
+
+def _only_the_group_answered(
+    call: Mapping[str, Any], scopes: Sequence[str | None]
+) -> bool:
+    """Whether this merged search matched nothing in the personal store.
+
+    The server lists personal hits first whatever the `limit`, so a response
+    with none had none. That holds only for a response whose every hit is
+    recorded: a refused id could have been the personal one.
+    """
+    return (
+        _empty_side(call) == "personal"
+        and call.get("ids_status") == "complete"
+        and bool(scopes)
+        and all(scope == "group" for scope in scopes)
+    )
 
 
 def _aligned_scopes(value: Any, count: int) -> list[str | None]:

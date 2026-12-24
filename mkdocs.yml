@@ -89,8 +89,8 @@ nav:
       - Run a vLLM server: vllm.md
       - Mine agent transcripts: reference/agent-transcripts.md
       - Suggest context improvements: reference/suggesting-context-improvements.md
-      - Export a graph: reference/graph-export.md
-      - Explore a star map: reference/star-map-visualization.md
+      - Export a star map: export-a-star-map.md
+      - Load a graph into Neo4j: load-a-graph-into-neo4j.md
   - Reference:
       - reference/index.md
       - Optional dependencies: reference/optional-dependencies.md
@@ -127,6 +127,8 @@ nav:
       - Outputs:
           - Artifacts: reference/artifacts.md
           - Append-only logs: reference/append-only-logs.md
+          - Graph export: reference/graph-export.md
+          - Star map: reference/star-map-visualization.md
       - Contracts:
           - Agent context contract v1: architecture/agent-context-v1.md
           - SQL models: architecture/sql-models.md

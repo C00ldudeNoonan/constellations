@@ -58,7 +58,8 @@ def blocks(tutorial: Path) -> list[Block]:
 
 def _stel_commands(block: Block) -> list[list[str]]:
     commands = []
-    for line in block.body.splitlines():
+    # A trailing backslash continues the command, as the shell reads it.
+    for line in block.body.replace("\\\n", " ").splitlines():
         argv = shlex.split(line)
         if argv and argv[0] == "stel":
             commands.append(argv[1:])

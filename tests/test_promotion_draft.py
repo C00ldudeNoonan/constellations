@@ -17,6 +17,7 @@ from stel.cli_services import promote
 from stel.cli_services.promote import render_golden_set
 from stel.promotion.contract import UNCONFIRMED_QUERY_TEXT, PromotionError
 from stel.promotion.draft import CandidateRow, draft_golden_set
+from stel.transcripts.transforms import retrieval_judgments
 
 
 def _row(**overrides: object) -> CandidateRow:
@@ -28,6 +29,7 @@ def _row(**overrides: object) -> CandidateRow:
         "query_text": "consumer prices inflation",
         "id_space": "context_id",
         "context_id": "ctx-1",
+        "scope": None,
         "judgment": "cited",
     }
     fields.update(overrides)
@@ -222,6 +224,30 @@ def test_a_row_attributed_to_no_model_never_joins_a_draft() -> None:
     assert draft.golden_set.queries[0].relevant_ids == ("ctx-1",)
 
 
+def test_a_groups_model_of_the_same_name_is_left_out_and_reported() -> None:
+    """Group hits name the group's model since #1056, and a group can have a
+    model of the same name. Its ids are not in this project's index, so they
+    would read as missed recall there."""
+    draft = _draft(
+        [
+            _row(scope="personal", context_id="ctx-1"),
+            _row(scope="group", context_id="group-ctx"),
+            _row(scope="group", context_id="other", judgment="returned_not_cited"),
+        ]
+    )
+
+    assert draft.golden_set.queries[0].relevant_ids == ("ctx-1",)
+    [skipped] = draft.skipped
+    assert "group's own 'context_search'" in skipped.reason
+
+
+def test_a_model_seen_only_in_the_group_can_still_be_drafted() -> None:
+    draft = _draft([_row(context_model="runbooks", scope="group")])
+
+    assert draft.golden_set.queries[0].relevant_ids == ("ctx-1",)
+    assert draft.skipped == ()
+
+
 def test_filtering_to_a_model_with_no_candidates_is_an_error() -> None:
     with pytest.raises(PromotionError, match="No candidate judgments for"):
         draft_golden_set(
@@ -230,6 +256,10 @@ def test_filtering_to_a_model_with_no_candidates_is_an_error() -> None:
             promoted_at=date(2026, 9, 2),
             context_model="absent_search",
         )
+
+
+def test_the_candidates_model_produces_every_column_promote_reads() -> None:
+    assert set(promote.REQUIRED_COLUMNS) <= set(retrieval_judgments._SCHEMA)
 
 
 # ─── the rendered artifact ──────────────────────────────────────────────────

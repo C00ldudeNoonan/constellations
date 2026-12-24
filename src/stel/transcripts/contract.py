@@ -28,7 +28,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # v1.4 adds `TranscriptDocument.session_group_id` (issue #1052), when a Codex
 # document's `session_id` became its thread's own id. Additive, null when not
 # recorded.
-TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.4"
+# v1.5 adds `TranscriptContextCall.requested_scope`, `.requested_group_model`
+# and `.requested_group_model_status` (issue #1056): which index a hit came
+# from, and which were searched, depends on what the call asked. Additive, null
+# when not recorded; an argument the call left out is `omitted`, not null.
+TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.5"
 
 Harness = Literal["claude-code", "codex"]
 
@@ -36,6 +40,19 @@ Harness = Literal["claude-code", "codex"]
 # `unknown` is a response that did not say. It is never a guess, so a reader
 # that must not leak group context has to treat it as possibly `group`.
 ContextScope = Literal["personal", "group", "unknown"]
+
+# What a `search_context` call passed as `scope`. `omitted` means the server
+# applied its default, `personal`; `unrecognized` is any other value, which is
+# not copied. Null, where a field allows it, means not recorded.
+RequestedScope = Literal["personal", "group", "omitted", "unrecognized"]
+
+# The same for `group_model`. `unrecognized` is a value not spelled as a stel
+# model name: a group model was asked, but which one is not known.
+RequestedGroupModelStatus = Literal["named", "omitted", "unrecognized"]
+
+# A stel model name (`config.identifiers`) within the request contract's 128
+# characters. Model names come from the agent's own arguments.
+MODEL_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
 
 # Whether a record lists every id its response returned:
 #   complete    it does (a failed call that returned no ids included);
@@ -107,6 +124,10 @@ class TranscriptContextCall(BaseModel):
     same function and domain as the MCP query log, so a transcript row joins
     to a served-side log row. `query_text` is null unless the converter was
     run with query capture opted in.
+
+    `requested_*` are what the call asked for (issue #1056). `model` names the
+    group's model when `requested_scope` is `group`, and this server's own
+    otherwise, with `requested_group_model` the group model searched beside it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -127,6 +148,20 @@ class TranscriptContextCall(BaseModel):
     returned_context_scopes: tuple[ContextScope, ...] | None = None
     returned_chunk_scopes: tuple[ContextScope, ...] | None = None
     ids_status: IdsStatus | None = None
+    # Scope and status are null together: a document older than v1.5, or a call
+    # whose arguments could not be read. The name is set only when `named`.
+    requested_scope: RequestedScope | None = None
+    requested_group_model: str | None = Field(default=None, pattern=MODEL_NAME_PATTERN)
+    requested_group_model_status: RequestedGroupModelStatus | None = None
+
+    @model_validator(mode="after")
+    def _request_is_recorded_whole(self) -> Self:
+        if (self.requested_scope is None) != (self.requested_group_model_status is None):
+            raise ValueError("a request's scope and group model are recorded together")
+        named = self.requested_group_model_status == "named"
+        if (self.requested_group_model is not None) != named:
+            raise ValueError("a requested group model is set exactly when its status is named")
+        return self
 
     @model_validator(mode="after")
     def _scopes_align_with_ids(self) -> Self:
@@ -256,6 +291,7 @@ class TranscriptDocument(BaseModel):
         "transcript/v1.2",
         "transcript/v1.3",
         "transcript/v1.4",
+        "transcript/v1.5",
     ] = TRANSCRIPT_SCHEMA_VERSION
     harness: Harness
     # Unique per document: the session's id for Claude Code, the thread's for

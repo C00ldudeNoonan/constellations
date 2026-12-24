@@ -1,0 +1,44 @@
+version: 2
+
+# The context model: what `stel mcp serve` serves.
+models:
+  - name: shares_search
+    description: "Notes that people shared with this group"
+    depends_on: [ref('chunk_embeddings')]
+    materialization: incremental
+    tags: [retrieval]
+    search:
+      # Every search is filtered to the caller's own groups, inside the store.
+      access: governed
+      store: local
+      collection: group_shares
+      id_field: context_id
+      document_id_field: document_id
+      chunk_id_field: chunk_id
+      text_fields: [text]
+      return_text_fields: [text]
+      vector:
+        field: embedding
+        dimensions: 8
+        metric: cosine
+        search: exact
+        embedding: inherit
+      full_text:
+        fields: [text]
+      attributes:
+        - name: access_groups
+          data_type: array[string]
+          filter_role: policy
+        - name: title
+          data_type: string
+          returned: true
+        - name: section
+          data_type: string
+          returned: true
+          nullable: true
+      display_fields: [title]
+      query:
+        modes: [vector, text, hybrid]
+        consistency: strong
+      on_index_change: fail
+      batch_size: 100

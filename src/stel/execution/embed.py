@@ -614,6 +614,7 @@ def _run_embed_model(
                     identity=identity,
                     vector_field=config.vector_field,
                     embedded_at=item.embedded_at or now,
+                    schema=output_schema,
                 )
                 for item in window
             ],
@@ -1548,9 +1549,15 @@ def _embedding_row(
     identity: EmbeddingIdentity,
     vector_field: str,
     embedded_at: str,
+    schema: Mapping[str, Any],
 ) -> dict[str, Any]:
     assert item.vector is not None
-    row = {key: scalarize(value) for key, value in item.record.items()}
+    # A list column keeps its list: as JSON text it does not fit the column, and
+    # polars writes null without a word. `access_groups` is one (issue #1086).
+    row = {
+        key: value if key in schema and schema[key].is_nested() else scalarize(value)
+        for key, value in item.record.items()
+    }
     row[vector_field] = list(item.vector)
     row.update(
         {

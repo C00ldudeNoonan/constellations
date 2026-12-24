@@ -218,7 +218,7 @@ def test_cli_exits_one_when_a_metric_falls_past_the_tolerance(
     artifact = json.loads(
         (cli_project / "target" / "retrieval_eval.json").read_text(encoding="utf-8")
     )
-    assert artifact["version"] == 3
+    assert artifact["version"] == 4
     assert artifact["against"]["regressed"] is True
     assert artifact["against"]["tolerance"] == 0.1
 

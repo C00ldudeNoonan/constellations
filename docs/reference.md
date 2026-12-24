@@ -527,7 +527,7 @@ stel graph                                               # Mermaid DAG to stdout
 stel run [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--accept-reprocess] [--accept-cost] [--threads N] [--watch] [--state DIR] [--source-filter GLOB] [-v] [--diagnostics-file PATH]
 stel test [--select EXPR] [--exclude EXPR] [--store-failures] [--state DIR]
 stel eval [--select EXPR] [--exclude EXPR] [--json]      # golden-set retrieval evaluation (recall/precision/MRR/NDCG@k)
-stel eval --compare EXPR [--baseline MODEL] [--json]     # score variants on one golden set: deltas, and the queries that moved
+stel eval --compare EXPR [--baseline MODEL] [--max-group-fanout N] [--json]  # score variants on one golden set: deltas, and the queries that moved
 stel eval --against PATH [--tolerance FALL] [--json]     # compare with a recorded retrieval_eval.json; exit 1 on a fall past FALL
 stel build [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--accept-reprocess] [--accept-cost] [--threads N] [--store-failures] [--state DIR] [--source-filter GLOB] [-v] [--diagnostics-file PATH]
 stel ls [--select EXPR] [--resource-type {model,source,search_index,all}] [--output {name,json}] [--orphans]
@@ -1529,6 +1529,8 @@ hit_rate@1    1.000                            0.500 (-0.500) [-1.000, +0.000]
 mrr@1         1.000                            0.500 (-0.500) [-1.000, +0.000]
 ndcg@1        1.000                            0.500 (-0.500) [-1.000, +0.000]
 status        pass                             fail
+p50 ms        219.8                            187.8
+p95 ms        238.5                            213.5
   release_search__chunk_size_60: 1 query(ies) moved
     q_labor: hit_rate@1 -1.000, mrr@1 -1.000, ndcg@1 -1.000, precision@1 -1.000, recall@1 -1.000
       ranked [2c03cf70873f77779d678a51e095a4be] -> [a8ef16df98f67c48d4175fe5b0ddad96]
@@ -1545,11 +1547,16 @@ models sort by name, so pass `--baseline` to choose. Every compared model
 must carry the same tests on the same golden set, at the same cutoffs and
 granularity, or the comparison is refused naming both models before a query
 runs. The exit code is the plain form's: 1 if any side's status is `fail`.
-`--json` prints `target/retrieval_compare.json` (artifact version 2), which
+`p50 ms` and `p95 ms` are each side's per-query latency: the wall clock of the
+requests a query took, query embedding included, less compiling the project,
+opening the store and connecting to the warehouse, which a running server pays
+once. A `mode` row appears when the sides ran different query modes.
+`--json` prints `target/retrieval_compare.json` (artifact version 3), which
 carries the bootstrap settings, each variant's metric/cutoff confidence
-intervals, each side's `code_version`, and query ids with the ids each side ranked, and
+intervals, each side's `code_version` and `latency_ms`, and query ids with the ids each side ranked, and
 never chunk text or anything from a profile; the per-model
-`retrieval_eval.json` is written alongside.
+`retrieval_eval.json` is written alongside. A side can also be a
+[segmented search group](#score-a-group-and-compare-it-with-one-index).
 
 **Did this edit make search worse.** The thresholds on a `retrieval_tests` entry
 are absolute floors, so a rebuild that takes recall@10 from 0.94 to 0.81 still
@@ -1582,7 +1589,7 @@ before the run, because `target/retrieval_eval.json` is overwritten each time:
 pointing `--against` at it compares with the previous run, which a failing run
 then replaces, so copy an accepted run elsewhere for a lasting baseline.
 `--against` does not combine with `--compare`, and it reads only artifacts of
-version 2 or later. With `--against`, `retrieval_eval.json` (version 3) gains
+version 2 or later. With `--against`, `retrieval_eval.json` (version 4) gains
 an `against` block (tolerance, whether anything regressed, bootstrap settings,
 and per test the deltas, intervals, regressions and moved query ids with their
 rankings); runs without it are unchanged.
@@ -4508,9 +4515,61 @@ Results include the member and generation that served them; the query log's
 Group freshness is stale if any member is stale, and its last successful
 materialization is the oldest member activation when all have one.
 
+#### Score a group, and compare it with one index
+
 Before replacing a monolithic index with a group, compare recall and latency on
 held-out old, recent and unfiltered questions, as required by
 [ADR-0037](adr/0037-a-segmented-search-group-declares-its-partitions.md).
+Declare the same `retrieval_tests` on the group and on the monolithic model:
+
+```yaml
+# stel_project.yml
+search_groups:
+  - name: filings
+    members: [filings_old, filings_mid, filings_new, filings_unfiled]
+    retrieval_tests:
+      - name: held_out
+        golden_set: ref('filings_golden')
+        at: [5, 10]
+        granularity: document    # required on a group; ids are document ids
+```
+
+```
+stel eval --select filings                      # the group alone
+stel eval --compare 'filings_all filings'       # the monolithic index, then the group
+```
+
+Each golden query goes through the search the MCP server runs for a group, so
+one whose `filters` bound the partition field is routed to the matching members
+and one without searches them all. The comparison reports the deltas and
+bootstrap intervals described under
+[comparing variants](#experimenting-with-variants), each side's latency, and a
+`members` row with how many members a query searched. It is refused, before
+the golden set is read, when the two sides' tests differ in name, golden set,
+`at` or `granularity`. Both sides are scored on one reading of the golden set.
+
+- **Fan-out.** `--max-group-fanout N` (default 16, as on `stel mcp serve`)
+  limits the members one query may search. A query past it fails the
+  evaluation; no member is dropped.
+- **Selection.** A group is selected or excluded by its exact name. It has no
+  tags and is not in the graph, so `tag:`, `kind:` and `+` never select it, and
+  building its members does not build the golden set.
+- **Compile-time checks.** `stel compile` rejects a golden set that is not a
+  model or is itself an index, a `granularity` other than `document` (the
+  default is `record`, so write it), a member without `document_id_field`, a
+  `mode` the members do not declare, and a repeated test name.
+- **The artifact.** In `retrieval_eval.json` (version 4) a group's result has
+  the group's name as `model`, a null `store`, and a `group` block: group
+  `version`, `max_fanout`, `fanout` (`min` and `max` members searched), and per
+  member its bounds, collection and the `generations` that answered. Two
+  generations for one member mean it was republished during the test; run it
+  again. Every query, on a group or a model, carries `latency_ms`, `requests`
+  (more than one when the ranking had to be asked for again, wider) and
+  `members_searched`. In `retrieval_compare.json` a group side's `code_version`
+  is null and each member in its `group` block has its own.
+
+The reasons are in
+[ADR-0089](adr/0089-a-search-groups-retrieval-tests-are-declared-on-the-group.md).
 
 ## DuckDB-native search
 

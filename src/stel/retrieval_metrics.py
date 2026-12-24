@@ -150,3 +150,14 @@ def aggregate_metrics(
             samples = [q.values[name][k] for q in scored if k in q.values.get(name, {})]
             aggregate[name][k] = sum(samples) / len(samples) if samples else 0.0
     return aggregate
+
+
+def percentile(sorted_values: Sequence[float], fraction: float) -> float:
+    """Linear interpolation using the common (n - 1) percentile convention."""
+    position = fraction * (len(sorted_values) - 1)
+    lower_index = int(position)
+    upper_index = min(lower_index + 1, len(sorted_values) - 1)
+    weight = position - lower_index
+    return sorted_values[lower_index] + weight * (
+        sorted_values[upper_index] - sorted_values[lower_index]
+    )

@@ -112,7 +112,7 @@ _READ_TABLE_SITES: tuple[tuple[str, str, int, str, str], ...] = (
     ),
     (
         "retrieval_eval.py",
-        "_run_one",
+        "_read_golden_set",
         1,
         BOUNDED,
         "a golden set is a hand-curated list of labeled queries, bounded by "

@@ -1,7 +1,8 @@
 """The transcript/v1 landing contract (issue #360).
 
-One JSON document per agent session (for Codex, per thread), written into a
-landing directory that an ordinary local source then consumes through the json backend. The rendered
+One JSON document per agent session (for Codex, per thread; for a Claude Code
+subagent, when asked for, its own), written into a landing directory that an
+ordinary local source then consumes through the json backend. The rendered
 `text` carries the whole reduced session with one `## [<ordinal>] <prompt>`
 markdown heading per exchange, so the existing chunk splitter attributes every
 chunk to the exchange that produced it; `exchanges` carries the structured
@@ -33,6 +34,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # from, and which were searched, depends on what the call asked. Additive, null
 # when not recorded; an argument the call left out is `omitted`, not null.
 TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.5"
+# v1.6 adds `TranscriptDocument.parent_session_id` (issue #1088), and only a
+# Claude Code subagent's document, which is landed on request, is written as
+# v1.6. Every other document has nothing to put in the field and stays v1.5
+# without it: a new version would change the bytes of every landed session, and
+# with them every corpus built from it, for people who never asked for
+# subagents (ADR-0094).
+SUBAGENT_SCHEMA_VERSION = "transcript/v1.6"
 
 Harness = Literal["claude-code", "codex"]
 
@@ -292,15 +300,23 @@ class TranscriptDocument(BaseModel):
         "transcript/v1.3",
         "transcript/v1.4",
         "transcript/v1.5",
+        "transcript/v1.6",
     ] = TRANSCRIPT_SCHEMA_VERSION
     harness: Harness
     # Unique per document: the session's id for Claude Code, the thread's for
-    # Codex, where one session can hold several threads.
+    # Codex, where one session can hold several threads. A Claude Code
+    # subagent's is `<session id>-agent-<agent id>`.
     session_id: str = Field(pattern=SESSION_ID_PATTERN)
     # The id a Codex session's main, subagent and forked threads share. Equal
-    # to `session_id` on the main thread. Null means not recorded: a document
-    # older than v1.4, a rollout that has none, or a Claude Code session.
+    # to `session_id` on the main thread. On a Claude Code subagent, the id of
+    # the session it ran in, however deeply nested. Null means not recorded: a
+    # document older than v1.4, a rollout that has none, or a Claude Code
+    # session's own document.
     session_group_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
+    # The `session_id` of the document that started this one: the session's, or
+    # another subagent's. In a v1.6 document null means the harness's files did
+    # not say. No older document has the field, and none may set it.
+    parent_session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
     source_path: str
     project_path: str | None
     git_branch: str | None
@@ -316,3 +332,9 @@ class TranscriptDocument(BaseModel):
     files_touched: tuple[str, ...]
     text: str
     exchanges: tuple[TranscriptExchange, ...]
+
+    @model_validator(mode="after")
+    def _parent_needs_its_version(self) -> Self:
+        if self.parent_session_id is not None and self.schema_version != SUBAGENT_SCHEMA_VERSION:
+            raise ValueError(f"parent_session_id needs {SUBAGENT_SCHEMA_VERSION}")
+        return self

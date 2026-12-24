@@ -123,6 +123,9 @@ What it shows, and what it leaves out:
 - **Names you may consider private.** Repository names, file names and context
   ids are on the page. A file outside the session's project shows only its
   folder and name.
+- **Subagents, if you landed them.** Codex threads always land; Claude Code
+  subagents need `--include-subagents` on the `sync` above. Each is linked to
+  its session and counts toward the 500 below.
 - **The newest 500 sessions and threads.** The page says how many it left out,
   and how many documents it could not read.
 - **The same file in two worktrees counts as two files.** Codex sessions show

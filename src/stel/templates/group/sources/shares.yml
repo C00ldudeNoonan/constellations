@@ -1,0 +1,9 @@
+version: 2
+
+sources:
+  - name: shares
+    description: "Shares accepted with `stel intake`, one row each"
+    # `stel intake` makes this relation when it accepts the first share, and
+    # nothing else should write to it. Until then `stel run` cannot read it.
+    path: warehouse://stel_shares
+    key_column: share_id

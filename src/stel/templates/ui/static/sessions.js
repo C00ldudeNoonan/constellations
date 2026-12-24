@@ -208,7 +208,7 @@
   }
 
   function kindName(node) {
-    return { session: "Session", absent: "Codex session", file: "File", context: "Context" }[node.kind];
+    return { session: "Session", absent: "Session", file: "File", context: "Context" }[node.kind];
   }
 
   // --- selection -----------------------------------------------------------
@@ -270,7 +270,7 @@
       table.appendChild(row);
     });
     var list = element("ul");
-    var relation = { thread: " (same Codex session)", cited: " (cited)", returned: " (returned, not cited)", file: "" };
+    var relation = { thread: " (same session)", cited: " (cited)", returned: " (returned, not cited)", file: "" };
     node.near.forEach(function (n) {
       var item = element("li");
       item.appendChild(picker(graph, n.node));

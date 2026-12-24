@@ -4,7 +4,9 @@ index using only shipped primitives."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,7 @@ import pytest
 
 from stel.checks import run_project_tests
 from stel.runner import run_project
+from stel.transcripts import sync_transcripts
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
@@ -204,3 +207,56 @@ def test_no_eval_reads_the_candidates(tmp_path: Path) -> None:
         f"{consumers} declared in the example; candidates must never be read "
         "by an eval"
     )
+
+
+def test_opting_in_and_out_of_subagents_moves_only_their_rows(tmp_path: Path) -> None:
+    """`--include-subagents` adds documents to the corpus and touches no other
+    (issue #1088). Dropping the flag leaves them landed; deleting their files
+    takes their rows out on the next ordinary run."""
+    project = _project(tmp_path)
+    landing = project / "fixtures" / "landing"
+    session = "0f5a2c1e-9999-4aaa-8bbb-000000000009"
+    projects = tmp_path / "projects"
+    for path, sidechain in (
+        (projects / "app" / f"{session}.jsonl", False),
+        (projects / "app" / session / "subagents" / "agent-a1.jsonl", True),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "type": "user",
+            "sessionId": session,
+            "isSidechain": sidechain,
+            "message": {"role": "user", "content": "Profile the insert loop"},
+        }
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        settled = time.time() - 3600
+        os.utime(path, (settled, settled))
+
+    def sync_and_run(*, include: bool) -> tuple[int, int, set[str]]:
+        sync_transcripts(
+            out_dir=landing,
+            claude_dir=projects,
+            codex_dir=None,
+            min_idle_seconds=60,
+            include_subagents=include,
+        )
+        raw = next(r for r in run_project(project) if r.model_name == "raw_transcripts")
+        ids = _rows(project, 'SELECT session_id FROM "transcripts".transcripts.raw_transcripts')
+        return raw.documents_processed, raw.documents_skipped, {str(row[0]) for row in ids}
+
+    subagent = f"{session}-agent-a1"
+    _, _, before = sync_and_run(include=False)
+    assert session in before
+    assert subagent not in before
+    # Four sessions unchanged, one subagent new.
+    assert sync_and_run(include=True) == (1, 4, before | {subagent})
+    assert sync_and_run(include=False) == (0, 5, before | {subagent})
+    for path in landing.glob("claude-code-*-agent-*.json"):
+        path.unlink()
+    assert sync_and_run(include=False) == (0, 4, before)
+    # The glob the docs give for a corpus of sessions only.
+    sync_and_run(include=True)
+    sessions_only = landing.glob("claude-code-????????-????-????-????-????????????.json")
+    assert {path.stem.removeprefix("claude-code-") for path in sessions_only} == {
+        sid for sid in before if (landing / f"claude-code-{sid}.json").exists()
+    }

@@ -1,0 +1,34 @@
+version: 2
+
+models:
+  - name: raw_shares
+    description: "Every landed share, allowed or not. Do not index this model"
+    source: ref('shares')
+    extraction:
+      backend: json
+      options:
+        fields:
+          - share_id
+          - kind
+          - owner_subject
+          - title
+          - body
+          - access_groups
+          - policy_version
+          - prepared_at
+          - accepted_at
+    materialization: incremental
+    fields:
+      - {name: share_id, data_type: string}
+      - {name: kind, data_type: string}
+      - {name: owner_subject, data_type: string}
+      - {name: title, data_type: string}
+      - {name: body, data_type: string}
+      # The list as JSON text, which is how extraction stores one.
+      - {name: access_groups, data_type: string}
+      - {name: policy_version, data_type: string}
+      - {name: prepared_at, data_type: string}
+      - {name: accepted_at, data_type: string}
+    tests:
+      - not_null: [share_id, kind, owner_subject, title, body, access_groups]
+      - unique: share_id

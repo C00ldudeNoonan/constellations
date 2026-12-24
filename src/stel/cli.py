@@ -519,7 +519,7 @@ _TEMPLATE_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
 
 
 @cli.command()
-@click.argument("name")
+@click.argument("path")
 @click.option(
     "--template",
     "template",
@@ -532,9 +532,16 @@ _TEMPLATE_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
         "store over your own notes folder."
     ),
 )
-def init(name: str, template: str) -> None:
-    """Scaffold a new stel project at ./<name>/."""
-    target = Path.cwd() / name
+def init(path: str, template: str) -> None:
+    """Scaffold a new stel project in a new folder at PATH.
+
+    The project is named after the folder: `stel init work/acme` creates
+    ./work/acme/ and names the project `acme`.
+    """
+    # Lexical, so the name is the folder the user typed: `Path.resolve()` would
+    # follow a symlinked parent and report a different path back.
+    target = Path(os.path.abspath(path))
+    name = target.name
     if target.exists():
         raise click.ClickException(f"{target} already exists")
 
@@ -543,22 +550,22 @@ def init(name: str, template: str) -> None:
         raise click.ClickException(f"Template directory missing: {template_dir}")
 
     shutil.copytree(template_dir, target, ignore=_TEMPLATE_IGNORE)
-    for path in target.rglob(".gitkeep"):
-        path.unlink()
+    for gitkeep in target.rglob(".gitkeep"):
+        gitkeep.unlink()
 
     # Every text file a template ships may name the project: its config, its
     # README, and transforms that record `model.<project>.<name>` provenance.
-    for path in sorted(target.rglob("*")):
-        if path.suffix not in _TEMPLATED_SUFFIXES or not path.is_file():
+    for file in sorted(target.rglob("*")):
+        if file.suffix not in _TEMPLATED_SUFFIXES or not file.is_file():
             continue
-        text = path.read_text(encoding="utf-8")
+        text = file.read_text(encoding="utf-8")
         if "__PROJECT_NAME__" in text:
-            path.write_text(text.replace("__PROJECT_NAME__", name), encoding="utf-8")
+            file.write_text(text.replace("__PROJECT_NAME__", name), encoding="utf-8")
 
     click.echo(f"Created stel project at {target} (template: {template})")
     click.echo("")
     click.echo("Next:")
-    click.echo(f"  cd {name}")
+    click.echo(f"  cd {path}")
     if template == "demo":
         click.echo("  stel build")
         click.echo("  # then follow README.md: search, incremental rebuilds, the star map, MCP")

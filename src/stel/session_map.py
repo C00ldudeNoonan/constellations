@@ -95,8 +95,9 @@ class _Session:
 
     @property
     def whole_session(self) -> tuple[str, str]:
-        """One value for every thread of a Codex session: a file two of its
-        threads touched was still touched by one session."""
+        """One value for every thread of a Codex session, and for a Claude Code
+        session and its subagents: a file two of them touched was still touched
+        by one session."""
         return self.harness, self.session_group_id or self.session_id
 
 
@@ -450,15 +451,24 @@ def _most_shared(
 
 
 def _threads(sessions: Sequence[_Session]) -> list[dict[str, Any]]:
-    """Each Codex session with a subagent or forked thread. `main` is null when
-    the main thread is not among the documents read, never a stand-in for it."""
+    """Each session with a subagent or forked thread. `main` is null when the
+    main thread is not among the documents read, never a stand-in for it."""
     groups: dict[tuple[str, str], list[int]] = {}
     for index, session in enumerate(sessions):
         if session.session_group_id is not None:
             groups.setdefault(session.whole_session, []).append(index)
     found: list[dict[str, Any]] = []
+    # A Claude Code session's own document names no group. A Codex document
+    # without one is older than v1.4 and may hold any of its session's threads.
+    claude_sessions = {
+        session.session_id: index
+        for index, session in enumerate(sessions)
+        if session.harness == "claude-code" and session.session_group_id is None
+    }
     for (_, group_id), indexes in groups.items():
         main = next((i for i in indexes if sessions[i].session_id == group_id), None)
+        if main is None:
+            main = claude_sessions.get(group_id)
         others = [i for i in indexes if i != main]
         if others:
             found.append({"session_group_id": group_id, "main": main, "threads": others})

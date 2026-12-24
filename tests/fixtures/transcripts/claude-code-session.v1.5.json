@@ -1,0 +1,93 @@
+{
+  "schema_version": "transcript/v1.5",
+  "harness": "claude-code",
+  "session_id": "0f5a2c1e-0000-4aaa-8bbb-000000000001",
+  "session_group_id": null,
+  "source_path": "<source>",
+  "project_path": "/work/app",
+  "git_branch": "main",
+  "repository": {
+    "identity": null,
+    "status": "missing_directory",
+    "source": "checkout"
+  },
+  "workflows": [],
+  "started_at": "2026-12-21T09:00:00Z",
+  "ended_at": "2026-12-21T09:00:00Z",
+  "exchange_count": 1,
+  "tools_used": [
+    "mcp__stel__get_document",
+    "mcp__stel__search_context"
+  ],
+  "files_touched": [],
+  "text": "## [0] Why is it slow?\n\n- tool mcp__stel__search_context (?, 149B) args:1be046cf1b02\n- tool mcp__stel__get_document (?, 280B) args:dd1c3f46cc6d\n\nIt is in aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.\n",
+  "exchanges": [
+    {
+      "ordinal": 0,
+      "heading": "[0] Why is it slow?",
+      "started_at": "2026-12-21T09:00:00Z",
+      "ended_at": "2026-12-21T09:00:00Z",
+      "prompt_chars": 15,
+      "prompt_truncated": false,
+      "assistant_chars": 42,
+      "tool_calls": 2,
+      "tool_errors": 0,
+      "tools_used": [
+        "mcp__stel__get_document",
+        "mcp__stel__search_context"
+      ],
+      "files_touched": [],
+      "context_calls": [
+        {
+          "model": "notes",
+          "query_fingerprint": "cfc708a08439afb3979cf6dbc8aff3a4",
+          "query_text": null,
+          "returned_context_ids": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          "returned_chunk_ids": [
+            "cccccccccccccccccccccccccccccccc"
+          ],
+          "cited_context_ids": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          "zero_results": false,
+          "error_code": null,
+          "returned_context_scopes": [
+            "unknown"
+          ],
+          "returned_chunk_scopes": [
+            "unknown"
+          ],
+          "ids_status": "complete",
+          "requested_scope": "omitted",
+          "requested_group_model": null,
+          "requested_group_model_status": "omitted"
+        }
+      ],
+      "context_reads": [
+        {
+          "tool": "get_document",
+          "model": "notes",
+          "requested_document_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "requested_document_version_id": null,
+          "returned_document_ids": [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ],
+          "returned_document_version_ids": [
+            "dddddddddddddddddddddddddddddddd"
+          ],
+          "returned_context_ids": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          "returned_chunk_ids": [
+            "cccccccccccccccccccccccccccccccc"
+          ],
+          "scope": "unknown",
+          "ids_status": "complete",
+          "error_code": null
+        }
+      ]
+    }
+  ]
+}

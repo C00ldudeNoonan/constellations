@@ -137,7 +137,7 @@ def _read_checkout(directory: str) -> TranscriptRepository:
     common = _common_dir(git_dir)
     if common is None:
         return _checkout("unreadable")
-    text = _small_text(common / "config")
+    text = small_text(common / "config")
     if text is None:
         return _checkout("unreadable")
     remotes, has_include = _remote_urls(text)
@@ -177,7 +177,7 @@ def _git_dir(start: Path) -> Path | RepositoryStatus:
 
 
 def _gitdir_file_target(dot_git: Path) -> Path | RepositoryStatus:
-    text = _small_text(dot_git)
+    text = small_text(dot_git)
     if text is None:
         return "unreadable"
     prefix, _, target = text.partition("\n")[0].partition(":")
@@ -194,14 +194,14 @@ def _common_dir(git_dir: Path) -> Path | None:
     commondir = git_dir / "commondir"
     if not commondir.exists():
         return git_dir
-    text = _small_text(commondir)
+    text = small_text(commondir)
     if text is None or not text.strip():
         return None
     target = Path(text.strip())
     return target if target.is_absolute() else git_dir / target
 
 
-def _small_text(path: Path) -> str | None:
+def small_text(path: Path) -> str | None:
     """A regular, readable, non-symlink file's text, or None. A transcript
     names the directory, so what is in it is not trusted to be small."""
     if path.is_symlink() or not path.is_file() or not os.access(path, os.R_OK):

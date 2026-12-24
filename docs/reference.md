@@ -7703,7 +7703,8 @@ reading them is a downstream concern.
 
 `stel transcripts` converts Claude Code and Codex session transcripts into
 `transcript/v1` landing documents — one reduced JSON file per session, or per
-thread for Codex — that an ordinary local `json` source then consumes (issue #360). The session is
+thread for Codex, plus [one per Claude Code subagent](#claude-code-subagents)
+if you ask for them — that an ordinary local `json` source then consumes (issue #360). The session is
 the document and the *exchange* (one user prompt plus every assistant and
 tool turn it caused) is the unit chunks attribute to: each exchange renders
 under a `## [<ordinal>] <prompt>` markdown heading, so a `chunk:` model with
@@ -7742,8 +7743,9 @@ prose are kept; thinking blocks, tool result bodies, and tool argument values
 are dropped. Each tool call contributes one line — name, argument
 fingerprint, ok/error, and the byte count of the output that was dropped —
 and the file paths named by file-bearing arguments become per-exchange
-`files_touched`, the corpus's best search filter. Sidechain (subagent) and
-meta records, and Codex instruction/environment messages, never land.
+`files_touched`, the corpus's best search filter. Sidechain (subagent) records
+never land in the session's document, and meta records and Codex
+instruction/environment messages never land at all.
 
 Claude Code also writes some output as an ordinary user turn, and that is
 dropped too (issue #972): a `!` shell command and its output
@@ -7816,9 +7818,11 @@ recorded on its tool name, unless its arguments or its result's own
 `schema_version` show it was another server's tool. A same-named tool from
 another server can therefore appear as `unreadable`.
 
-Two kinds of read leave no entry. A subagent's calls are not in the record,
-because sidechain records never land; the tool that started it is still in
-`tools_used`. Neither is anything read before the first prompt.
+Two kinds of read leave no entry in a session's document. A Claude Code
+subagent's calls are not there; the tool that started it is still in
+`tools_used`, and its reads are recorded in [its own
+document](#claude-code-subagents) if you land those. Neither is anything read
+before the first prompt.
 
 These fields make the document `transcript/v1.2`. The change is additive: `v1`
 and `v1.1` documents remain valid, and there `context_reads`, `ids_status` and
@@ -7890,9 +7894,9 @@ own file, and `session_group_id` is the id they share (`session_meta.session_id`
 group by it to put a session back together. On the main thread the two are
 equal. A rollout with no `id` uses the shared id for both. `session_group_id`
 is null when it was not recorded: in a document older than `transcript/v1.4`,
-in a rollout with no usable `session_id`, and in every Claude Code document. A
-Claude Code session is one document: a subagent's own file has sidechain
-records only, so it converts to nothing.
+in a rollout with no usable `session_id`, and in a Claude Code session's own
+document. A [Claude Code subagent's](#claude-code-subagents) has its session's
+id there.
 
 A fork's rollout can open with a copy of its parent's history. stel does not
 remove it, so those exchanges are in both documents, and so are the
@@ -7982,6 +7986,47 @@ harness versions its transcript format.
 transforms (incremental, with the registry as a keyed reference dep) →
 deterministic embeddings → a governed search index with `harness`,
 `exchange_heading`, `tools_used`, and `files_touched` attributes.
+
+### Claude Code subagents
+
+A Claude Code subagent writes its own transcript,
+`<project>/<session>/subagents/agent-<id>.jsonl`. It lands only when you ask
+(issue #1088, ADR-0094):
+
+```bash
+stel transcripts sync --out <landing-dir> --include-subagents
+stel transcripts convert <subagent.jsonl> --out <landing-dir> --include-subagents
+```
+
+**The flag is per landing directory, and every model reading that directory gains
+the new documents**: search, retrieval judgments, correction inputs and any count
+of sessions. Without it nothing changes. With it, the sessions' own documents
+still do not change, so only the subagents are processed. To keep them out of
+one corpus, use a second `--out` directory outside the first (a source reads
+subdirectories by default), or give its source a `file_pattern`
+that matches session ids only:
+`claude-code-????????-????-????-????-????????????.json`.
+
+Each subagent is reduced by the same rules as a session, and its stel searches
+and reads are recorded in the same fields. Its document has:
+
+| Field | Value |
+|---|---|
+| `session_id` | `<session id>-agent-<agent id>`, the same on every sync |
+| `session_group_id` | The id of the session it ran in, however deeply nested. That session's own document has null here, so group by `coalesce(session_group_id, session_id)` |
+| `parent_session_id` | The `session_id` of the document that started it: the session's, or another subagent's. Null when it is not known |
+| `schema_version` | `transcript/v1.6`. Only these documents use it; every other one stays `transcript/v1.5`, without `parent_session_id` |
+
+The parent comes from the `agent-<id>.meta.json` Claude Code writes beside the
+transcript. Without that file, or when it does not say, `parent_session_id` is
+null and not guessed. When a session is continued under a new id, Claude Code can
+copy its subagents there. A copy is skipped, and `sync` says how many it
+skipped, because it is the same subagent under a session that did not start it.
+
+**To stop landing them**, drop the flag. `sync` deletes nothing, so the documents
+already landed stay in the corpus and are no longer updated. Delete
+`claude-code-*-agent-*.json` from the landing directory and run the project:
+incremental models drop those rows and process nothing else.
 
 ### Candidate retrieval judgments
 
@@ -8721,10 +8766,12 @@ run results under `target-path`:
     session when a reply there named an id its search had returned
     (`cited_context_ids`); otherwise it was only *returned*. A model is shown
     when the document says which one a record came from.
-  - **Codex threads.** Threads with one `session_group_id` are linked to their
-    main thread and count as one session, since a fork repeats its parent's
-    history: a file only they touched is not shared. If the main thread is not
-    in the directory, the map shows that it was not found.
+  - **Threads and subagents.** Codex threads with one `session_group_id` are
+    linked to their main thread and count as one session, since a fork repeats
+    its parent's history: a file only they touched is not shared. A [Claude Code
+    subagent](#claude-code-subagents), if landed, is linked to its session the
+    same way, not to the subagent that started it. If the main thread or session
+    is not in the directory, the map shows that it was not found.
   - **What the browser gets.** Each session's harness, id, start and end time,
     exchange count and repository; each shared file's path inside the session's
     project, or its folder and name when it is outside; and each shared

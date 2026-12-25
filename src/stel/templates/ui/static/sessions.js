@@ -7,6 +7,14 @@
   var LABELS_UP_TO = 60; // nodes; past this only the selection is labelled
   var ROUNDS = 220;
   var SPACING = 100;
+  var SMALLEST = 6; // radius of a session with the fewest tokens, or none recorded
+  var LARGEST = 16;
+  // What a session did to a file: see `Edit` in session_map.py.
+  var DID = {
+    overlap: "edited while another session was editing it", edited: "edited",
+    untimed: "edited, at a time not recorded", none: "not edited",
+    unrecorded: "edits not recorded"
+  };
   var map = document.getElementById("map");
   var details = document.getElementById("details");
   var status = document.getElementById("status");
@@ -32,6 +40,15 @@
     return isNaN(date.getTime()) ? null : date.toLocaleString(undefined, parts);
   }
 
+  function number(count) { return count === null ? "not recorded" : count.toLocaleString(); }
+  function output(session) { return session.usage ? session.usage.output_tokens : null; }
+  function tokens(session) {
+    var u = session.usage;
+    if (!u) { return [["Tokens", "not recorded"]]; }
+    return [["Output tokens", number(u.output_tokens)], ["New input tokens", number(u.new_input_tokens)],
+            ["Input tokens read from cache", number(u.cache_read_tokens)]];
+  }
+
   // --- the graph ---------------------------------------------------------
 
   function build(data) {
@@ -43,10 +60,12 @@
       a.near.push({ node: b, kind: kind });
       b.near.push({ node: a, kind: kind });
     }
+    var most = data.sessions.reduce(function (top, s) { return Math.max(top, output(s) || 0); }, 1);
     var sessions = data.sessions.map(function (s) {
       var place = s.repository ? s.repository.split("/").pop() : s.harness;
       var started = when(s.started_at, true);
       return add({ kind: "session", style: s.harness, session: s,
+                   radius: SMALLEST + (LARGEST - SMALLEST) * Math.sqrt((output(s) || 0) / most),
                    label: place + " · " + (started || s.session_id) });
     });
     data.threads.forEach(function (group) {
@@ -57,8 +76,9 @@
       group.threads.forEach(function (i) { link(sessions[i], main, "thread"); });
     });
     var files = data.files.map(function (f) {
-      var node = add({ kind: "file", style: "file", label: f.label });
-      f.sessions.forEach(function (i) { link(sessions[i], node, "file"); });
+      var node = add({ kind: "file", edits: f.edits, label: f.label,
+                       style: f.edits.indexOf("overlap") < 0 ? "file" : "file-overlap" });
+      f.sessions.forEach(function (i, at) { link(sessions[i], node, f.edits[at]); });
       return node;
     });
     var context = data.context.map(function (c) {
@@ -171,13 +191,16 @@
 
   function mark(node) {
     var className = "mark " + node.style;
+    if (node.style === "file-overlap") {
+      return shape("path", { class: className, d: "M0 -11 L11 9 L-11 9 Z" });
+    }
     if (node.kind === "file") {
       return shape("rect", { class: className, x: -6, y: -6, width: 12, height: 12 });
     }
     if (node.kind === "context") {
       return shape("path", { class: className, d: "M0 -8 L8 0 L0 8 L-8 0 Z" });
     }
-    return shape("circle", { class: className, r: 8 });
+    return shape("circle", { class: className, r: node.radius || 8 });
   }
 
   function draw(graph) {
@@ -194,7 +217,7 @@
       title.textContent = kindName(n) + ": " + n.label;
       group.appendChild(title);
       group.appendChild(mark(n));
-      n.caption = shape("text", { x: 0, y: 21, "text-anchor": "middle" });
+      n.caption = shape("text", { x: 0, y: 13 + (n.radius || 8), "text-anchor": "middle" });
       n.caption.textContent = n.label.length > 32 ? "…" + n.label.slice(-31) : n.label;
       n.caption.style.display = always ? "" : "none";
       group.appendChild(n.caption);
@@ -242,8 +265,10 @@
       var s = node.session;
       return [["Harness", s.harness], ["Session id", s.session_id],
               ["Repository", s.repository || "not known"], ["Started", when(s.started_at) || "not recorded"],
-              ["Last activity", when(s.ended_at) || "not recorded"], ["Exchanges", String(s.exchanges)]];
+              ["Last activity", when(s.ended_at) || "not recorded"], ["Exchanges", String(s.exchanges)],
+              ["Language models", s.models ? s.models.join(", ") : "not recorded"]].concat(tokens(s));
     }
+    if (node.kind === "file") { return [["Edited at the same time", together(node.edits)]]; }
     if (node.kind === "absent") { return [["Shared session id", node.id]]; }
     if (node.kind === "context") {
       var c = node.context;
@@ -251,6 +276,18 @@
               ["Scope", c.scopes.join(", ")]];
     }
     return [];
+  }
+
+  function editors(edits) {
+    var count = edits.filter(function (e) { return e !== "none" && e !== "unrecorded"; }).length;
+    var unknown = edits.filter(function (e) { return e === "unrecorded"; }).length;
+    return count + (unknown ? " (" + unknown + " not recorded)" : "");
+  }
+  function together(edits) {
+    if (edits.indexOf("overlap") >= 0) { return "yes"; }
+    var unsure = edits.indexOf("untimed") >= 0 || edits.indexOf("unrecorded") >= 0;
+    var possible = edits.filter(function (e) { return e !== "none"; }).length;
+    return unsure && possible > 1 ? "not known" : "no";
   }
 
   function picker(graph, node) {
@@ -270,11 +307,11 @@
       table.appendChild(row);
     });
     var list = element("ul");
-    var relation = { thread: " (same session)", cited: " (cited)", returned: " (returned, not cited)", file: "" };
+    var relation = { thread: " (same session)", cited: " (cited)", returned: " (returned, not cited)" };
     node.near.forEach(function (n) {
       var item = element("li");
       item.appendChild(picker(graph, n.node));
-      item.appendChild(document.createTextNode(relation[n.kind]));
+      item.appendChild(document.createTextNode(relation[n.kind] || " (" + DID[n.kind] + ")"));
       list.appendChild(item);
     });
     details.replaceChildren(heading);
@@ -329,6 +366,11 @@
     }
     if (data.omitted.files) { lines.push(plural(data.omitted.files, "more shared file is", "more shared files are") + " not drawn."); }
     if (data.omitted.context) { lines.push(plural(data.omitted.context, "more shared context record is", "more shared context records are") + " not drawn."); }
+    var uncounted = data.sessions.filter(function (s) { return output(s) === null; }).length;
+    if (uncounted) {
+      lines.push(plural(uncounted, "session or thread has", "sessions and threads have") +
+        " no output token count recorded, and " + (uncounted === 1 ? "is" : "are") + " drawn at the smallest size.");
+    }
     document.getElementById("notices").replaceChildren.apply(
       document.getElementById("notices"), lines.map(function (line) { return element("li", line); }));
   }
@@ -344,8 +386,8 @@
       plural(data.files.length, "shared file", "shared files") + ", " +
       plural(data.context.length, "shared context record", "shared context records") + ".";
     status.textContent = summary + " Drawing…";
-    tabulate("files", ["File", "Sessions and threads"], graph.files.map(function (n) {
-      return [picker(graph, n), String(n.near.length)];
+    tabulate("files", ["File", "Sessions and threads", "Edited by", "Edited at the same time"], graph.files.map(function (n) {
+      return [picker(graph, n), String(n.near.length), editors(n.edits), together(n.edits)];
     }), "No file was touched by more than one session.");
     tabulate("context", ["Context id", "Model", "Scope", "Sessions and threads", "Cited by"],
       graph.context.map(function (n) {

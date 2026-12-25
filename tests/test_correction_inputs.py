@@ -49,6 +49,7 @@ def _search(
         name="mcp__stel-context__search_context",
         args_fingerprint="a" * 32,
         files=(),
+        files_edited=(),
         ok=error_code is None,
         result_bytes=100,
         timestamp=_AT,
@@ -87,6 +88,8 @@ def _session(*events: Any) -> ParsedSession:
         directories=(),
         repository=None,
         records_workflows=True,
+        usage=None,
+        models=None,
     )
 
 

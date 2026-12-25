@@ -103,6 +103,7 @@ history (issue #311).
 | [0094](0094-claude-code-subagents-land-on-request-as-their-own-documents.md) | A Claude Code subagent lands only with `--include-subagents`, flat beside the sessions, as a `transcript/v1.6` document naming its session and its parent; every other document stays v1.5, unchanged | accepted; the versions superseded by [0097](0097-tokens-and-edits-move-every-transcript-document-to-v1-7.md) |
 | [0095](0095-a-share-that-holds-a-credential-is-refused-and-an-override-travels-as-a-claim.md) | A share that looks like it holds a credential is refused on both sides, never redacted, and its text is not shown; `--not-a-credential HASH` clears one exact text, is asked for at every step, and reaches the group as a claim in `share_submission/v2` that clears nothing there | accepted |
 | [0097](0097-tokens-and-edits-move-every-transcript-document-to-v1-7.md) | Token usage, models and edited files move every transcript document to `transcript/v1.7`; each is null when the transcript does not show it, never a partial sum or a guess, and the sessions map marks edits by two sessions whose exchanges overlap | accepted; amends 0094 |
+| [0098](0098-a-context-change-is-decided-in-a-sealed-record-and-reviewed-against-exposure.md) | A change to context is decided in one sealed `context_decision/v1` file with a review date, and judged at review by how often the signal could have appeared; the loop adds no command, and a validator waits for a registered comparison against plain reading | proposed |
 
 ## When to write one
 

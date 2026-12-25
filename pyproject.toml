@@ -1,6 +1,6 @@
 [project]
 name = "stel"
-version = "0.34.0"
+version = "0.35.0"
 description = "Tested, governed context for AI agents, built from your documents: declarative pipelines from files to search indexes served over MCP"
 readme = "README.md"
 license = { text = "MIT" }
@@ -95,8 +95,8 @@ mcp = ["mcp>=2.3.0,<3", "fastmcp-slim[server]>=4.2.7,<5", "anyio>=4.14.2", "pyjw
 html = ["beautifulsoup4>=4.12", "soupsieve>=2.9.0"]
 # Synthetic PDFs are written by stel's own writer (ALE-629), so the extra is
 # the extraction parser alone.
-pdf = ["pypdf>=6.21.1"]
-pii = ["presidio-analyzer>=2.2", "certifi>=2026.10.19"]
+pdf = ["pypdf>=7.2.0"]
+pii = ["presidio-analyzer>=2.2", "tldextract>=5.3", "certifi>=2026.10.19"]
 text = ["tiktoken>=0.7", "ftfy>=6.2", "langdetect>=1.0", "certifi>=2026.10.19"]
 nlp = ["spacy>=3.8,<4", "certifi>=2026.10.19"]
 # scikit-learn>=1.3 ships HDBSCAN natively, so clustering/topic modeling needs
@@ -136,8 +136,9 @@ all = [
     "starlette>=1.0.1",
     "beautifulsoup4>=4.12",
     "soupsieve>=2.9.0",
-    "pypdf>=6.21.1",
+    "pypdf>=7.2.0",
     "presidio-analyzer>=2.2",
+    "tldextract>=5.3",
     "tiktoken>=0.7",
     "ftfy>=6.2",
     "langdetect>=1.0",

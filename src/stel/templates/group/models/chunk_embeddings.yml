@@ -1,0 +1,21 @@
+version: 2
+
+models:
+  - name: chunk_embeddings
+    description: "One vector per passage"
+    depends_on: [ref('document_chunks')]
+    # `deterministic` runs on this machine and needs no key. It is a hash, not a
+    # language model, so vector search does not rank by meaning until you name a
+    # hosted provider here. From then on every shared passage is sent to it.
+    embed:
+      provider: deterministic
+      model: deterministic-v1
+      text_field: text
+      id_field: context_id
+      vector_field: embedding
+      dimensions: 8
+      batch_size: 128
+    materialization: incremental
+    tests:
+      - not_null: [context_id, embedding]
+      - unique: context_id

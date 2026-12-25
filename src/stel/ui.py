@@ -21,7 +21,10 @@ export.
 Imports of the context service are lazy: only `--sentences` pays for them.
 `--previews` is the one other warehouse read: a model page then shows sample
 rows through the active adapter (`model_preview.py`, ADR-0086), and only that
-flag imports the adapter and the profile.
+flag imports the adapter and the profile. `--sessions` is the one read outside
+the project: the sessions page draws the transcript documents in the landing
+directory the operator named (`session_map.py`, ADR-0092). The page itself
+carries none of it; its script asks `/api/sessions`.
 """
 from __future__ import annotations
 
@@ -63,6 +66,7 @@ from .star_map import (
 if TYPE_CHECKING:
     from .mcp_server.service import ContextService
     from .model_preview import PreviewReader
+    from .session_map import SessionMapReader
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +104,15 @@ _STAR_MAP_POLICY = {
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
         "img-src data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
         "frame-ancestors 'none'"
+    )
+}
+
+# The sessions page draws text from transcripts in a script. Only the vendored
+# script runs, no inline one, and nothing loads from anywhere else.
+_SESSIONS_POLICY = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
 }
 
@@ -231,6 +244,7 @@ def _ui_handler(
     static: StaticTree,
     sentences: ContextService | None,
     previews: PreviewReader | None,
+    sessions: SessionMapReader | None,
 ) -> type[LoopbackHandler]:
     env = _jinja_env()
 
@@ -263,10 +277,28 @@ def _ui_handler(
         def _api(self, path: str) -> None:
             if self.require_same_origin_fetch():
                 return
+            if path == "/api/sessions":
+                self._sessions()
+                return
             payload = _api_payload(state, path)
             if isinstance(payload, tuple):
                 self.refuse(*payload)
                 return
+            self.send_json(HTTPStatus.OK, payload)
+
+        def _sessions(self) -> None:
+            if sessions is None:
+                self.refuse(
+                    HTTPStatus.NOT_FOUND,
+                    "sessions are off; restart with `stel ui --sessions <landing-dir>`",
+                )
+                return
+            from .session_map import SessionMapError
+
+            try:
+                payload = sessions.payload()
+            except SessionMapError as error:
+                raise UiError(str(error)) from error
             self.send_json(HTTPStatus.OK, payload)
 
         def _page(self, path: str, query: str) -> None:
@@ -289,10 +321,16 @@ def _ui_handler(
             template, context = page
             if template == "model.html":
                 context = {**context, **self._preview(context["model"]["name"])}
+            headers = None
+            if template == "sessions.html":
+                context = {"sessions_on": sessions is not None}
+                headers = _SESSIONS_POLICY
             body = env.get_template(template).render(
                 ui_project=state.project_name, ui_token=state.status()["token"], **context
             )
-            self.send_body(HTTPStatus.OK, "text/html; charset=utf-8", body.encode("utf-8"))
+            self.send_body(
+                HTTPStatus.OK, "text/html; charset=utf-8", body.encode("utf-8"), headers
+            )
 
         def _preview(self, name: str) -> dict[str, Any]:
             # Imported here: only `--previews` pays for the preview module's caps.
@@ -430,6 +468,8 @@ def _page_context(state: UiState, path: str) -> tuple[str, dict[str, Any]] | Non
         # going is refetched.
         follow = run["state"] not in ("finished", "stopped")
         return "live.html", {"run": run, "follow": follow, "past": True}
+    if path == "/sessions.html":
+        return "sessions.html", {}
     if path == "/star_map.html":
         return "star_map.html", {"star_maps": state.star_maps()}
     report = {"/run.html": RUN_RESULTS_FILENAME, "/plan.html": PLAN_FILENAME,
@@ -496,12 +536,14 @@ def ui_server(
     port: int,
     sentences: bool,
     previews: bool,
+    sessions: Path | None,
     target: str | None = None,
     profiles_dir: Path | None = None,
 ) -> LoopbackServer:
     """Bind the UI on loopback. Reads the project config, opens no warehouse
     unless `sentences` is set, which builds the governed `ContextService` (ADR-0079),
-    or `previews`, which reads sample rows on a model page (ADR-0086).
+    or `previews`, which reads sample rows on a model page (ADR-0086). `sessions`
+    is a transcript landing directory for the sessions page to draw (ADR-0092).
 
     `target` and `profiles_dir` only matter with `sentences` or `previews`.
     """
@@ -527,8 +569,17 @@ def ui_server(
             project_dir, project, models, target=target, profiles_dir=profiles_dir
         )
 
+    session_reader: SessionMapReader | None = None
+    if sessions is not None:
+        from .session_map import SessionMapError, SessionMapReader
+
+        try:
+            session_reader = SessionMapReader(sessions)
+        except SessionMapError as error:
+            raise UiError(str(error)) from error
+
     def handler_for(service: ContextService | None) -> type[LoopbackHandler]:
-        return _ui_handler(state, static, service, reader)
+        return _ui_handler(state, static, service, reader, session_reader)
 
     if not sentences:
         return _UiServer((LOOPBACK_HOST, port), handler_for(None), None)
@@ -550,6 +601,7 @@ def serve_ui(
     port: int,
     sentences: bool,
     previews: bool,
+    sessions: Path | None,
     target: str | None,
     profiles_dir: Path | None,
 ) -> None:
@@ -559,12 +611,15 @@ def serve_ui(
         port=port,
         sentences=sentences,
         previews=previews,
+        sessions=sessions,
         target=target,
         profiles_dir=profiles_dir,
     )
     note = "; sentences on, reads the warehouse and writes the query log" if sentences else ""
     if previews:
         note += "; previews on, model pages read sample rows from the warehouse"
+    if sessions is not None:
+        note += "; sessions on, reads the transcript landing directory"
     serve_until_interrupted(
         httpd,
         f"stel ui at http://{LOOPBACK_HOST}:{httpd.server_port}/  "

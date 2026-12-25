@@ -5,15 +5,21 @@ remove none. If any of it cannot run, the share is refused.
 """
 from __future__ import annotations
 
+import functools
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ..text.pii import PIIError, redact_pii, supported_entity_types
 
+if TYPE_CHECKING:
+    from tldextract import TLDExtract
+
 # Contact details and account, government and device numbers. Names, places,
 # dates and links are left to a policy's `redact`: they are most of what an
-# ordinary note says. Passwords and API keys are not detected at all.
+# ordinary note says. Passwords and API keys are `credentials.py`'s.
 BASELINE_ENTITIES = (
     "CREDIT_CARD",
     "CRYPTO",
@@ -58,12 +64,13 @@ def redact_share(title: str, body: str, *, extra: tuple[str, ...]) -> RedactedTe
                 f"redaction has no recognizer for {', '.join(unknown)}; a policy's "
                 "`redact` may name an entity type that does not exist"
             )
-        redacted_title, in_title = redact_pii(
-            title, entities=entities, score_threshold=_SCORE_THRESHOLD, spacy_model=SPACY_MODEL
-        )
-        redacted_body, in_body = redact_pii(
-            body, entities=entities, score_threshold=_SCORE_THRESHOLD, spacy_model=SPACY_MODEL
-        )
+        with _bundled_suffix_list():
+            redacted_title, in_title = redact_pii(
+                title, entities=entities, score_threshold=_SCORE_THRESHOLD, spacy_model=SPACY_MODEL
+            )
+            redacted_body, in_body = redact_pii(
+                body, entities=entities, score_threshold=_SCORE_THRESHOLD, spacy_model=SPACY_MODEL
+            )
     except ShareRedactionError:
         raise
     except PIIError as error:
@@ -77,3 +84,29 @@ def redact_share(title: str, body: str, *, extra: tuple[str, ...]) -> RedactedTe
         body=redacted_body,
         replaced=dict(sorted(Counter(found.type for found in (*in_title, *in_body)).items())),
     )
+
+
+@contextmanager
+def _bundled_suffix_list() -> Iterator[None]:
+    """Check email domains against the list tldextract ships, and never fetch one.
+
+    Presidio's email recognizer calls `tldextract.extract`, which downloads the
+    public suffix list on first use. A share makes no request of its own, and a
+    list that changed during the hold would redact the note differently.
+    """
+    # Lazy, like Presidio itself: both come with the `pii` extra.
+    from tldextract import tldextract as module
+
+    shared = module.TLD_EXTRACTOR
+    module.TLD_EXTRACTOR = _offline_extractor()
+    try:
+        yield
+    finally:
+        module.TLD_EXTRACTOR = shared
+
+
+@functools.lru_cache(maxsize=1)
+def _offline_extractor() -> TLDExtract:
+    from tldextract import TLDExtract
+
+    return TLDExtract(cache_dir=None, suffix_list_urls=())

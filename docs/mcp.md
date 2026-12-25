@@ -6,7 +6,7 @@ stel exposes a read-only MCP stdio server for document context governed by
 - use stel MCP for document discovery, retrieval, citations, and provenance;
 - use dbt MCP for governed metrics, Semantic Layer queries, and dbt metadata.
 
-The server exposes exactly five tools:
+The server exposes exactly six tools:
 
 | Tool | Purpose |
 | --- | --- |
@@ -15,6 +15,7 @@ The server exposes exactly five tools:
 | `get_document` | Fetch one authorized document version as bounded, paginated chunks. |
 | `get_context_lineage` | Trace an authorized document, context, chunk, or search result. |
 | `get_entity_neighbors` | Walk the cited, typed relations around one entity, up to three hops. |
+| `get_sharing_policy` | Read the group's rules for [sharing a note with it](reference.md#share-a-note-with-a-group). |
 
 There are no build, mutation, metric-query, answer-generation, path-read, or
 source-URL-read tools.
@@ -888,7 +889,7 @@ with [token verification](#verifying-tokens-instead-of-trusting-a-proxy) and
 spec-compliant client finds the authorization server from the URL alone. You
 hold no warehouse credential for the group, and need none.
 
-**3. Ask.** Both servers offer the same five tools, which the client keeps
+**3. Ask.** Both servers offer the same six tools, which the client keeps
 apart by the names you gave them. `list_context_models` on each says what it
 holds; `search_context` on each returns that server's hits.
 

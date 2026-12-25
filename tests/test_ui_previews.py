@@ -142,7 +142,9 @@ def serve(project: Path) -> Iterator[Callable[[bool], Any]]:
     servers: list[Any] = []
 
     def start(previews: bool) -> int:
-        context = _serving(ui_server(project, port=0, sentences=False, previews=previews))
+        context = _serving(
+            ui_server(project, port=0, sentences=False, previews=previews, sessions=None)
+        )
         servers.append(context)
         return context.__enter__()
 

@@ -7,6 +7,7 @@ nor its variable's name is written anywhere a run writes.
 """
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,11 @@ from click.testing import CliRunner
 
 from stel.cli import cli
 from stel.mcp_server.authorization import Principal, StaticPrincipalResolver
-from stel.mcp_server.contracts import ListContextModelsRequest, MCPErrorCode
+from stel.mcp_server.contracts import (
+    GetSharingPolicyRequest,
+    ListContextModelsRequest,
+    MCPErrorCode,
+)
 from stel.mcp_server.service import ContextService
 from tests.support_group_context import GROUP_TOKEN, ScriptedServer
 
@@ -101,6 +106,41 @@ def test_the_server_reads_its_upstream_from_the_profile(
     assert (group.scope, group.status) == ("group", "missing")
     assert group.error is not None
     assert group.error.code is MCPErrorCode.CAPABILITY_UNAVAILABLE
+
+
+@pytest.mark.parametrize("is_personal", [True, False], ids=["personal", "group"])
+def test_a_server_serves_the_policy_of_a_groups_project_only(
+    personal: tuple[Path, str], tmp_path: Path, is_personal: bool
+) -> None:
+    """The same file is the org's rules in one and the person's own in the
+    other, which are nobody else's to read (issue #1070). It is read once, when
+    the server starts."""
+    project = tmp_path / "project"
+    shutil.copytree(personal[0], project)
+    config = project / "stel_project.yml"
+    text = config.read_text(encoding="utf-8")
+    assert text.count("personal: true") == 1
+    if not is_personal:
+        config.write_text(text.replace("personal: true", "personal: false"), encoding="utf-8")
+    policy = project / "sharing.yml"
+    policy.write_text("version: sharing_policy/v1\nrules: []\n", encoding="utf-8")
+    service = ContextService.from_project(
+        project,
+        principal_resolver=StaticPrincipalResolver(
+            Principal(subject_id="me", tenant_id="personal")
+        ),
+    )
+    try:
+        policy.unlink()
+        response = service.get_sharing_policy(GetSharingPolicyRequest())
+    finally:
+        service.close()
+
+    assert response.error is None
+    assert response.problem == ("missing" if is_personal else None)
+    assert response.policy == (
+        None if is_personal else {"version": "sharing_policy/v1", "rules": []}
+    )
 
 
 @pytest.mark.parametrize(

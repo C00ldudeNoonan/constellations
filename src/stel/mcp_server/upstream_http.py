@@ -40,6 +40,7 @@ import httpx2
 import mcp_types as types
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import MCPError
 
 from .._distribution import distribution_version
 from ..credentials import ProtectedCredential
@@ -68,9 +69,16 @@ def call_tool(
     arguments: Mapping[str, Any],
     timeout_seconds: float,
     max_payload_bytes: int,
+    may_be_absent: bool,
 ) -> Mapping[str, Any] | UpstreamFailure:
     """The tool's structured result, or why there is none. Never raises for a
-    failure of the server, the network or the reply."""
+    failure of the server, the network or the reply.
+
+    `may_be_absent` is for a tool an older group server does not have. Servers
+    refuse an unknown tool in more than one way, none of them stated in the
+    protocol, so after a refusal the server's own tool list is read, within the
+    same limits, to tell `NOT_OFFERED` from a failure.
+    """
     _drop_client_log_records()
     call = _Call(
         url=url,
@@ -81,6 +89,7 @@ def call_tool(
         max_wire_bytes=(
             max_payload_bytes * _WIRE_BYTES_PER_PAYLOAD_BYTE + _HANDSHAKE_BYTES
         ),
+        may_be_absent=may_be_absent,
     )
     # An empty context, not a copy of the caller's: the caller is inside a
     # served MCP request, whose identity and trace context are not the group's
@@ -98,6 +107,7 @@ class _Call:
     arguments: Mapping[str, Any]
     timeout_seconds: float
     max_wire_bytes: int
+    may_be_absent: bool
     received_bytes: int = 0
     result: types.CallToolResult | None = None
     failure: UpstreamFailure | None = None
@@ -197,14 +207,42 @@ async def _exchange(call: _Call) -> None:
         # Not `session.call_tool`: it fetches the server's tool list to validate
         # the result against, a second request for a check `HttpGroupContext`
         # makes against stel's own contract.
-        call.result = await session.send_request(
-            types.CallToolRequest(
-                params=types.CallToolRequestParams(
-                    name=call.tool, arguments=dict(call.arguments)
-                )
-            ),
-            types.CallToolResult,
+        result: types.CallToolResult | None = None
+        try:
+            result = await session.send_request(
+                types.CallToolRequest(
+                    params=types.CallToolRequestParams(
+                        name=call.tool, arguments=dict(call.arguments)
+                    )
+                ),
+                types.CallToolResult,
+            )
+        except MCPError:
+            # An answer, in the protocol's own error form.
+            if not call.may_be_absent:
+                raise
+        if (
+            call.may_be_absent
+            and (result is None or result.is_error)
+            and not await _offers(session, call.tool)
+        ):
+            call.fail(UpstreamFailure.NOT_OFFERED)
+            return
+        call.result = result
+
+
+async def _offers(session: ClientSession, tool: str) -> bool:
+    """Whether the server lists `tool`. `_attempt` bounds how long it may list."""
+    cursor: str | None = None
+    while True:
+        page = await session.list_tools(
+            params=types.PaginatedRequestParams(cursor=cursor)
         )
+        if any(offered.name == tool for offered in page.tools):
+            return True
+        cursor = page.next_cursor
+        if cursor is None:
+            return False
 
 
 @lru_cache(maxsize=1)

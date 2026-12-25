@@ -340,7 +340,7 @@ project's absolute path:
 }
 ```
 
-Restart the client. The server offers the agent five read-only tools. The
+Restart the client. The server offers the agent six read-only tools. The
 agent calls `list_context_models` and finds `handbook_search`. Ask the agent
 when a page should be escalated, and it calls `search_context` with
 `{"model": "handbook_search", "query": "escalate", "mode": "text"}`. The top

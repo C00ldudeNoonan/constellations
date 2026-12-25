@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from .adapters import AdapterError
     from .adapters.bigquery import BigQueryAdapter
     from .checks import TestResult
+    from .cli_services.share import OrgPolicyOptions
     from .cli_services.share import Preview as SharePreview
     from .concept_cloud import ConceptCloudExport
     from .config.model import ModelConfig
@@ -73,6 +74,9 @@ if TYPE_CHECKING:
     from .cost_guard import CostConfirmation, CostProjection
     from .runner import BuildResult, ModelRunResult, RunError
     from .search import SearchFilter, SearchResult
+    from .sharing.credentials import CredentialFinding
+    from .sharing.intake import SubmissionReview, WithdrawalReview
+    from .sharing.submission import ClearedFindings
 
 # Click declarations run at import, so these constants are literals here rather
 # than imports from modules that load the heavy stack. Each is pinned to its
@@ -509,7 +513,7 @@ _SEEDERS_BY_TYPE: dict[str, Seeder] = {
 }
 
 
-_AVAILABLE_TEMPLATES = ("json", "pdf", "markdown", "html", "demo", "personal")
+_AVAILABLE_TEMPLATES = ("json", "pdf", "markdown", "html", "demo", "personal", "group")
 _TEMPLATED_SUFFIXES = frozenset({".yml", ".yaml", ".md", ".py", ".sql"})
 _TEMPLATES_ROOT = Path(__file__).parent / "templates"
 # Importing a template's transform module (a test does; so can a user poking
@@ -528,8 +532,9 @@ _TEMPLATE_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
     show_default=True,
     help=(
         "Which backend to scaffold for, `demo` for a complete offline "
-        "project with its own documents, or `personal` for a local search "
-        "store over your own notes folder."
+        "project with its own documents, `personal` for a local search "
+        "store over your own notes folder, or `group` for a store over the notes "
+        "people share with their group."
     ),
 )
 def init(path: str, template: str) -> None:
@@ -575,6 +580,12 @@ def init(path: str, template: str) -> None:
         click.echo("  stel run")
         click.echo('  stel search --model notes_search --query "drafts" --mode text')
         click.echo("  # then follow README.md: serving it to an agent, and what embedding sends")
+        return
+    if template == "group":
+        click.echo("  # read README.md first: it says what sharing does not protect against")
+        click.echo("  # change the group in sharing.yml, then accept a share:")
+        click.echo("  stel intake FILE --from SUBJECT --target local")
+        click.echo("  stel run")
         return
     if template == "json":
         click.echo("  uv run stel seed --count 20")
@@ -2115,16 +2126,21 @@ def test(
 
 @cli.command("eval")
 @click.option(
-    "--select", "select", default=None, help="Selector expression for search models to evaluate."
+    "--select",
+    "select",
+    default=None,
+    help="Selector expression for search models, or search group names, to evaluate.",
 )
-@click.option("--exclude", default=None, help="Selector expression for models to skip.")
+@click.option(
+    "--exclude", default=None, help="Selector expression, or search group names, to skip."
+)
 @click.option(
     "--compare",
     "compare",
     default=None,
     metavar="EXPR",
     help=(
-        "Selector for two or more variants of one search model to score on the same "
+        "Selector for two or more search models or search groups to score on the same "
         "golden set and report side by side, with each variant's delta from the baseline "
         "and the queries that moved. Writes target-path/retrieval_compare.json."
     ),
@@ -2165,6 +2181,16 @@ def test(
         "from the recorded run. Without it the comparison only reports."
     ),
 )
+@click.option(
+    "--max-group-fanout",
+    type=click.IntRange(min=1, max=1000),
+    default=16,
+    show_default=True,
+    help=(
+        "Most members one query on a search group may search, as on `stel mcp serve`; "
+        "a query that selects more fails the evaluation."
+    ),
+)
 @click.option("--json", "as_json", is_flag=True, help="Print the eval artifact to stdout.")
 @_verbose_option
 @_project_context_options
@@ -2178,14 +2204,15 @@ def eval_(
     bootstrap_seed: int,
     against: Path | None,
     tolerance: float | None,
+    max_group_fanout: int,
     as_json: bool,
     verbose: int,
     diagnostics_file: Path | None,
 ) -> None:
     """Run golden-set retrieval evaluations declared as `retrieval_tests:` on
-    search models (issue #137): recall/precision/hit-rate/MRR/NDCG@k against
-    labeled queries, plus hard policy-filter assertions. Writes
-    target-path/retrieval_eval.json."""
+    search models and search groups (issue #137): recall/precision/hit-rate/
+    MRR/NDCG@k against labeled queries, plus hard policy-filter assertions.
+    Writes target-path/retrieval_eval.json."""
     from .adapters import AdapterError
     from .cli_services.context import (
         CONFIG_ERRORS as _CONFIG_ERRORS,
@@ -2222,6 +2249,7 @@ def eval_(
             compare=compare,
             baseline=baseline,
             bootstrap_seed=bootstrap_seed,
+            max_group_fanout=max_group_fanout,
             target=target,
             profiles_dir=profiles_dir,
             as_json=as_json,
@@ -2241,6 +2269,7 @@ def eval_(
             exclude=exclude,
             target=target,
             profiles_dir=profiles_dir,
+            max_group_fanout=max_group_fanout,
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
@@ -2285,6 +2314,12 @@ def eval_(
             for t in r.thresholds
         )
         click.echo(f"{r.model_name:<{nw}}{r.test_name:<{tw}}{r.status:<8}{threshold_summary}")
+        fanout = r.fanout()
+        if r.group is not None and fanout is not None:
+            click.echo(
+                f"    search group: {fanout[0]} to {fanout[1]} of {len(r.group.members)} "
+                f"members searched per query (max {r.group.max_fanout})"
+            )
         for violation in r.policy_violations:
             click.echo(
                 f"    POLICY VIOLATION [{violation.query_id}] {violation.kind}: "
@@ -2319,6 +2354,7 @@ def _eval_compare(
     compare: str,
     baseline: str | None,
     bootstrap_seed: int,
+    max_group_fanout: int,
     target: str | None,
     profiles_dir: Path | None,
     as_json: bool,
@@ -2350,6 +2386,7 @@ def _eval_compare(
             target=target,
             profiles_dir=profiles_dir,
             bootstrap_seed=bootstrap_seed,
+            max_group_fanout=max_group_fanout,
         )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
@@ -3421,15 +3458,33 @@ def docs_serve(ctx: click.Context, port: int) -> None:
         "Off by default."
     ),
 )
+@click.option(
+    "--sessions",
+    metavar="LANDING_DIR",
+    type=click.Path(path_type=Path),
+    default=None,
+    help=(
+        "Draw a map of agent sessions, the files they share and the context "
+        "they retrieved, from the documents `stel transcripts sync --out "
+        "LANDING_DIR` wrote. Shows no prompt or reply text. Off by default."
+    ),
+)
 @_project_context_options
 @click.pass_context
-def ui(ctx: click.Context, port: int, sentences: bool, previews: bool) -> None:
+def ui(
+    ctx: click.Context,
+    port: int,
+    sentences: bool,
+    previews: bool,
+    sessions: Path | None,
+) -> None:
     """Serve a read-only operator view of target/ on loopback. Ctrl-C to stop.
 
     Shows the project, models and lineage, the last run, the plan and the
     pending report from the artifacts under target/. It runs nothing and
     opens no warehouse connection, unless `--sentences` or `--previews` is
-    passed.
+    passed. `--sessions` also reads the transcript documents in the directory
+    you name.
     """
     from .adapters import AdapterError
     from .cli_services.context import ConfigClickError
@@ -3444,6 +3499,7 @@ def ui(ctx: click.Context, port: int, sentences: bool, previews: bool) -> None:
             port=port,
             sentences=sentences,
             previews=previews,
+            sessions=sessions,
             target=ctx.obj["target"],
             profiles_dir=ctx.obj["profiles_dir"],
         )
@@ -4426,7 +4482,17 @@ _ORG_POLICY_OPTION = click.option(
     type=click.Path(path_type=Path),
     default=None,
     help="The group's `sharing.yml`, such as one in a checkout of its repo. Read "
-    "afresh each time; without it nothing can be shared.",
+    "afresh each time, and used instead of the group's server. Without it, the "
+    "server that `mcp-upstream` names in profiles.yml is asked.",
+)
+
+
+_NOT_A_CREDENTIAL_OPTION = click.option(
+    "--not-a-credential",
+    default=None,
+    metavar="HASH",
+    help="Go on although the text looks like it holds a credential, because you know it does "
+    "not. HASH is the one the refusal printed, and covers that exact text only.",
 )
 
 
@@ -4454,6 +4520,7 @@ _ORG_POLICY_OPTION = click.option(
     metavar="HASH",
     help="Start the hold for the content with this hash, as the dry run printed it.",
 )
+@_NOT_A_CREDENTIAL_OPTION
 @_project_context_options
 @click.pass_context
 def share_propose(
@@ -4464,6 +4531,7 @@ def share_propose(
     title: str | None,
     org_policy: Path | None,
     accept: str | None,
+    not_a_credential: str | None,
 ) -> None:
     """Show what sharing NOTE would send, and start the hold with --accept.
 
@@ -4472,6 +4540,7 @@ def share_propose(
     from .cli_services.share import HOLD, format_time, preview_share, propose_share
 
     project_dir: Path = ctx.obj["project_dir"]
+    now = datetime.now(UTC)
     with _share_errors():
         preview = preview_share(
             project_dir,
@@ -4479,7 +4548,9 @@ def share_propose(
             access_groups=access_groups,
             source_context_ids=source_context_ids,
             title=title,
-            org_policy=org_policy,
+            org_policy=_org_policy_options(ctx, org_policy),
+            not_a_credential=not_a_credential,
+            now=now,
         )
         _echo_share_preview(preview)
         if preview.refusals:
@@ -4490,11 +4561,11 @@ def share_propose(
         if accept is None:
             click.echo(
                 "\nDry run: nothing was saved. To share exactly this, run the same command "
-                f"with:\n  --accept {preview.content_hash}"
+                f"with:\n{_cleared_flag(preview)}  --accept {preview.content_hash}"
             )
             return
         record = propose_share(
-            project_dir, preview, title=title, accept=accept, now=datetime.now(UTC)
+            project_dir, preview, title=title, accept=accept, now=now
         )
     assert record.pending is not None
     click.echo(
@@ -4502,6 +4573,8 @@ def share_propose(
         "nothing has left this machine.\nstel does not send it for you. After that, run "
         "`stel share send`. To cancel, run `stel share withdraw`."
     )
+    if preview.cleared:
+        click.echo(f"`stel share send` will need this again:\n{_cleared_flag(preview)}", nl=False)
 
 
 @share.command("send")
@@ -4518,10 +4591,16 @@ def share_propose(
     is_flag=True,
     help="Send it although a `hold` rule applies. The 24 hours still have to pass.",
 )
+@_NOT_A_CREDENTIAL_OPTION
 @_project_context_options
 @click.pass_context
 def share_send(
-    ctx: click.Context, note: Path, output: Path, org_policy: Path | None, release_hold: bool
+    ctx: click.Context,
+    note: Path,
+    output: Path,
+    org_policy: Path | None,
+    release_hold: bool,
+    not_a_credential: str | None,
 ) -> None:
     """Write the submission file for NOTE, once its hold is over.
 
@@ -4534,9 +4613,10 @@ def share_send(
         sent = send_share(
             ctx.obj["project_dir"],
             note=note,
-            org_policy=org_policy,
+            org_policy=_org_policy_options(ctx, org_policy),
             output=output,
             release_hold=release_hold,
+            not_a_credential=not_a_credential,
             now=datetime.now(UTC),
         )
     _echo_share_preview(sent.preview)
@@ -4624,6 +4704,14 @@ def share_withdraw(ctx: click.Context, note: str, output: Path | None) -> None:
         )
 
 
+def _org_policy_options(ctx: click.Context, path: Path | None) -> OrgPolicyOptions:
+    from .cli_services.share import OrgPolicyOptions
+
+    return OrgPolicyOptions(
+        path=path, target=ctx.obj["target"], profiles_dir=ctx.obj["profiles_dir"]
+    )
+
+
 @contextmanager
 def _share_errors() -> Iterator[None]:
     from .cli_services.context import ConfigClickError
@@ -4641,6 +4729,24 @@ def _visible_on_stdout(text: str) -> tuple[str, int]:
     # `sys.stdout` itself: it is what `click.echo` writes to, and Click's own
     # stream wrapper can report another encoding for the same pipe.
     return visible_text(text, encoding=sys.stdout.encoding or "ascii")
+
+
+def _cleared_flag(preview: SharePreview) -> str:
+    return f"  --not-a-credential {preview.content_hash}\n" if preview.cleared else ""
+
+
+def _echo_cleared(
+    cleared: tuple[CredentialFinding, ...], *, body_name: str, lines_before_body: int
+) -> None:
+    from .sharing.credentials import describe
+
+    if not cleared:
+        # Never "none": the check misses things.
+        click.echo("Credentials: nothing was found")
+        return
+    click.echo("Credentials: you said these are NOT credentials:")
+    for line in describe(cleared, body_name=body_name, lines_before_body=lines_before_body):
+        click.echo(f"  {line}")
 
 
 def _echo_share_preview(preview: SharePreview) -> None:
@@ -4661,20 +4767,178 @@ def _echo_share_preview(preview: SharePreview) -> None:
         refs = f" ({', '.join(side.policy_refs)})" if side.policy_refs else ""
         version = f", policy {side.policy_version}" if side.policy_version else ""
         click.echo(f"{label:<12}{side.outcome.replace('_', ' ')}{refs}{version}")
+    policy_source, _ = _visible_on_stdout(preview.org_policy_source)
+    click.echo(f"Org policy: {policy_source}")
     replaced = ", ".join(f"{count} {kind}" for kind, count in preview.replaced.items())
     click.echo(f"Redacted:   {replaced or 'nothing was found'}")
+    _echo_cleared(
+        preview.cleared, body_name="note", lines_before_body=preview.note.lines_before_body
+    )
     if verdict.notify:
         click.echo(f"Tell:       {', '.join(verdict.notify)} (a rule asks for it; stel does not)")
-    # A bar on every line, so no line of the note can pass for one of stel's.
-    click.echo("Body:")
-    for line in body.split("\n"):
-        click.echo(f"  | {line}")
+    _echo_share_body(body)
     if title_escapes + body_escapes:
         click.echo(
             f"{title_escapes + body_escapes} hidden or unprintable character(s) are shown as "
             "backslash escapes; the file holds the characters themselves."
         )
     click.echo(f"Hash:       {preview.content_hash}")
+
+
+def _echo_share_body(visible: str) -> None:
+    # A bar on every line, so no line of the note can pass for one of stel's.
+    click.echo("Body:")
+    for line in visible.split("\n"):
+        click.echo(f"  | {line}")
+
+
+@cli.command("intake")
+@click.argument("file", type=click.Path(path_type=Path))
+@click.option(
+    "--from",
+    "sender",
+    required=True,
+    metavar="SUBJECT",
+    help="Who sent you the file, as their subject in the group's grants. You vouch for this: "
+    "it becomes the owner, and nothing in the file can.",
+)
+@click.option(
+    "--accept",
+    default=None,
+    metavar="HASH",
+    help="Act on the review with this hash, as the first run printed it. Needs --target.",
+)
+@_NOT_A_CREDENTIAL_OPTION
+@_project_context_options
+@click.pass_context
+def intake(
+    ctx: click.Context,
+    file: Path,
+    sender: str,
+    accept: str | None,
+    not_a_credential: str | None,
+) -> None:
+    """Review a share someone sent the group, and land it with --accept.
+
+    FILE is what `stel share send` or `stel share withdraw` wrote. Without
+    --accept this writes nothing: it checks the file, redacts it again and shows
+    exactly what would land. Read that as untrusted text, whoever sent it.
+    """
+    from .cli_services.intake import intake as run_intake
+    from .sharing.intake import SubmissionReview
+
+    with _share_errors():
+        report = run_intake(
+            ctx.obj["project_dir"],
+            profiles_dir=ctx.obj["profiles_dir"],
+            target=ctx.obj["target"],
+            file=file,
+            sender=sender,
+            accept=accept,
+            not_a_credential=not_a_credential,
+            now=datetime.now(UTC),
+        )
+    review = report.review
+    click.echo(f"Target:     {report.target} ({report.warehouse})")
+    if isinstance(review, SubmissionReview):
+        _echo_submission_review(review)
+    else:
+        _echo_withdrawal_review(review)
+    if review.refusals:
+        click.echo("\nRefused. Nothing was written:", err=True)
+        for reason in review.refusals:
+            click.echo(f"  {reason}", err=True)
+        ctx.exit(1)
+    cleared_flag = (
+        f"  --not-a-credential {review.row.submitted_content_hash}\n"
+        if isinstance(review, SubmissionReview) and review.cleared
+        else ""
+    )
+    done = {
+        "reviewed": "\nNothing was written. To accept exactly this, run the same command with:\n"
+        f"{cleared_flag}  --accept {review.review_hash}",
+        "unchanged": "\nThis has already landed. Nothing was written.",
+        "landed": "\nLanded. It becomes visible when the group's next build succeeds.\nDelete "
+        "the file: it is a copy of the text, and a withdrawal cannot reach it.",
+        "removed": "\nRemoved. The group's next complete build drops it from the index.\nDelete "
+        "the submission file too: nothing stops it from being accepted again.",
+    }
+    click.echo(done[review.outcome])
+
+
+def _echo_submission_review(review: SubmissionReview) -> None:
+    """Everything that would land, with nothing hidden in it."""
+    from .cli_services.share import format_time
+
+    row = review.row
+    org = review.verdict.org
+    title, title_escapes = _visible_on_stdout(row.title)
+    body, body_escapes = _visible_on_stdout(row.body)
+    audience, _ = _visible_on_stdout(", ".join(row.access_groups))
+    owner, _ = _visible_on_stdout(row.owner_subject)
+    click.echo(f"Title:      {title}")
+    click.echo(f"Owner:      {owner} (you vouch for this)")
+    click.echo(f"Audience:   {audience}")
+    if row.source_context_ids is None:
+        click.echo("Sources:    not recorded, so nothing checked the audience against them")
+    else:
+        click.echo(f"Sources:    {', '.join(row.source_context_ids)}")
+    click.echo(f"Allowed by: {row.policy_ref or 'no rule'}")
+    click.echo(f"Policy:     {row.policy_version or 'none'}")
+    if org.outcome == "hold":
+        click.echo(f"On hold:    {', '.join(org.policy_refs)}. Accepting it releases the hold")
+    replaced = ", ".join(f"{count} {kind}" for kind, count in review.replaced.items())
+    click.echo(f"Redacted:   {replaced or 'nothing more was found'}")
+    _echo_cleared(review.cleared, body_name="body", lines_before_body=0)
+    if review.cleared_by_sender is not None:
+        _echo_sender_claim(review.cleared_by_sender)
+    if review.verdict.notify:
+        click.echo(
+            f"Tell:       {', '.join(review.verdict.notify)} (a rule asks for it; stel does not)"
+        )
+    click.echo("Revoked:    not checked. stel does not record revoked content yet")
+    click.echo(f"Prepared:   {format_time(row.prepared_at)}")
+    if review.previous is not None:
+        click.echo(
+            f"Replaces:   what landed {format_time(review.previous.accepted_at)}, "
+            f"content {review.previous.content_hash}"
+        )
+    _echo_share_body(body)
+    if title_escapes + body_escapes:
+        click.echo(
+            f"{title_escapes + body_escapes} hidden or unprintable character(s) are shown as "
+            "backslash escapes; the row would hold the characters themselves."
+        )
+    click.echo(f"Share:      {row.share_id} ({row.kind} {row.origin_id})")
+    click.echo(f"Submitted:  content {row.submitted_content_hash}")
+    click.echo(f"Lands as:   content {row.content_hash}")
+
+
+def _echo_sender_claim(claim: ClearedFindings) -> None:
+    lines = claim.body_lines[:10]
+    places = [
+        *(["the title"] if claim.title else []),
+        *([f"line {', '.join(map(str, lines))} of the body"] if lines else []),
+        *(["more"] if len(claim.body_lines) > len(lines) else []),
+    ]
+    click.echo(
+        f"Sender says: their stel found what looks like a credential in {' and '.join(places)}, "
+        "and they\n  say it is not one. That is their claim. Read it yourself before accepting."
+    )
+
+
+def _echo_withdrawal_review(review: WithdrawalReview) -> None:
+    from .cli_services.share import format_time
+
+    owner, _ = _visible_on_stdout(review.owner_subject)
+    click.echo("Withdrawal: removes one share, and needs no approval of its content")
+    click.echo(f"Owner:      {owner} (you vouch for this)")
+    click.echo(f"Share:      {review.share_id} ({review.origin_id})")
+    if review.previous is not None:
+        click.echo(
+            f"Removes:    what landed {format_time(review.previous.accepted_at)}, "
+            f"content {review.previous.content_hash}"
+        )
 
 
 @cli.group()
@@ -4903,21 +5167,46 @@ def transcripts() -> None:
     "fingerprint. Off by default, mirroring the query log's separate "
     "capture_query_text opt-in.",
 )
+@click.option(
+    "--include-subagents",
+    is_flag=True,
+    default=False,
+    help="Accept Claude Code subagent files (<session>/subagents/agent-*.jsonl), "
+    "each landed as its own document. "
+    "Off by default: every model reading the landing directory gains them.",
+)
 def transcripts_convert(
-    paths: tuple[Path, ...], out_dir: Path, capture_context_queries: bool
+    paths: tuple[Path, ...],
+    out_dir: Path,
+    capture_context_queries: bool,
+    include_subagents: bool,
 ) -> None:
     """Convert specific transcript files (assumed final, e.g. from a
     SessionEnd hook). The harness is detected per file."""
-    from .transcripts import InvalidSessionIdError, convert_file
+    from .transcripts import CopiedSubagentError, InvalidSessionIdError, convert_file
+    from .transcripts.claude_code import is_subagent_file
     from .transcripts.reading import TranscriptReadError
 
     for path in paths:
         try:
             landed = convert_file(
-                path, out_dir, capture_query=capture_context_queries
+                path,
+                out_dir,
+                capture_query=capture_context_queries,
+                include_subagents=include_subagents,
             )
-        except (InvalidSessionIdError, TranscriptReadError, OptionalDependencyError) as error:
+        except (
+            InvalidSessionIdError,
+            CopiedSubagentError,
+            TranscriptReadError,
+            OptionalDependencyError,
+        ) as error:
             raise click.ClickException(str(error)) from error
+        if landed is None and not include_subagents and is_subagent_file(path):
+            raise click.ClickException(
+                f"{path} is a Claude Code subagent's transcript. Pass "
+                "--include-subagents to land it as its own document."
+            )
         if landed is None:
             raise click.ClickException(
                 f"Not a recognized agent transcript with conversation: {path}"
@@ -4960,12 +5249,20 @@ def transcripts_convert(
     "fingerprint. Off by default, mirroring the query log's separate "
     "capture_query_text opt-in.",
 )
+@click.option(
+    "--include-subagents",
+    is_flag=True,
+    default=False,
+    help="Also land each Claude Code subagent as its own document. "
+    "Off by default: every model reading the landing directory gains them.",
+)
 def transcripts_sync(
     out_dir: Path,
     claude_dir: Path | None,
     codex_dir: Path | None,
     min_idle_seconds: float | None,
     capture_context_queries: bool,
+    include_subagents: bool,
 ) -> None:
     """Scan the harness directories and convert every settled transcript.
 
@@ -4989,6 +5286,7 @@ def transcripts_sync(
             else DEFAULT_MIN_IDLE_SECONDS
         ),
         capture_query=capture_context_queries,
+        include_subagents=include_subagents,
     )
     click.echo(f"wrote {len(result.written)} transcript document(s) to {out_dir}")
     if result.rejected:
@@ -4999,6 +5297,12 @@ def transcripts_sync(
         )
         for path in result.rejected:
             click.echo(f"  {path}", err=True)
+    if result.copied:
+        click.echo(
+            f"skipped {len(result.copied)} subagent transcript(s) copied from another "
+            "session; each is read under the session it ran in",
+            err=True,
+        )
     if result.unreadable:
         click.echo(
             f"could not read {len(result.unreadable)} transcript(s):", err=True

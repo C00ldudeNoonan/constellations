@@ -279,3 +279,29 @@ Not verified: any of this running. No sharing code exists yet, including the
 `sharing.yml` loader, `sharing/evaluate.py` and the org policy tool that
 ADR-0083 describes. Whether `access_groups` survives landing and extraction as
 an array on every adapter is untested.
+
+Since built, by #1068 (ALE-1214), with these choices where the text above left
+room:
+
+- The hash `--accept` takes covers the sender and the policy version as well as
+  the content, so a changed `--from` or a new `hold` also needs a new look.
+- `--accept` releases an org `hold`.
+- `policy_ref` lists every org rule that allows the share, joined by commas.
+- A file that claims an owner is refused as having an unknown key, not read with
+  the claim ignored.
+- A withdrawal also takes two runs, so the default run never writes.
+- `access_groups` lands as an array on DuckDB, shown with a real file, and is
+  still an array when read through a `warehouse://` source. On BigQuery only what
+  is sent is tested. Extraction is not tested on either.
+
+Since built, by #1086 (ALE-1215), which adds the group's build as
+`stel init --template group`:
+
+- `stel.sharing.permitted` holds the check, so a project calls it and does not
+  copy it. A policy that cannot be used publishes nothing, and the build goes on.
+- An org `hold` added after a share landed does not unpublish it.
+- `redact` types added since a share landed are applied when it is built.
+- A share's declared sources are not looked up again. A context id changes when
+  its document is edited, so that would withdraw shares nobody meant to.
+- `access_groups` does not survive extraction as an array: it arrives as JSON
+  text, and the check reads it back. This is shown on DuckDB only.

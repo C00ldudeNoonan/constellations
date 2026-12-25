@@ -47,6 +47,8 @@ MCP_POLICY_CLAIMS_ENV = "STEL_MCP_POLICY_CLAIMS"
 # so a provisioning job can name itself instead of logging a service account's
 # OS user, not to establish identity.
 GRANTS_ACTOR_ENV = "STEL_GRANTS_ACTOR"
+# Who `stel intake` records in `accepted_by`. Advisory in the same way.
+INTAKE_ACTOR_ENV = "STEL_INTAKE_ACTOR"
 
 # Every variable above, for enumeration by tests and diagnostics.
 ENV_VARS: tuple[str, ...] = (
@@ -59,6 +61,7 @@ ENV_VARS: tuple[str, ...] = (
     MCP_ACCESS_GROUPS_ENV,
     MCP_POLICY_CLAIMS_ENV,
     GRANTS_ACTOR_ENV,
+    INTAKE_ACTOR_ENV,
 )
 
 
@@ -83,6 +86,29 @@ def read_env(*names: str, default: str | None = None) -> str | None:
         if value is not None:
             return value
     return default
+
+
+def actor_name(env_name: str) -> str:
+    """Who to record as having made a change (issue #580).
+
+    `env_name` first, so a provisioning job can name itself rather than logging
+    whatever OS user its runner happens to use. Otherwise the OS user, which
+    `getuser` can fail to determine at all on a host with no passwd entry and no
+    environment -- unknown is a better record than a crash, and a failed lookup
+    must not be the thing that stops a revocation.
+
+    Advisory in every case, and the docs say so: anyone who can run the command
+    can set the variable. It distinguishes actors, it does not authenticate them.
+    """
+    named = read_env(env_name)
+    if named and named.strip():
+        return named.strip()
+    try:
+        import getpass
+
+        return getpass.getuser()
+    except Exception:
+        return "unknown"
 
 
 def env_flag_enabled(name: str) -> bool:

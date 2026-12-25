@@ -28,7 +28,7 @@ from .adapters.serialized import SerializedAdapter
 from .compiler import validate_project_contract, validate_retrieval_capabilities
 from .config import load_project
 from .config.model import ModelConfig, SearchAttributeConfig
-from .config.search_partition import SearchPartitionConfig
+from .config.search_partition import SearchGroupConfig, SearchPartitionConfig
 from .embedding import (
     effective_search_config,
     embed_query,
@@ -758,6 +758,56 @@ def search(
             session.close()
 
 
+# What `stel mcp serve --max-group-fanout` also defaults to, so an evaluation
+# refuses the queries a default server would.
+DEFAULT_MAX_GROUP_FANOUT = 16
+
+
+def _member_fingerprint(
+    model: ModelConfig, models_by_name: Mapping[str, ModelConfig], resolved: ResolvedProfile
+) -> str:
+    """The fingerprint a member's serving generation must have published under."""
+    config = model.search
+    if config is None or resolved.retrieval is None:
+        raise SearchError("The active profile has no retrieval configuration")
+    store_config = resolved.retrieval.stores.get(config.store or resolved.retrieval.default)
+    if store_config is None:
+        raise SearchError("A search group selects an unavailable retrieval store")
+    options = _search_embedding_options(model, models_by_name, resolved)
+    effective = effective_search_config(
+        model, models_by_name,
+        profile_options=options.provider_options if options is not None else None,
+    )
+    return collection_config_fingerprint(effective, store_type=store_config.type)
+
+
+def compiled_group_members(
+    session: SearchSession, group: SearchGroupConfig
+) -> tuple[SearchGroupMember, ...]:
+    """The members `stel compile` would write to the manifest for `group`.
+
+    For a caller that just compiled the project and has no manifest to read
+    (`stel eval`, ADR-0089). `_search_group` refuses a manifest that differs
+    from the project it resolves, so the two sources cannot answer differently.
+    """
+    context = session.resolve(None)
+    members: list[SearchGroupMember] = []
+    for name in group.members:
+        model = context.models_by_name[name]
+        assert model.search is not None and model.search.partition is not None
+        members.append(
+            SearchGroupMember(
+                model=name,
+                logical_collection=model.search.collection or name,
+                config_fingerprint=_member_fingerprint(
+                    model, context.models_by_name, context.profile
+                ),
+                partition=model.search.partition,
+            )
+        )
+    return tuple(members)
+
+
 def _search_group(
     session: SearchSession,
     request: SearchRequest,
@@ -811,19 +861,9 @@ def _search_group(
             f"({max_fanout}); narrow the partition filter or raise --max-group-fanout"
         )
     for member, model in zip(members, models, strict=True):
-        config = model.search
-        assert config is not None
-        alias = config.store or resolved.retrieval.default
-        store_config = resolved.retrieval.stores.get(alias)
-        if store_config is None:
-            raise SearchError("A search group selects an unavailable retrieval store")
-        options = _search_embedding_options(model, context.models_by_name, resolved)
-        effective = effective_search_config(
-            model, context.models_by_name,
-            profile_options=options.provider_options if options is not None else None,
-        )
-        fingerprint = collection_config_fingerprint(effective, store_type=store_config.type)
-        if fingerprint != member.config_fingerprint:
+        if _member_fingerprint(model, context.models_by_name, resolved) != (
+            member.config_fingerprint
+        ):
             raise SearchError("A search group member differs from the manifest; recompile")
     for member, model in zip(members, models, strict=True):
         config = model.search

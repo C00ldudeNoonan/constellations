@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from stel.config.sharing import SharingPolicy
 from stel.mcp_server.authorization import (
     AccessTokenPrincipalResolver,
     ClaimAuthorizationProvider,
@@ -48,6 +49,7 @@ from stel.mcp_server.service import (
     ContextSearch,
     ContextServerSettings,
     ContextService,
+    OrgPolicyProblem,
 )
 from stel.mcp_server.upstream import GroupContext
 from stel.search import SearchOutcome
@@ -257,6 +259,8 @@ class ScriptedServer:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.on_request: Callable[[BaseHTTPRequestHandler], bool] | None = None
+        # The answer to `tools/list`: these names, and nothing else about them.
+        self.tools: tuple[str, ...] = ()
         self.on_call: Callable[[BaseHTTPRequestHandler, Any], None] = lambda *_: None
         self.open_connections = 0
         self._lock = threading.Lock()
@@ -303,6 +307,12 @@ class ScriptedServer:
                     send_json(self, 200, rpc_result(message, result), session="s-1")
                 elif message.get("method") == "tools/call":
                     script.on_call(self, message)
+                elif message.get("method") == "tools/list":
+                    listed = [
+                        {"name": name, "inputSchema": {"type": "object"}}
+                        for name in script.tools
+                    ]
+                    send_json(self, 200, rpc_result(message, {"tools": listed}))
                 else:
                     send_json(self, 202 if self.command == "POST" else 200, None)
 
@@ -380,9 +390,16 @@ class _OneToken:
 
 
 @contextmanager
-def group_server(*, json_response: bool) -> Iterator[tuple[str, FakeRepository]]:
+def group_server(
+    *,
+    json_response: bool,
+    org_policy: SharingPolicy | OrgPolicyProblem = "missing",
+    subject: str = "alice",
+    without_tool: str | None = None,
+) -> Iterator[tuple[str, FakeRepository]]:
     """stel's server over streamable HTTP. Yields its URL and its repository,
-    whose `logged` rows are the group's query log."""
+    whose `logged` rows are the group's query log. The token is `subject`'s, and
+    only alice has grants. `without_tool` makes it a server older than a tool."""
     import uvicorn
 
     repository = FakeRepository(_fixture_rows())
@@ -399,14 +416,18 @@ def group_server(*, json_response: bool) -> Iterator[tuple[str, FakeRepository]]
                 ]
             )
         ),
+        org_policy=org_policy,
     )
-    app = create_mcp_server(
+    server_object = create_mcp_server(
         service,
-        token_verifier=_OneToken("alice"),
+        token_verifier=_OneToken(subject),
         issuer_url="https://issuer.example",
         public_url="https://stel.example/mcp",
         transport="streamable-http",
-    ).http_app(json_response=json_response)
+    )
+    if without_tool is not None:
+        server_object.local_provider.remove_tool(without_tool)
+    app = server_object.http_app(json_response=json_response)
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=0, log_config=None, log_level="critical")
     )

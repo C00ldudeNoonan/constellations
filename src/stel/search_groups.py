@@ -28,7 +28,11 @@ from typing import Any
 from .adapters.base import ReadPredicate, ReadPredicateOperator
 from .config.model import ModelConfig
 from .config.project import ProjectConfig
-from .config.search_partition import SearchPartitionConfig, bound_sort_key
+from .config.search_partition import (
+    SearchGroupConfig,
+    SearchPartitionConfig,
+    bound_sort_key,
+)
 from .dag import parse_ref
 from .embedding import resolve_search_embedding_identity
 from .hashing import canonical_fingerprint
@@ -145,6 +149,7 @@ def validate_search_groups(
                 )
             members.append(model)
         _validate_group(group.name, members, models_by_name, where)
+        _validate_retrieval_tests(group, members, models_by_name, where)
     for model in models:
         search = model.search
         declared = search is not None and search.partition is not None
@@ -229,6 +234,68 @@ def _validate_group(
             )
     _validate_identities(name, members, models_by_name)
     _validate_coverage(name, members, first_partition, where)
+
+
+def _validate_retrieval_tests(
+    group: SearchGroupConfig,
+    members: Sequence[ModelConfig],
+    models_by_name: Mapping[str, ModelConfig],
+    where: tuple[str | int, ...],
+) -> None:
+    """What `stel eval` needs of a group's tests, decided from configuration
+    (ADR-0089), so a bad one costs no golden-set read and no query."""
+    if not group.retrieval_tests:
+        return
+    for model in members:
+        assert model.search is not None
+        if model.search.document_id_field is None:
+            raise SearchGroupError(
+                f"search group '{group.name}' declares `retrieval_tests`, but member "
+                f"'{model.name}' declares no `document_id_field`; a group ranks documents",
+                model=model.name,
+                path=("search", "document_id_field"),
+            )
+    first = members[0].search
+    assert first is not None
+    modes = first.query.modes
+    seen: set[str] = set()
+    for index, test in enumerate(group.retrieval_tests):
+        path = (*where, "retrieval_tests", index)
+        label = f"Retrieval test '{test.name}' on search group '{group.name}'"
+        if test.name in seen:
+            raise SearchGroupError(f"{label} is declared twice", path=(*path, "name"))
+        seen.add(test.name)
+        golden = parse_ref(test.golden_set)
+        golden_model = models_by_name.get(golden)
+        if golden_model is None:
+            raise SearchGroupError(
+                f"{label} references unknown golden_set model '{golden}'",
+                path=(*path, "golden_set"),
+            )
+        if golden_model.search is not None:
+            raise SearchGroupError(
+                f"{label} names search index '{golden}' as its golden_set; a golden set "
+                "is a model whose rows are labeled queries",
+                path=(*path, "golden_set"),
+            )
+        if test.granularity != "document":
+            raise SearchGroupError(
+                f"{label} must set `granularity: document`: a group fuses its members by "
+                "document, so its golden set names document ids",
+                path=(*path, "granularity"),
+            )
+        if test.mode is not None and test.mode not in modes:
+            raise SearchGroupError(
+                f"{label} sets `mode: {test.mode}`, which the members do not declare in "
+                f"`query.modes` ({sorted(modes)})",
+                path=(*path, "mode"),
+            )
+        if test.mode is None and not modes - {"filter"}:
+            raise SearchGroupError(
+                f"{label} has no mode to run: the members declare only `filter` in "
+                "`query.modes`",
+                path=path,
+            )
 
 
 def _upstream(model: ModelConfig) -> str:

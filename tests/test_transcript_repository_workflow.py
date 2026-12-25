@@ -466,5 +466,5 @@ def test_a_landed_document_is_the_current_version_and_validates(tmp_path: Path) 
     landed = convert_file(_claude_session(tmp_path, "/work/app"), tmp_path / "out")
     assert landed is not None
     payload = json.loads(landed.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == "transcript/v1.5"
+    assert payload["schema_version"] == "transcript/v1.7"
     TranscriptDocument.model_validate(payload)

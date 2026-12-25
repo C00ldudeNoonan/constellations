@@ -1,6 +1,7 @@
 # ADR-0094: Claude Code subagents land on request, as their own documents
 
-- **Status:** accepted
+- **Status:** accepted; decision 5 superseded by
+  [ADR-0097](0097-tokens-and-edits-move-every-transcript-document-to-v1-7.md)
 - **Date:** 2026-12-24
 - **Prompted by:** #1088 (ALE-1237, theme ALE-1142); closes a gap
   [ADR-0083](0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md)

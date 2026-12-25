@@ -45,6 +45,8 @@ class Note:
     id: NoteId
     title: str
     body: str
+    # Lines of the file above the body, so a line number can be the file's.
+    lines_before_body: int
 
     @property
     def original_hash(self) -> str:
@@ -99,7 +101,12 @@ def read_note(note_id: NoteId, ref: DocumentRef, *, title: str | None) -> Note:
             # Never the file name: a share does not carry the note's path.
             raise NoteError("the note has no `# ` heading to use as its title; pass --title")
         title = heading.group(1)
-    return Note(id=note_id, title=title.strip(), body=body)
+    return Note(
+        id=note_id,
+        title=title.strip(),
+        body=body,
+        lines_before_body=text.count("\n") - body.count("\n"),
+    )
 
 
 def _local(sources: Sequence[SourceConfig]) -> list[SourceConfig]:

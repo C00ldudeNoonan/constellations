@@ -25,6 +25,7 @@ from ..adapters import AdapterError, create_adapter
 from ..config.sharing import AccessGroup, SharingPolicy
 from ..dag import DAGError
 from ..hashing import canonical_fingerprint
+from .credentials import CredentialError, CredentialFinding, screen_share
 from .evaluate import (
     PersonPolicyNotHeld,
     PolicyUnavailable,
@@ -47,9 +48,11 @@ from .landing import (
 )
 from .redaction import RedactedText, ShareRedactionError, redact_share
 from .submission import (
+    ClearedFindings,
+    ClearedShareSubmission,
     ShareFileError,
-    ShareSubmission,
     ShareWithdrawal,
+    Submission,
     parse_share_file,
     share_content_hash,
     text_problem,
@@ -119,6 +122,10 @@ class SubmissionReview:
     # What would land, or did. `accepted_at` and `accepted_by` are this call's.
     row: LandingRow
     replaced: Mapping[str, int]
+    # What looks like a credential and this operator said is not one.
+    cleared: tuple[CredentialFinding, ...]
+    # The same from the sender, by their claim. None if they made none.
+    cleared_by_sender: ClearedFindings | None
     verdict: ShareVerdict
     previous: LandedShare | None
     review_hash: str
@@ -143,6 +150,7 @@ def receive_share(
     sender: Sender,
     group: Group,
     accept: str | None,
+    not_a_credential: str | None,
     accepted_by: str,
     now: datetime,
 ) -> SubmissionReview | WithdrawalReview:
@@ -161,16 +169,23 @@ def receive_share(
     if isinstance(document, ShareWithdrawal):
         return _receive_withdrawal(document, sender=sender, group=group, accept=accept, now=now)
     return _receive_submission(
-        document, sender=sender, group=group, accept=accept, accepted_by=accepted_by, now=now
+        document,
+        sender=sender,
+        group=group,
+        accept=accept,
+        not_a_credential=not_a_credential,
+        accepted_by=accepted_by,
+        now=now,
     )
 
 
 def _receive_submission(
-    submission: ShareSubmission,
+    submission: Submission,
     *,
     sender: Sender,
     group: Group,
     accept: str | None,
+    not_a_credential: str | None,
     accepted_by: str,
     now: datetime,
 ) -> SubmissionReview:
@@ -179,11 +194,14 @@ def _receive_submission(
         raise IntakeError(f"the file declares more than {MAX_SOURCES:,} sources")
     # Which entity types to redact does not depend on the sources.
     redacted = _redact(submission, _evaluate(submission, None, group).redact)
+    # Before a review exists, so that nothing can print the text it refused.
+    cleared = _screen(submission, redacted, not_a_credential)
 
     def review(adapter: WarehouseAdapter | None) -> SubmissionReview:
         return _review_submission(
             submission,
             redacted,
+            cleared=cleared,
             verdict=_evaluate(submission, _resolved_sources(adapter, declared, group), group),
             adapter=adapter,
             sender=sender,
@@ -233,9 +251,10 @@ def _receive_withdrawal(
 
 
 def _review_submission(
-    submission: ShareSubmission,
+    submission: Submission,
     redacted: RedactedText,
     *,
+    cleared: tuple[CredentialFinding, ...],
     verdict: ShareVerdict,
     adapter: WarehouseAdapter | None,
     sender: Sender,
@@ -277,12 +296,21 @@ def _review_submission(
         accepted_by=accepted_by,
     )
     previous = None if adapter is None else read_landed(adapter, row.share_id)
+    claim = (
+        submission.not_a_credential if isinstance(submission, ClearedShareSubmission) else None
+    )
     # The owner is in `share_id`. The policy is here so that a rule added after
     # the review, a `hold` above all, is seen before anyone accepts past it.
     review_hash = _review_hash(
         action="land",
         share_id=row.share_id,
-        content=(row.submitted_content_hash, row.content_hash),
+        # The claim is outside the content hash, so a file that gained or lost one
+        # since the review has to be read again.
+        content=(
+            row.submitted_content_hash,
+            row.content_hash,
+            *(() if claim is None else (claim.model_dump_json(),)),
+        ),
         policy_version=row.policy_version,
     )
     refusals = (
@@ -302,6 +330,8 @@ def _review_submission(
     return SubmissionReview(
         row=row,
         replaced=redacted.replaced,
+        cleared=cleared,
+        cleared_by_sender=claim,
         verdict=verdict,
         previous=previous,
         review_hash=review_hash,
@@ -350,7 +380,7 @@ def _review_withdrawal(
 
 
 def _evaluate(
-    submission: ShareSubmission,
+    submission: Submission,
     sources: tuple[ResolvedSource | UnresolvedSource, ...] | None,
     group: Group,
 ) -> ShareVerdict:
@@ -385,7 +415,24 @@ def _resolved_sources(
     return resolve_sources(adapter, declared, indexes)
 
 
-def _redact(submission: ShareSubmission, extra: tuple[str, ...]) -> RedactedText:
+def _screen(
+    submission: Submission, redacted: RedactedText, not_a_credential: str | None
+) -> tuple[CredentialFinding, ...]:
+    """The sender's claim is not consulted: only this operator can clear a finding."""
+    try:
+        return screen_share(
+            original=(submission.title, submission.body),
+            redacted=(redacted.title, redacted.body),
+            content_hash=submission.content_hash,
+            not_a_credential=not_a_credential,
+            body_name="body",
+            lines_before_body=0,
+        )
+    except CredentialError as error:
+        raise IntakeError(f"this share cannot be accepted: {error}") from None
+
+
+def _redact(submission: Submission, extra: tuple[str, ...]) -> RedactedText:
     try:
         redacted = redact_share(submission.title, submission.body, extra=extra)
     except ShareRedactionError as error:

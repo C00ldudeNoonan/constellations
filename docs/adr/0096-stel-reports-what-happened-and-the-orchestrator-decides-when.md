@@ -1,6 +1,6 @@
 # ADR-0096: stel reports what happened, the orchestrator decides when, and Dagster and Prefect are thin clients of one command contract
 
-- **Status:** proposed
+- **Status:** accepted; the command contract stays provisional until both integrations pass the conformance test
 - **Date:** 2026-12-24
 - **Prompted by:** #1089 (ALE-1161, theme ALE-1142); builds on
   [ADR-0015](0015-a-sync-watermark-needs-two-independent-signals.md),
@@ -235,7 +235,7 @@ the same integration.
 
 There is a real deployment to test against, and its workarounds are the list
 above. Dagster also records each asset as the step reports it, so partial
-success has somewhere to go. The contract stays at "proposed" until the Prefect
+success has somewhere to go. The contract stays provisional until the Prefect
 integration passes the same tests, because one client cannot show that a contract
 is neutral.
 

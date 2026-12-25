@@ -1,8 +1,8 @@
 """`stel share` operations (issue #1064, ADR-0083 and ADR-0087).
 
 A share leaves this machine as one file that the person hands over. Every path
-to that file goes through `_prepare`, which reads the note, evaluates both
-policies and redacts, so the dry run and the file cannot differ.
+to that file goes through `_prepare`, which evaluates both policies, redacts and
+looks for credentials, so the dry run and the file cannot differ.
 
 These are CLI steps and must not become MCP tools: an agent that has read a
 hostile document could then submit whatever it holds (ADR-0087).
@@ -31,6 +31,7 @@ from ..config.sharing import (
 )
 from ..config.source import SourceConfig
 from ..profile import ProfileError, resolve_profile
+from ..sharing.credentials import CredentialError, CredentialFinding, screen_share
 from ..sharing.evaluate import PolicyUnavailable, ShareFacts, ShareVerdict, evaluate_share
 from ..sharing.ledger import (
     Ledger,
@@ -45,6 +46,8 @@ from ..sharing.notes import Note, NoteError, NoteId, discover_notes, note_id_for
 from ..sharing.org_policy import OrgPolicy, org_policy_from_file, org_policy_from_server
 from ..sharing.redaction import ShareRedactionError, redact_share
 from ..sharing.submission import (
+    ClearedFindings,
+    ClearedShareSubmission,
     ShareSubmission,
     ShareWithdrawal,
     share_content_hash,
@@ -74,6 +77,8 @@ class Preview:
     source_context_ids: tuple[str, ...] | None
     content_hash: str
     replaced: Mapping[str, int]
+    # What looks like a credential and the person said is not one.
+    cleared: tuple[CredentialFinding, ...]
     verdict: ShareVerdict
     org_policy_source: str
     # Why a policy could not be used, in the loader's words.
@@ -137,6 +142,7 @@ def preview_share(
     source_context_ids: tuple[str, ...],
     title: str | None,
     org_policy: OrgPolicyOptions,
+    not_a_credential: str | None,
     now: datetime,
 ) -> Preview:
     """The dry run. Saves nothing about the share."""
@@ -147,6 +153,7 @@ def preview_share(
         access_groups=_checked_groups(access_groups),
         source_context_ids=_checked_sources(source_context_ids),
         org_policy=org_policy,
+        not_a_credential=not_a_credential,
         now=now,
     )
 
@@ -188,6 +195,7 @@ def send_share(
     org_policy: OrgPolicyOptions,
     output: Path,
     release_hold: bool,
+    not_a_credential: str | None,
     now: datetime,
 ) -> SentShare:
     """Check everything again, then write the submission file."""
@@ -216,6 +224,8 @@ def send_share(
         access_groups=proposal.access_groups,
         source_context_ids=proposal.source_context_ids,
         org_policy=org_policy,
+        # Asked for again, not remembered: the ledger holds no such decision.
+        not_a_credential=not_a_credential,
         now=now,
     )
     _require_allowed(preview)
@@ -230,9 +240,21 @@ def send_share(
             f"a `hold` rule applies ({', '.join(held_by)}). Add --release-hold to send it anyway"
         )
 
-    submission = ShareSubmission(
+    _write_new(output, _submission(preview, origin_id=record.origin_id, now=now))
+    # After the file: if this fails, sending again writes the same content.
+    sent = Sent(proposal=proposal, sent_at=now, withdrawn_at=None)
+    _save(
+        project_dir, ledger.with_record(record.model_copy(update={"pending": None, "sent": sent}))
+    )
+    return SentShare(preview=preview, output=output)
+
+
+def _submission(
+    preview: Preview, *, origin_id: str, now: datetime
+) -> ShareSubmission | ClearedShareSubmission:
+    plain = ShareSubmission(
         kind="document",
-        origin_id=record.origin_id,
+        origin_id=origin_id,
         prepared_at=now,
         title=preview.title,
         body=preview.body,
@@ -240,13 +262,16 @@ def send_share(
         source_context_ids=preview.source_context_ids,
         content_hash=preview.content_hash,
     )
-    _write_new(output, submission)
-    # After the file: if this fails, sending again writes the same content.
-    sent = Sent(proposal=proposal, sent_at=now, withdrawn_at=None)
-    _save(
-        project_dir, ledger.with_record(record.model_copy(update={"pending": None, "sent": sent}))
+    if not preview.cleared:
+        return plain
+    lines = {found.line for found in preview.cleared if found.line is not None}
+    return ClearedShareSubmission(
+        **plain.model_dump(exclude={"version"}),
+        not_a_credential=ClearedFindings(
+            title=any(found.line is None for found in preview.cleared),
+            body_lines=tuple(sorted(lines)),
+        ),
     )
-    return SentShare(preview=preview, output=output)
 
 
 def withdraw_share(
@@ -333,6 +358,7 @@ def _prepare(
     access_groups: tuple[str, ...],
     source_context_ids: tuple[str, ...] | None,
     org_policy: OrgPolicyOptions,
+    not_a_credential: str | None,
     now: datetime,
 ) -> Preview:
     _require_shareable_text(note.id, note.title, note.body)
@@ -364,19 +390,33 @@ def _prepare(
     except ShareRedactionError as error:
         raise ShareRefused(str(error)) from error
     _require_shareable_text(note.id, redacted.title, redacted.body)
+    content_hash = share_content_hash(
+        title=redacted.title,
+        body=redacted.body,
+        access_groups=access_groups,
+        source_context_ids=source_context_ids,
+    )
+    # Before a `Preview` exists, so that nothing can print the text it refused.
+    try:
+        cleared = screen_share(
+            original=(note.title, note.body),
+            redacted=(redacted.title, redacted.body),
+            content_hash=content_hash,
+            not_a_credential=not_a_credential,
+            body_name="note",
+            lines_before_body=note.lines_before_body,
+        )
+    except CredentialError as error:
+        raise ShareRefused(f"{note.id} cannot be shared: {error}") from None
     return Preview(
         note=note,
         title=redacted.title,
         body=redacted.body,
         access_groups=access_groups,
         source_context_ids=source_context_ids,
-        content_hash=share_content_hash(
-            title=redacted.title,
-            body=redacted.body,
-            access_groups=access_groups,
-            source_context_ids=source_context_ids,
-        ),
+        content_hash=content_hash,
         replaced=redacted.replaced,
+        cleared=cleared,
         verdict=verdict,
         org_policy_source=org.source,
         policy_errors=tuple(errors),
@@ -487,7 +527,9 @@ def _save(project_dir: Path, ledger: Ledger) -> None:
         raise click.ClickException(f"Could not save the share ledger: {detail}") from error
 
 
-def _write_new(output: Path, document: ShareSubmission | ShareWithdrawal) -> None:
+def _write_new(
+    output: Path, document: ShareSubmission | ClearedShareSubmission | ShareWithdrawal
+) -> None:
     """Create the file, owner-only. Refuses an existing path, a link included."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:

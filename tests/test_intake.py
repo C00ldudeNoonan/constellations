@@ -40,6 +40,14 @@ from stel.sharing.submission import (
     share_content_hash,
 )
 from stel.sources.warehouse import WarehouseDocumentSource
+from tests.support_credentials import (
+    HALF_REDACTED,
+    HALF_REDACTED_URL,
+    SHAPES,
+    Shape,
+    every_shape,
+    everything_printed,
+)
 
 NOW = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
 ORIGIN = "a" * 32
@@ -84,6 +92,11 @@ def _submission(**changes: Any) -> dict[str, Any]:
         ),
     )
     return fields
+
+
+def _cleared(content: dict[str, Any] | None = None, **claim: Any) -> dict[str, Any]:
+    """What `stel share` writes when its sender cleared a finding."""
+    return _submission(version="share_submission/v2", not_a_credential=claim, **(content or {}))
 
 
 def _withdrawal(**changes: Any) -> dict[str, Any]:
@@ -672,6 +685,12 @@ def test_unavailable_redaction_is_refused(
         (_submission(source_context_ids=[SECRET]), "source_context_ids.0"),
         (_submission(kind=SECRET), "kind"),
         (_submission(**{SECRET: 1}), "a key that this kind of file does not have"),
+        (_cleared(title=False, body_lines=[]), "names neither the title nor a line"),
+        (_cleared(title=False, body_lines=[0]), "not_a_credential.body_lines.0"),
+        (_cleared(title=False, body_lines=[SECRET]), "not_a_credential.body_lines.0"),
+        (_cleared(title=False, body_lines=[1], why=SECRET), "a key that this kind of file"),
+        (_submission(not_a_credential={"title": True, "body_lines": []}), "a key that this kind"),
+        (_submission(version="share_submission/v2"), "not_a_credential"),
         (_withdrawal(title=SECRET), "a key that this kind of file does not have"),
         (
             json.dumps(_submission(body="?")).replace("?", f"{SECRET}\\ud800").encode(),
@@ -766,6 +785,96 @@ def test_a_failed_write_does_not_quote_the_share(
 
     _refused(result, "could not write to the group's warehouse (ConversionException)")
     assert SECRET not in result.output + caplog.text
+
+
+# --- credentials -------------------------------------------------------------
+
+
+@every_shape
+def test_a_share_with_a_credential_is_refused_and_not_shown(
+    group: GroupProject, shape: Shape, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    group.write(_submission(body=f"Before\n{shape.written}"))
+
+    result = group.run()
+
+    _refused(result, f"{shape.kind}, line ")
+    assert shape.value not in everything_printed(result) + caplog.text
+    assert "Before" not in result.output
+    assert not group.database.exists()
+
+
+def test_a_credential_in_the_title_is_refused(group: GroupProject) -> None:
+    shape = SHAPES["github"]
+    group.write(_submission(title=shape.written))
+
+    result = group.run()
+
+    _refused(result, "GitHub token, in the title")
+    assert shape.value not in everything_printed(result)
+
+
+def test_the_groups_redaction_cannot_hide_half_a_password(group: GroupProject) -> None:
+    group.write(_submission(body=HALF_REDACTED_URL))
+
+    result = group.run()
+
+    _refused(result, "password in a URL, line 1 of the body")
+    assert HALF_REDACTED not in everything_printed(result)
+
+
+def test_the_senders_claim_clears_nothing(group: GroupProject) -> None:
+    shape = SHAPES["assignment"]
+    group.write(_cleared({"body": shape.written}, title=False, body_lines=[1]))
+
+    result = group.run()
+
+    _refused(result, shape.kind)
+    assert shape.value not in everything_printed(result)
+
+
+def test_the_operator_clears_a_finding_for_one_text(group: GroupProject) -> None:
+    shape = SHAPES["assignment"]
+    submission = _submission(body=shape.written)
+    group.write(submission)
+    clear = ("--not-a-credential", submission["content_hash"])
+    assert " ".join(clear) in group.run().output
+
+    shown = group.run(*clear)
+    assert shown.exit_code == 0, shown.output
+    assert "you said these are NOT credentials" in shown.output
+    assert f"  | {shape.written}" in shown.output
+    assert " ".join(clear) in shown.output
+
+    # Accepting does not carry the override with it.
+    _refused(group.run("--accept", _hash(shown)), shape.kind)
+    assert group.rows() == []
+    group.write(_submission(body=shape.written + " and more"))
+    _refused(group.run(*clear), "names other content")
+
+    group.write(submission)
+    landed = group.run(*clear, "--accept", _hash(shown))
+    assert landed.exit_code == 0, landed.output
+    assert [row["body"] for row in group.rows()] == [shape.written]
+
+
+def test_the_reviewer_sees_a_claim_the_group_finds_nothing_for(group: GroupProject) -> None:
+    """The sender's redaction can leave half a secret, which only they could see."""
+    group.write(_submission())
+    unclaimed = _hash(group.run())
+    group.write(_cleared(title=True, body_lines=[1]))
+
+    result = group.run()
+
+    assert result.exit_code == 0, result.output
+    assert "Credentials: nothing was found" in result.output
+    assert "Sender says:" in result.output
+    assert "in the title and line 1 of the body" in result.output
+    # A review of the file without the claim is not a review of this one.
+    _refused(group.run("--accept", unclaimed), "--accept names another review")
+
+
 
 
 # --- landing as an array -----------------------------------------------------

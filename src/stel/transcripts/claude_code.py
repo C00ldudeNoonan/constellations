@@ -53,6 +53,13 @@ Workflows (issue #1038), as Claude Code writes them:
 * the agent loading a skill is a `Skill` tool call whose `input.skill` names
   it.
 
+Usage (issue #1094). A reply is written as one record per content block, each
+carrying the reply's `message.id` and `message.usage`, so usage is counted once
+per id: one machine's files held about two records for each reply. The repeats
+are equal, but for a rare earlier one with fewer output tokens, so the largest
+is taken. A record whose model is `<synthetic>` was written by Claude Code
+itself and is no reply.
+
 The transcript records the working directory (`cwd`) but no git remote, so
 the repository is read from the checkout at conversion (see `repository`).
 """
@@ -80,6 +87,7 @@ from .events import (
 )
 from .reading import open_transcript
 from .repository import small_text
+from .usage import ReplyTokens, language_models, token_count, total_usage
 
 HARNESS: Harness = "claude-code"
 
@@ -110,6 +118,8 @@ _COMMAND = re.compile(
 )
 _SCHEDULED_SUBKIND = "scheduled-trigger"
 _SKILL_TOOL = "Skill"
+_EDITING_TOOLS = frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"})
+_SYNTHETIC_MODEL = "<synthetic>"
 
 # The name Claude Code gives a session's file: the session's id, a UUID.
 _SESSION_FILE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -197,6 +207,8 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
     directories: list[str] = []
     results = _tool_results(entries)
     events: list[SessionEvent] = []
+    replies: dict[str | None, ReplyTokens] = {}
+    models: set[str] = set()
     for entry in entries:
         kind = entry.get("type")
         if kind not in ("user", "assistant"):
@@ -233,6 +245,10 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
                 if workflow is not None:
                     events.append(workflow)
             continue
+        if message.get("model") != _SYNTHETIC_MODEL:
+            if isinstance(message.get("model"), str):
+                models.add(message["model"])
+            _count_reply(replies, message)
         events.extend(
             _assistant_events(
                 content, timestamp, results, capture_query=capture_query
@@ -255,7 +271,29 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
         directories=tuple(directories),
         repository=None,
         records_workflows=True,
+        usage=total_usage(replies.values()),
+        models=language_models(models),
     )
+
+
+def _count_reply(replies: dict[str | None, ReplyTokens], message: dict[str, Any]) -> None:
+    raw = message.get("id")
+    reply_id = raw if isinstance(raw, str) and raw else None
+    usage = message.get("usage")
+    # Without an id a record cannot be told from a repeat, so it is not counted
+    # and the totals become unknown.
+    if reply_id is None or not isinstance(usage, dict):
+        tokens = ReplyTokens(None, None, None)
+    else:
+        fresh = token_count(usage.get("input_tokens"))
+        cached = token_count(usage.get("cache_creation_input_tokens"))
+        tokens = ReplyTokens(
+            output=token_count(usage.get("output_tokens")),
+            new_input=None if fresh is None or cached is None else fresh + cached,
+            cache_read=token_count(usage.get("cache_read_input_tokens")),
+        )
+    known = replies.get(reply_id)
+    replies[reply_id] = tokens if known is None else known.largest(tokens)
 
 
 def _prompt_workflow(
@@ -423,6 +461,10 @@ def _assistant_events(
             payload: Any = None
             if isinstance(use_id, str) and use_id in results:
                 ok, result_bytes, payload = results[use_id]
+            files = file_arguments(args_dict)
+            # A call with no result was not seen to run: it can have been
+            # refused at the prompt, or cut off with the session.
+            edited = name in _EDITING_TOOLS and result_bytes is not None and ok is not False
             if name == _SKILL_TOOL:
                 skill = args_dict.get("skill")
                 events.append(
@@ -439,7 +481,8 @@ def _assistant_events(
                         {"name": name, "args": args_dict},
                         domain="stel.transcript-tool-args",
                     ),
-                    files=file_arguments(args_dict),
+                    files=files,
+                    files_edited=files if edited else (),
                     ok=ok,
                     result_bytes=result_bytes,
                     timestamp=timestamp,

@@ -503,7 +503,7 @@ def test_an_older_document_validates_with_no_request_recorded(
 ) -> None:
     document = _convert(tmp_path, "codex", _search(_response(results=[]), scope="group"))
     payload = document.model_dump(mode="json")
-    assert payload["schema_version"] == "transcript/v1.5"
+    assert payload["schema_version"] == "transcript/v1.7"
     call = payload["exchanges"][0]["context_calls"][0]
     for name in [name for name in call if name.startswith("requested_")]:
         del call[name]

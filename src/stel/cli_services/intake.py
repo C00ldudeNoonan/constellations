@@ -57,6 +57,7 @@ def intake(
     file: Path,
     sender: str,
     accept: str | None,
+    not_a_credential: str | None,
     now: datetime,
 ) -> IntakeReport:
     try:
@@ -93,6 +94,7 @@ def intake(
                 policy_error=policy_error,
             ),
             accept=accept,
+            not_a_credential=not_a_credential,
             accepted_by=actor_name(INTAKE_ACTOR_ENV),
             now=now,
         )

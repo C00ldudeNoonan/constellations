@@ -5,5 +5,11 @@
   "buildCommand": "sh scripts/vercel_docs.sh build",
   "outputDirectory": "site",
   "trailingSlash": true,
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "master": true
+    }
+  },
   "ignoreCommand": "git diff --quiet HEAD^ HEAD -- docs README.md mkdocs.yml scripts/docs_site.py scripts/vercel_docs.sh vercel.json pyproject.toml uv.lock"
 }

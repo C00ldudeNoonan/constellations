@@ -456,7 +456,7 @@ def test_cli_table_and_json_forms(chunk_size_project: Path) -> None:
     result = runner.invoke(cli, [*base, *compare, "--json"])
     assert result.exit_code == 1, result.output
     payload = json.loads(result.output)
-    assert payload["version"] == 2
+    assert payload["version"] == 3
     assert payload["bootstrap"] == {
         "method": "paired_percentile",
         "confidence_level": 0.95,

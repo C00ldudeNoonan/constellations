@@ -1592,7 +1592,9 @@ edges from `tests:`), so `stel run`/`build` always materialize the golden set
 before it can be evaluated. Threshold keys are validated at compile time
 against the pattern `<metric>_at_<k>` where metric is one of `recall`,
 `precision`, `hit_rate`, `mrr`, `ndcg` and `k` must be one of the declared `at`
-cutoffs. `retrieval_tests` is rejected on any non-`search:` model.
+cutoffs. `retrieval_tests` is rejected on any non-`search:` model. The one other
+place it may appear is a `search_groups:` entry in `stel_project.yml`, where it
+scores the fused group at document granularity (ADR-0089).
 
 ### Golden-set row contract
 
@@ -1680,7 +1682,9 @@ store provenance and embedding identity `search()` already returns per query,
 per-query ranked IDs/diagnosis/metrics, aggregates, threshold outcomes, and
 policy violations. It never contains secrets, credential-bearing profile
 values, or raw embedding vectors. Artifact version 2 added each result's
-`granularity`.
+`granularity`, version 3 the `--against` block, and version 4 per-query
+`latency_ms`, `requests` and `members_searched`, each result's `latency_ms`
+summary, and the `group` block of a search group (null for a model).
 
 ### Comparing variants (issue #532)
 
@@ -1706,8 +1710,8 @@ Comparability is checked before any query runs: every compared model must
 declare the same test names, each on the same golden set, at the same `at`
 cutoffs and `granularity`, or the comparison is refused naming both models
 and the field that differs. The artifact is `target-path/retrieval_compare.json`
-(version 2): metrics, bootstrap settings, each variant's delta intervals,
-model names, each side's `code_version`, and query ids
+(version 3): metrics, bootstrap settings, each variant's delta intervals,
+model names, each side's `code_version`, `latency_ms` and `group`, and query ids
 with ranked ids; never chunk text, prompt text, or profile values. The
 per-model `retrieval_eval.json` is written alongside. The exit code follows
 the plain form: 1 when any side's status is `fail`.

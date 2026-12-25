@@ -43,7 +43,11 @@ from stel.mcp_server.contracts import (
 )
 from stel.mcp_server.server import create_mcp_server, network_service, serve_stdio
 from stel.mcp_server.service import ContextServerSettings, ContextService
-from stel.mcp_server.upstream import MAX_GROUP_MESSAGE_CHARS, HttpGroupContext
+from stel.mcp_server.upstream import (
+    MAX_GROUP_MESSAGE_CHARS,
+    HttpGroupContext,
+    UpstreamFailure,
+)
 from stel.profile import ProfileError, ResolvedProfile, resolve_profile
 from tests.support_group_context import (
     CHUNK_ALLOWED_1,
@@ -543,6 +547,33 @@ def test_each_upstream_failure_is_the_error_the_adr_names(
     assert scripted.open_connections == 0
 
 
+def _reply_protocol_error(handler: BaseHTTPRequestHandler, message: Any) -> None:
+    error = {"code": -32602, "message": SENTINEL}
+    send_json(handler, 200, {"jsonrpc": "2.0", "id": message["id"], "error": error})
+
+
+@pytest.mark.parametrize(
+    "refuse",
+    [_reply_protocol_error, _reply_tool(None, is_error=True)],
+    ids=["protocol-error", "tool-error"],
+)
+@pytest.mark.parametrize("offered", [True, False], ids=["offered", "not-offered"])
+def test_a_tool_the_group_lacks_is_told_from_one_that_failed(
+    scripted: ScriptedServer, monkeypatch: pytest.MonkeyPatch, refuse: Any, offered: bool
+) -> None:
+    """Servers refuse an unknown tool in either form, and a tool that crashed
+    looks the same, so the group's own tool list decides (issue #1070)."""
+    scripted.on_call = refuse
+    scripted.tools = ("search_context", "get_sharing_policy")[: 2 if offered else 1]
+
+    answer = _client(monkeypatch, scripted.url).get_sharing_policy()
+
+    assert answer is (
+        UpstreamFailure.NOT_THE_CONTRACT if offered else UpstreamFailure.NOT_OFFERED
+    )
+    assert len(scripted.calls()) == 1
+
+
 @pytest.mark.parametrize("same_origin", [True, False], ids=["same-origin", "other-host"])
 def test_no_redirect_is_followed(
     scripted: ScriptedServer, monkeypatch: pytest.MonkeyPatch, same_origin: bool
@@ -764,7 +795,7 @@ def test_building_the_client_contacts_nothing(
 
 
 @pytest.mark.parametrize("json_response", [True, False], ids=["json", "event-stream"])
-def test_all_five_tools_answer_from_a_real_group_server(
+def test_the_five_context_tools_answer_from_a_real_group_server(
     monkeypatch: pytest.MonkeyPatch, json_response: bool
 ) -> None:
     """Both framings: `stel mcp serve` replies in plain JSON, and a server

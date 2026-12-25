@@ -5,7 +5,18 @@ The format is unversioned and carries many auxiliary record types
 (`attachment`, `system`, `queue-operation`, title records, …), so this parser
 is tolerant by contract: unknown types, unparseable lines, and missing fields
 skip rather than fail. Only `user` and `assistant` records become events, and
-of those, sidechain (subagent) and meta records are dropped.
+of those, sidechain (subagent) and meta records are dropped from a session's
+own file.
+
+Subagents (issue #1088). Each writes `<project>/<session>/subagents/
+agent-<id>.jsonl`, every conversation record of it flagged `isSidechain` and
+carrying the `sessionId` of the session it ran in. That holds for a subagent
+started by another subagent too, and all of a session's files sit in the one
+flat directory, so neither says who started it. The `agent-<id>.meta.json`
+beside it does: `spawnDepth` is 1 when the session did, and `parentAgentId`
+names the subagent that did otherwise. Without that file the parent is unknown.
+`parse_claude_subagent` reads these with the same reduction; nothing reads them
+unless asked to.
 
 Reduction happens here because this is the last code that sees the raw file:
 tool results contribute only an error flag and a byte count, tool arguments
@@ -44,12 +55,13 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from ..hashing import canonical_fingerprint
 from .context_calls import parse_context_call
-from .contract import Harness
+from .contract import Harness, is_plain_session_id
 from .events import (
     AssistantProse,
     ParsedSession,
@@ -62,6 +74,7 @@ from .events import (
     workflow_name,
 )
 from .reading import open_transcript
+from .repository import small_text
 
 HARNESS: Harness = "claude-code"
 
@@ -93,11 +106,82 @@ _COMMAND = re.compile(
 _SCHEDULED_SUBKIND = "scheduled-trigger"
 _SKILL_TOOL = "Skill"
 
+_SUBAGENT_DIRECTORY = "subagents"
+_SUBAGENT_PREFIX = "agent-"
+
 
 def parse_claude_code(
     path: Path, *, capture_query: bool = False
 ) -> ParsedSession | None:
     """Parse one session file, or None when it holds no conversation."""
+    return _parse(path, capture_query=capture_query, subagent=False)
+
+
+def is_subagent_file(path: Path) -> bool:
+    """Whether `path` is where Claude Code writes a subagent's transcript."""
+    # Absolute, not resolved: resolving would follow a link.
+    return (
+        path.absolute().parent.name == _SUBAGENT_DIRECTORY
+        and path.name.startswith(_SUBAGENT_PREFIX)
+        and path.suffix == ".jsonl"
+    )
+
+
+def parse_claude_subagent(
+    path: Path, *, capture_query: bool = False
+) -> ParsedSession | None:
+    """Parse one subagent file (see `is_subagent_file`) as a document of its
+    own, or None when it holds no conversation."""
+    session = _parse(path, capture_query=capture_query, subagent=True)
+    if session is None:
+        return None
+    started_in = session.session_id
+    return replace(
+        session,
+        session_id=_subagent_id(started_in, path.stem.removeprefix(_SUBAGENT_PREFIX)),
+        session_group_id=started_in,
+        parent_session_id=_subagent_parent(path, started_in),
+    )
+
+
+def is_copied_subagent(session: ParsedSession) -> bool:
+    """Whether a subagent's file sits under a session other than its own.
+
+    Claude Code copies the subagents of a session it continues under a new id,
+    records unchanged and without the `.meta.json`. The copy is the same
+    subagent again, under a session that did not start it.
+    """
+    directory = session.source_path.absolute().parent.parent.name
+    return session.is_subagent and session.session_group_id != directory
+
+
+def _subagent_id(session_id: str, agent_id: str) -> str:
+    # The session is part of the id: nothing says an agent id is unique across
+    # sessions, and an agent id alone could name a session's own document.
+    return f"{session_id}-{_SUBAGENT_PREFIX}{agent_id}"
+
+
+def _subagent_parent(path: Path, session_id: str) -> str | None:
+    """The document id of what started the subagent, or None when the
+    `.meta.json` beside its file does not say."""
+    text = small_text(path.with_suffix(".meta.json"))
+    if text is None:
+        return None
+    try:
+        meta = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(meta, dict):
+        return None
+    agent = meta.get("parentAgentId")
+    if agent is not None:
+        parent = _subagent_id(session_id, agent) if isinstance(agent, str) and agent else None
+        return parent if parent is not None and is_plain_session_id(parent) else None
+    # Deeper than 1 without a `parentAgentId`: some subagent did, unnamed.
+    return session_id if meta.get("spawnDepth") == 1 else None
+
+
+def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession | None:
     entries = _entries(path)
     session_id: str | None = None
     project_path: str | None = None
@@ -110,7 +194,7 @@ def parse_claude_code(
         if kind not in ("user", "assistant"):
             continue
         if (
-            entry.get("isSidechain")
+            bool(entry.get("isSidechain")) != subagent
             or entry.get("isMeta")
             or entry.get("isCompactSummary")
         ):
@@ -130,7 +214,10 @@ def parse_claude_code(
             continue
         content = message.get("content")
         if kind == "user":
-            text = _user_text(content)
+            # A forked subagent's prompt arrives beside the result of the call
+            # that started it, so the opening turn is read past that result.
+            opening = subagent and not any(isinstance(e, UserTurn) for e in events)
+            text = _user_text(content, beside_results=opening)
             if text:
                 events.append(UserTurn(text=text, timestamp=timestamp))
                 workflow = _prompt_workflow(entry, content, timestamp)
@@ -148,6 +235,8 @@ def parse_claude_code(
         harness=HARNESS,
         session_id=session_id,
         session_group_id=None,
+        is_subagent=subagent,
+        parent_session_id=None,
         source_path=path,
         project_path=project_path,
         git_branch=git_branch,
@@ -259,8 +348,9 @@ def _content_bytes(content: Any) -> int:
     return len(json.dumps(content, ensure_ascii=False, default=str).encode("utf-8"))
 
 
-def _user_text(content: Any) -> str | None:
-    """The prompt text of a real user turn; None for tool-result carriers."""
+def _user_text(content: Any, *, beside_results: bool) -> str | None:
+    """The prompt text of a real user turn; None for tool-result carriers,
+    unless `beside_results` asks for the text blocks next to the results."""
     if isinstance(content, str):
         return _without_output(content) or None
     if not isinstance(content, list):
@@ -273,7 +363,7 @@ def _user_text(content: Any) -> str | None:
         and isinstance(block.get("text"), str)
         and (text := _without_output(block["text"]))
     ]
-    if any(
+    if not beside_results and any(
         isinstance(block, dict) and block.get("type") == "tool_result"
         for block in content
     ):

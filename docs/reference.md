@@ -277,7 +277,8 @@ a jump box, a container with other tenants) another account can read
 whatever the server shows: `target/` artifacts, the warehouse path and last
 run's errors, and, under `stel ui --sentences` or `concept-cloud --serve`,
 governed sentences fetched with the operator's credentials (and logged under
-their name where the query log is on), and under `stel ui --previews`, sample rows of every model. Run these servers only on a machine whose other users you would
+their name where the query log is on), under `stel ui --previews`, sample rows of every model, and under
+`stel ui --sessions`, which agent sessions ran, when, and the files and context they share. Run these servers only on a machine whose other users you would
 let read those, or not at all there.
 
 ### Trust model & filesystem boundaries
@@ -518,7 +519,7 @@ extraction models preflight credentials even if their response cache is warm.
 ## The CLI
 
 ```
-stel init <path> [--template {json,pdf,markdown,html,demo,personal}]  # scaffold a fresh project, named after the path's last folder
+stel init <path> [--template {json,pdf,markdown,html,demo,personal,group}]  # scaffold a fresh project, named after the path's last folder
 stel seed [--count N] [--type {invoices,posts,...,tickets,emails}]
 stel compile                                             # parse YAML, validate DAG, write manifest.json
 stel compile --check-models                              # also check each NLP route's model is installed and reports its language
@@ -526,7 +527,7 @@ stel graph                                               # Mermaid DAG to stdout
 stel run [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--accept-reprocess] [--accept-cost] [--threads N] [--watch] [--state DIR] [--source-filter GLOB] [-v] [--diagnostics-file PATH]
 stel test [--select EXPR] [--exclude EXPR] [--store-failures] [--state DIR]
 stel eval [--select EXPR] [--exclude EXPR] [--json]      # golden-set retrieval evaluation (recall/precision/MRR/NDCG@k)
-stel eval --compare EXPR [--baseline MODEL] [--json]     # score variants on one golden set: deltas, and the queries that moved
+stel eval --compare EXPR [--baseline MODEL] [--max-group-fanout N] [--json]  # score variants on one golden set: deltas, and the queries that moved
 stel eval --against PATH [--tolerance FALL] [--json]     # compare with a recorded retrieval_eval.json; exit 1 on a fall past FALL
 stel build [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--accept-reprocess] [--accept-cost] [--threads N] [--store-failures] [--state DIR] [--source-filter GLOB] [-v] [--diagnostics-file PATH]
 stel ls [--select EXPR] [--resource-type {model,source,search_index,all}] [--output {name,json}] [--orphans]
@@ -549,14 +550,15 @@ stel grants revoke <subject> <attribute> [value] --target T   # remove one value
 stel grants identity set <subject> <principal> --target T     # the warehouse principal the subject reads as
 stel grants identity clear <subject> --target T               # remove it; denies under --enforce-warehouse-identity
 stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:` for under-documented dbt models
-stel share propose NOTE --access-group G --org-policy PATH [--source ID] [--title T] [--accept HASH]  # dry run of sharing a personal note; --accept starts the 24-hour hold
-stel share send NOTE --org-policy PATH --output FILE [--release-hold]  # after the hold: check again, write the submission file
+stel share propose NOTE --access-group G [--org-policy PATH] [--source ID] [--title T] [--accept HASH]  # dry run of sharing a personal note; --accept starts the 24-hour hold
+stel share send NOTE --output FILE [--org-policy PATH] [--release-hold]  # after the hold: check again, write the submission file
 stel share status                                        # what you proposed and shared, and whether each note changed
 stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared
+stel intake FILE --from SUBJECT --target T [--accept HASH] [--not-a-credential HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
-stel ui [--port N] [--sentences] [--previews]            # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages)
+stel ui [--port N] [--sentences] [--previews] [--sessions DIR]   # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages, --sessions to a map of the agent sessions landed in DIR)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
 stel graph-export --linking-model M --relation-model M --entity-name NAME [-o DIR] [--format jsonl|jsonld|turtle|graphiti]  # per-document nodes/ + edges/ shards a graph store can load; incremental
 stel graph-load EXPORT_DIR --neo4j-uri URI [--neo4j-database NAME]  # load a `--format graphiti` export into a Graphiti (Neo4j) store; NEO4J_USER / NEO4J_PASSWORD from the environment
@@ -1527,6 +1529,8 @@ hit_rate@1    1.000                            0.500 (-0.500) [-1.000, +0.000]
 mrr@1         1.000                            0.500 (-0.500) [-1.000, +0.000]
 ndcg@1        1.000                            0.500 (-0.500) [-1.000, +0.000]
 status        pass                             fail
+p50 ms        219.8                            187.8
+p95 ms        238.5                            213.5
   release_search__chunk_size_60: 1 query(ies) moved
     q_labor: hit_rate@1 -1.000, mrr@1 -1.000, ndcg@1 -1.000, precision@1 -1.000, recall@1 -1.000
       ranked [2c03cf70873f77779d678a51e095a4be] -> [a8ef16df98f67c48d4175fe5b0ddad96]
@@ -1543,11 +1547,16 @@ models sort by name, so pass `--baseline` to choose. Every compared model
 must carry the same tests on the same golden set, at the same cutoffs and
 granularity, or the comparison is refused naming both models before a query
 runs. The exit code is the plain form's: 1 if any side's status is `fail`.
-`--json` prints `target/retrieval_compare.json` (artifact version 2), which
+`p50 ms` and `p95 ms` are each side's per-query latency: the wall clock of the
+requests a query took, query embedding included, less compiling the project,
+opening the store and connecting to the warehouse, which a running server pays
+once. A `mode` row appears when the sides ran different query modes.
+`--json` prints `target/retrieval_compare.json` (artifact version 3), which
 carries the bootstrap settings, each variant's metric/cutoff confidence
-intervals, each side's `code_version`, and query ids with the ids each side ranked, and
+intervals, each side's `code_version` and `latency_ms`, and query ids with the ids each side ranked, and
 never chunk text or anything from a profile; the per-model
-`retrieval_eval.json` is written alongside.
+`retrieval_eval.json` is written alongside. A side can also be a
+[segmented search group](#score-a-group-and-compare-it-with-one-index).
 
 **Did this edit make search worse.** The thresholds on a `retrieval_tests` entry
 are absolute floors, so a rebuild that takes recall@10 from 0.94 to 0.81 still
@@ -1580,7 +1589,7 @@ before the run, because `target/retrieval_eval.json` is overwritten each time:
 pointing `--against` at it compares with the previous run, which a failing run
 then replaces, so copy an accepted run elsewhere for a lasting baseline.
 `--against` does not combine with `--compare`, and it reads only artifacts of
-version 2 or later. With `--against`, `retrieval_eval.json` (version 3) gains
+version 2 or later. With `--against`, `retrieval_eval.json` (version 4) gains
 an `against` block (tolerance, whether anything regressed, bootstrap settings,
 and per test the deltas, intervals, regressions and moved query ids with their
 rankings); runs without it are unchanged.
@@ -4506,9 +4515,61 @@ Results include the member and generation that served them; the query log's
 Group freshness is stale if any member is stale, and its last successful
 materialization is the oldest member activation when all have one.
 
+#### Score a group, and compare it with one index
+
 Before replacing a monolithic index with a group, compare recall and latency on
 held-out old, recent and unfiltered questions, as required by
 [ADR-0037](adr/0037-a-segmented-search-group-declares-its-partitions.md).
+Declare the same `retrieval_tests` on the group and on the monolithic model:
+
+```yaml
+# stel_project.yml
+search_groups:
+  - name: filings
+    members: [filings_old, filings_mid, filings_new, filings_unfiled]
+    retrieval_tests:
+      - name: held_out
+        golden_set: ref('filings_golden')
+        at: [5, 10]
+        granularity: document    # required on a group; ids are document ids
+```
+
+```
+stel eval --select filings                      # the group alone
+stel eval --compare 'filings_all filings'       # the monolithic index, then the group
+```
+
+Each golden query goes through the search the MCP server runs for a group, so
+one whose `filters` bound the partition field is routed to the matching members
+and one without searches them all. The comparison reports the deltas and
+bootstrap intervals described under
+[comparing variants](#experimenting-with-variants), each side's latency, and a
+`members` row with how many members a query searched. It is refused, before
+the golden set is read, when the two sides' tests differ in name, golden set,
+`at` or `granularity`. Both sides are scored on one reading of the golden set.
+
+- **Fan-out.** `--max-group-fanout N` (default 16, as on `stel mcp serve`)
+  limits the members one query may search. A query past it fails the
+  evaluation; no member is dropped.
+- **Selection.** A group is selected or excluded by its exact name. It has no
+  tags and is not in the graph, so `tag:`, `kind:` and `+` never select it, and
+  building its members does not build the golden set.
+- **Compile-time checks.** `stel compile` rejects a golden set that is not a
+  model or is itself an index, a `granularity` other than `document` (the
+  default is `record`, so write it), a member without `document_id_field`, a
+  `mode` the members do not declare, and a repeated test name.
+- **The artifact.** In `retrieval_eval.json` (version 4) a group's result has
+  the group's name as `model`, a null `store`, and a `group` block: group
+  `version`, `max_fanout`, `fanout` (`min` and `max` members searched), and per
+  member its bounds, collection and the `generations` that answered. Two
+  generations for one member mean it was republished during the test; run it
+  again. Every query, on a group or a model, carries `latency_ms`, `requests`
+  (more than one when the ranking had to be asked for again, wider) and
+  `members_searched`. In `retrieval_compare.json` a group side's `code_version`
+  is null and each member in its `group` block has its own.
+
+The reasons are in
+[ADR-0089](adr/0089-a-search-groups-retrieval-tests-are-declared-on-the-group.md).
 
 ## DuckDB-native search
 
@@ -7499,7 +7560,7 @@ still reports the real published row count, matching what a full scan would
 have found.
 
 **`mcp_query_log`** (issues #329, #528) — one row per served tool call, for
-all five tools: `logged_at`, `tool`, `request_id`, `client_name`,
+every tool: `logged_at`, `tool`, `request_id`, `client_name`,
 `client_version`, `transport`, `principal_id`, `tenant_id`, `model_name`,
 `target_id`, `mode`, `query_fingerprint`, `requested_limit`,
 `candidate_limit`, `filters`, `result_count`, `zero_results`,
@@ -7521,8 +7582,8 @@ outside, so it is a column rather than something to reconstruct. On a
 `list_context_models` row it says something different and equally useful — a
 caller who can see no models at all is usually a grants misconfiguration.
 
-`tool` names which of `search_context`, `get_document`, `list_context_models`
-or `get_context_lineage` served the call. The schema is search-shaped because
+`tool` names which tool served the call. A `get_sharing_policy` row has a time
+and a principal, and names no model or target. The schema is search-shaped because
 that is where it started, so the columns a tool has no answer for are **null
 rather than zero**: a listing has no mode, no generation and no phases and
 does not claim any. `target_id` is what a call asked for when that is one
@@ -7642,7 +7703,8 @@ reading them is a downstream concern.
 
 `stel transcripts` converts Claude Code and Codex session transcripts into
 `transcript/v1` landing documents — one reduced JSON file per session, or per
-thread for Codex — that an ordinary local `json` source then consumes (issue #360). The session is
+thread for Codex, plus [one per Claude Code subagent](#claude-code-subagents)
+if you ask for them — that an ordinary local `json` source then consumes (issue #360). The session is
 the document and the *exchange* (one user prompt plus every assistant and
 tool turn it caused) is the unit chunks attribute to: each exchange renders
 under a `## [<ordinal>] <prompt>` markdown heading, so a `chunk:` model with
@@ -7681,8 +7743,9 @@ prose are kept; thinking blocks, tool result bodies, and tool argument values
 are dropped. Each tool call contributes one line — name, argument
 fingerprint, ok/error, and the byte count of the output that was dropped —
 and the file paths named by file-bearing arguments become per-exchange
-`files_touched`, the corpus's best search filter. Sidechain (subagent) and
-meta records, and Codex instruction/environment messages, never land.
+`files_touched`, the corpus's best search filter. Sidechain (subagent) records
+never land in the session's document, and meta records and Codex
+instruction/environment messages never land at all.
 
 Claude Code also writes some output as an ordinary user turn, and that is
 dropped too (issue #972): a `!` shell command and its output
@@ -7755,9 +7818,11 @@ recorded on its tool name, unless its arguments or its result's own
 `schema_version` show it was another server's tool. A same-named tool from
 another server can therefore appear as `unreadable`.
 
-Two kinds of read leave no entry. A subagent's calls are not in the record,
-because sidechain records never land; the tool that started it is still in
-`tools_used`. Neither is anything read before the first prompt.
+Two kinds of read leave no entry in a session's document. A Claude Code
+subagent's calls are not there; the tool that started it is still in
+`tools_used`, and its reads are recorded in [its own
+document](#claude-code-subagents) if you land those. Neither is anything read
+before the first prompt.
 
 These fields make the document `transcript/v1.2`. The change is additive: `v1`
 and `v1.1` documents remain valid, and there `context_reads`, `ids_status` and
@@ -7829,9 +7894,9 @@ own file, and `session_group_id` is the id they share (`session_meta.session_id`
 group by it to put a session back together. On the main thread the two are
 equal. A rollout with no `id` uses the shared id for both. `session_group_id`
 is null when it was not recorded: in a document older than `transcript/v1.4`,
-in a rollout with no usable `session_id`, and in every Claude Code document. A
-Claude Code session is one document: a subagent's own file has sidechain
-records only, so it converts to nothing.
+in a rollout with no usable `session_id`, and in a Claude Code session's own
+document. A [Claude Code subagent's](#claude-code-subagents) has its session's
+id there.
 
 A fork's rollout can open with a copy of its parent's history. stel does not
 remove it, so those exchanges are in both documents, and so are the
@@ -7921,6 +7986,47 @@ harness versions its transcript format.
 transforms (incremental, with the registry as a keyed reference dep) →
 deterministic embeddings → a governed search index with `harness`,
 `exchange_heading`, `tools_used`, and `files_touched` attributes.
+
+### Claude Code subagents
+
+A Claude Code subagent writes its own transcript,
+`<project>/<session>/subagents/agent-<id>.jsonl`. It lands only when you ask
+(issue #1088, ADR-0094):
+
+```bash
+stel transcripts sync --out <landing-dir> --include-subagents
+stel transcripts convert <subagent.jsonl> --out <landing-dir> --include-subagents
+```
+
+**The flag is per landing directory, and every model reading that directory gains
+the new documents**: search, retrieval judgments, correction inputs and any count
+of sessions. Without it nothing changes. With it, the sessions' own documents
+still do not change, so only the subagents are processed. To keep them out of
+one corpus, use a second `--out` directory outside the first (a source reads
+subdirectories by default), or give its source a `file_pattern`
+that matches session ids only:
+`claude-code-????????-????-????-????-????????????.json`.
+
+Each subagent is reduced by the same rules as a session, and its stel searches
+and reads are recorded in the same fields. Its document has:
+
+| Field | Value |
+|---|---|
+| `session_id` | `<session id>-agent-<agent id>`, the same on every sync |
+| `session_group_id` | The id of the session it ran in, however deeply nested. That session's own document has null here, so group by `coalesce(session_group_id, session_id)` |
+| `parent_session_id` | The `session_id` of the document that started it: the session's, or another subagent's. Null when it is not known |
+| `schema_version` | `transcript/v1.6`. Only these documents use it; every other one stays `transcript/v1.5`, without `parent_session_id` |
+
+The parent comes from the `agent-<id>.meta.json` Claude Code writes beside the
+transcript. Without that file, or when it does not say, `parent_session_id` is
+null and not guessed. When a session is continued under a new id, Claude Code can
+copy its subagents there. A copy is skipped, and `sync` says how many it
+skipped, because it is the same subagent under a session that did not start it.
+
+**To stop landing them**, drop the flag. `sync` deletes nothing, so the documents
+already landed stay in the corpus and are no longer updated. Delete
+`claude-code-*-agent-*.json` from the landing directory and run the project:
+incremental models drop those rows and process nothing else.
 
 ### Candidate retrieval judgments
 
@@ -8106,16 +8212,15 @@ What it does and does not do:
 
 `stel share` proposes a note from a
 [personal project](#a-personal-project-keeps-its-data-local) to a group. The
-result is one JSON file that you hand over. stel sends nothing itself.
-
-**The group's side is not built yet.** stel has no command that reads the file
-into a group's project, so today the person who receives it can only read it.
-The design is [ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md).
+result is one JSON file that you hand over. stel sends nothing itself. Whoever
+runs the group's project checks it with
+[`stel intake`](#accept-a-share-into-a-group). The design is
+[ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md).
 
 You need the `pii` extra with its spaCy model, a
-[`sharing.yml`](#sharing-policy) in your project, and a copy of the group's own
-`sharing.yml`, such as one in a checkout of its repo. If you have no rules of
-your own, yours can be two lines:
+[`sharing.yml`](#sharing-policy) in your project, and the group's own policy
+(see [below](#where-the-groups-policy-comes-from)). If you have no rules of your
+own, yours can be two lines:
 
 ```yaml
 version: sharing_policy/v1
@@ -8123,14 +8228,14 @@ rules: []
 ```
 
 ```bash
-# 1. Dry run: shows the text, its audience and a hash. Writes nothing.
-stel share propose notes/retries.md --access-group platform --org-policy ../group/sharing.yml
+# 1. Dry run: shows the text, its audience and a hash. Proposes nothing.
+stel share propose notes/retries.md --access-group platform
 
 # 2. Accept exactly that text, by its hash. This starts a 24-hour hold.
-stel share propose notes/retries.md --access-group platform --org-policy ../group/sharing.yml --accept HASH
+stel share propose notes/retries.md --access-group platform --accept HASH
 
 # 3. After the hold: check everything again and write the file.
-stel share send notes/retries.md --org-policy ../group/sharing.yml --output retries.json
+stel share send notes/retries.md --output retries.json
 ```
 
 Then give the file to whoever runs the group's project, and delete it. It is a
@@ -8151,8 +8256,9 @@ is refused, not cut. So is one with a frontmatter block that never closes.
 bank, card, crypto wallet, medical licence and US identity numbers. A policy's
 `redact` adds [Presidio entity types](https://microsoft.github.io/presidio/supported_entities/),
 such as `PERSON`. If any of it cannot run, the share is refused. It looks for
-patterns and misses things, and **it does not look for passwords or API keys**.
-Read the dry run.
+patterns and misses things. Read the dry run.
+
+**[Credentials](#credentials-in-a-share)** are refused, not redacted.
 
 **When `send` refuses.** Nothing is written if the note was edited or deleted
 since you proposed it, if either policy is missing or now refuses it, or if it
@@ -8160,8 +8266,8 @@ is redacted differently than before. Propose it again to go on. Each new
 proposal waits 24 hours. A `hold` rule needs `--release-hold` as well.
 
 **`--source ID`** declares a group record you used, by its context id. This
-machine does not check it. The group is to check, on arrival, that everyone who
-may read the share can also read that record. With none declared, nothing checks
+machine does not check it. The group checks, on arrival, that everyone who may
+read the share can also read that record. With none declared, nothing checks
 it.
 
 **`stel share status`** lists your shares, when each hold ends, and whether the
@@ -8181,10 +8287,229 @@ the first can no longer be withdrawn.
 server cannot share for you. An agent with a shell can run it. The hold is your
 time to notice.
 
+### Credentials in a share
+
+A note that looks like it holds a credential is refused, by `stel share` and again
+by `stel intake`. The refusal gives the kind and the line, and shows none of the
+text, not even the dry run:
+
+```text
+Error: notes/retries.md cannot be shared: it looks like it holds a credential:
+  GitHub token, line 7 of the note
+```
+
+**If it is real, replace it.** Revoke or rotate the key where it was issued, then
+take it out of the note. Deleting it from the note is not enough: it has been in a
+plain file, and perhaps in backups, a sync folder or an index of your notes. If a
+group's `stel intake` found it, it has also been wherever the submission file has
+been. Tell the sender, and delete the file.
+
+**What is looked for**, in the title and the body, before and after redaction:
+
+- Anthropic, OpenAI-style, Google, SendGrid and Stripe keys, and GitHub, GitLab,
+  Hugging Face, npm, PyPI and Slack tokens
+- AWS access key ids, and AWS secret keys near the word `aws` or `secret`
+- Slack and Discord webhook URLs, and passwords inside any URL
+- private key blocks, and the `private_key` of a service-account file
+- JSON web tokens and `Bearer` tokens
+- a value given to a name such as `password`, `secret`, `token` or `api_key`
+
+**It misses things.** It knows these shapes and no others. It does not see a
+password in a sentence ("the password is ..."), a key from another vendor on its
+own, or a secret split over two lines. Finding nothing does not mean that there is
+nothing, so read the dry run.
+
+Commit hashes, UUIDs, context ids and placeholders such as `<your password>` or
+`${DB_PASSWORD}` are not refused. A long id given to a name such as `token` is.
+
+**If it is not a credential**, run the same command again with the
+`--not-a-credential HASH` that the refusal prints. The text is then shown. The hash
+covers that exact text and audience, so any change needs a new one. `propose
+--accept` and `send` each ask for it again.
+
+The file then says that you did this, and where. It is a `share_submission/v2`,
+which a group on stel 0.35.0 cannot read. A share with nothing cleared is still a
+`v1`. The design is
+[ADR-0095](adr/0095-a-share-that-holds-a-credential-is-refused-and-an-override-travels-as-a-claim.md).
+
+### Where the group's policy comes from
+
+`propose` and `send` each need the group's `sharing.yml`, and get it from one of
+two places:
+
+1. **`--org-policy PATH`**, such as a file in a checkout of the group's repo. It
+   is read afresh each time. **When you pass it, it wins**: the group's server is
+   not asked, even if the file is missing or not valid.
+2. **The group's MCP server**, when you do not. It is the one that
+   [`mcp-upstream`](mcp.md#one-server-that-reads-the-group-too) names in your
+   target, asked with your token. This needs the `mcp` extra. The group learns that
+   you asked, and nothing about the note.
+
+The dry run's `Org policy:` line says which was used. Either way the group
+[checks the share against its own policy](#accept-a-share-into-a-group) on
+arrival, and that verdict stands.
+
+The server is asked every time, so a changed rule applies as soon as it serves
+it. stel keeps
+the last policy it got in `.stel/org_policy.json` and uses it only when the
+server cannot be reached, does not reply in time or is too busy, and only for 24
+hours. The file is readable by you only on Linux and macOS, holds no token or
+address, and is safe to delete.
+
+Without a policy the dry run still shows you the text, `Org:` says `unknown`,
+and nothing can be proposed or sent:
+
+| What happened | The share is refused because |
+| --- | --- |
+| No answer, and no copy | the policy could not be read |
+| No answer, and the copy is over 24 hours old, or dated later than your clock | the copy is too old |
+| The server has no such tool, as an older stel does not | there is no policy |
+| The group's project has no `sharing.yml` | there is no policy |
+| The policy is not valid, or uses something your version of stel does not know | it is not valid |
+| The server refused your token, or you may read none of its models | the policy could not be read |
+
+Only the first two rows look at the copy. An answer that there is no usable
+policy also deletes it.
+
+A clock that was set back by less than the copy's age makes the copy look
+younger than it is. The group's check on arrival is what catches that.
+
+## Accept a share into a group
+
+`stel intake` is the group's side of [`stel share`](#share-a-note-with-a-group).
+Run it in the group's project, with the group's own warehouse credential.
+
+```bash
+# 1. Review: shows exactly what would land, and a hash. Writes nothing.
+stel intake retries.json --from ana --target prod
+
+# 2. Accept exactly that.
+stel intake retries.json --from ana --target prod --accept HASH
+```
+
+You need the `pii` extra with its spaCy model, and a
+[`sharing.yml`](#sharing-policy) in the group's project with an `allow` for
+`kind: [document]`. A personal project is refused.
+
+**You vouch for the sender.** `--from` is their subject, as in the group's
+[grants](mcp.md), and it becomes the owner. Nothing in the file can set it: a
+file that names an owner is refused. The row records that an operator, not a
+token, verified it.
+
+**Read the text as untrusted.** It will reach other people's agents, and it can
+hold instructions meant for them, or for an agent running this command for you.
+Hidden characters are shown as escapes. Errors never quote the file.
+
+**What is checked.**
+
+- The file: a regular file and not a link, at most 2 MiB, with no unknown or
+  repeated key, up to 256 KiB of title and body, and a content hash that matches.
+- Redaction, again. The title and body are redacted under the group's policy, and
+  what lands is the result. If redaction cannot run, the file is refused.
+- [Credentials](#credentials-in-a-share), again. If one is found, the file is
+  refused and its text is not shown. If you know from the sender that it is not
+  one, `--not-a-credential HASH` shows the text. You pass it again with `--accept`.
+  That the sender cleared it on their side does not clear it here: the review
+  shows that as `Sender says:`, and you decide.
+- The group's `sharing.yml` as it is now, whatever the sender's copy said.
+- Each record the sender declared as a source. It has to be behind one of this
+  project's search indexes, and everyone in the audience must be able to read it
+  by their groups alone. With none declared, only you check this.
+- The time. A file older than what has landed is refused, so an old one cannot
+  bring back an earlier version. So is one dated over an hour ahead.
+
+**Not checked: revoked content.** stel does not record what was revoked or
+withdrawn, so a withdrawn share can be accepted again from its old file. The
+output says so each time. Delete files you have dealt with.
+
+**`--accept HASH`** covers the text, the audience, the declared sources, the
+sender and the policy version. If any of them changed since the review, it is
+refused and you read it again. Accepting also releases an org `hold`, which the
+review shows as `On hold`. Accepting the same file twice changes nothing.
+
+**A withdrawal file** goes through the same two steps. It removes the row only if
+the person named by `--from` owns it. There is nothing to approve, so process it
+soon: the group keeps the text until you do.
+
+**Where it lands.** One row per share in `stel_shares`, in the target's schema,
+keyed on `share_id`. Only `stel intake` should write to it. `policy_ref` names
+every org rule that allows the share, separated by commas, and `accepted_by` is
+`STEL_INTAKE_ACTOR` or the OS user. That name tells operators apart and does not
+authenticate them. Nothing is published until the project reads the relation and
+builds: see [Publish accepted shares](#publish-accepted-shares).
+
+**Warehouses.** DuckDB is tested with real files. MotherDuck uses the same
+adapter, but nothing keeps two writers apart there, so run one `stel intake` at a
+time. BigQuery is supported and its writes are tested only against a fake client;
+it has no null array, so a share with no declared sources reads back with an
+empty `source_context_ids`. Snowflake is refused: its adapter cannot write yet.
+
+Like `stel share`, this is a command and not an MCP tool.
+
+### Publish accepted shares
+
+`stel init <name> --template group` scaffolds a group's project: a
+`warehouse://` source over `stel_shares`, a model that checks every share
+against the policy, and a governed search index over what is left.
+
+**Before anyone shares, tell them this:**
+
+- **Withdrawing waits for the operator.** The text stays readable until they
+  process the withdrawal file and the next build ends.
+- **Submission files must be deleted by hand.** Each one holds the full text, and
+  stel cannot reach the copies.
+- **Redaction misses things.** Someone has to read the text.
+- **The operator vouches for the sender.** Nothing checks `--from`.
+
+```bash
+stel init ours --template group
+cd ours
+# edit sharing.yml, then for each share:
+stel intake ../retries.json --from ana --target local
+stel intake ../retries.json --from ana --target local --accept HASH
+stel run
+```
+
+The project's `README.md` walks through the whole path, from a personal note to a
+search. Until the first share is accepted there is no `stel_shares`, and
+`stel run` stops and says it cannot read it.
+
+**The policy is checked on every build.** `document_registry` calls
+`stel.sharing.permitted.permitted_shares`, which evaluates each landed row
+against `sharing.yml` as it is now. Keep that model `materialization: full`: an
+incremental one skips rows that did not change, and would keep publishing a share
+the policy has stopped allowing.
+
+| What changed | What the next complete `stel run` does |
+| --- | --- |
+| The policy no longer allows a share | It leaves the index. The run warns with its `share_id` and the reason, and its row stays in `stel_shares` |
+| The rule is restored | The share comes back |
+| `sharing.yml` is missing or not valid | Nothing is published, and the run warns. It does not fail, because that would leave the old index in use |
+| `redact` names a new type | It is applied to shares accepted under an older policy too, which needs the `pii` extra. A share it cannot run on is left out |
+| A new `hold` | Nothing. Accepting a share released its hold |
+| A withdrawal was accepted | The share leaves the index |
+
+A run with `--select` or `--source-filter` may not do any of this.
+
+**What a build does not check.** The records a share declared with `--source` are
+checked when it is accepted and not again. If one of them is restricted later,
+the share keeps its audience. Withdraw it, or narrow the policy.
+
+**Who can find a share.** Rows are never public, and the index filters on
+`access_groups`, so a reader needs one of the share's groups. `stel search` has
+no verified reader and refuses the index: search it through
+[`stel mcp serve`](mcp.md). `stel_shares` and `raw_shares` hold every accepted
+share, so do not give readers the warehouse itself. The owner is in
+`document_registry.owner_subject`, and not in the index.
+
+The template is tested on DuckDB. Reading shares from BigQuery or MotherDuck has
+not been run.
+
 ## Sharing policy
 
 A `sharing.yml` decides what may leave a personal project for a group.
-[`stel share`](#share-a-note-with-a-group) reads it for notes. Agent sessions
+[`stel share`](#share-a-note-with-a-group) and
+[`stel intake`](#accept-a-share-into-a-group) read it for notes. Agent sessions
 cannot be shared yet, so rules about them have no effect today, except that a
 `deny` or `hold` that names a session also covers notes (see "The decision").
 
@@ -8258,6 +8583,11 @@ own text.
 `policy_version` is a hash of what the policy says: layout, comments, line
 endings and the order of keys, rules and list values do not change it. A rule is
 referred to as `<layer>:<rule id>`, such as `org:platform-sessions`.
+
+**Serving it.** `stel mcp serve` reads the `sharing.yml` of the project it serves
+once, at startup, and hands it out through the read-only
+[`get_sharing_policy`](mcp-reference.md#the-sharing-policy) tool. Restart the
+server to publish a change.
 
 ## Artifacts
 
@@ -8386,7 +8716,7 @@ run results under `target-path`:
   name that is not a valid model name, or any malformed entry, is an error and nothing
   is written.
 - **`stel ui`** — a live, read-only view of `target/` on `127.0.0.1` (default port
-  8765; `--port`, `--sentences` and `--previews` are its only options besides
+  8765; `--port`, `--sentences`, `--previews` and `--sessions` are its only options besides
   the project, profiles and target ones), served through the same `stel.loopback` core
   as `docs serve` (ADR-0076). [Watch a project in stel ui](stel-ui.md) shows how to use it. Pages: `/` (project, sources, models), `/lineage.html`,
   `/model_<name>.html`, `/run.html` (last run, from `run_results.json`),
@@ -8474,6 +8804,48 @@ run results under `target-path`:
     applies. A failure shows the adapter's own message, or only the
     exception's type for a native error.
 
+  **`stel ui --sessions <landing-dir>`** turns on `/sessions.html`, a map of the
+  agent sessions [`stel transcripts sync`](#agent-transcripts) landed in that
+  directory (ADR-0092). Without the flag the page says how to turn it on,
+  `/api/sessions` answers 404 and no landing directory is read. It reads
+  `transcript/v1.x` documents only: no raw transcript, warehouse or profile.
+  The rules:
+
+  - **What is drawn.** Every session read, each file more than one session
+    touched, and each context record more than one session retrieved, by
+    `search_context` or by a call in `context_reads`. A record is *cited* by a
+    session when a reply there named an id its search had returned
+    (`cited_context_ids`); otherwise it was only *returned*. A model is shown
+    when the document says which one a record came from.
+  - **Threads and subagents.** Codex threads with one `session_group_id` are
+    linked to their main thread and count as one session, since a fork repeats
+    its parent's history: a file only they touched is not shared. A [Claude Code
+    subagent](#claude-code-subagents), if landed, is linked to its session the
+    same way, not to the subagent that started it. If the main thread or session
+    is not in the directory, the map shows that it was not found.
+  - **What the browser gets.** Each session's harness, id, start and end time,
+    exchange count and repository; each shared file's path inside the session's
+    project, or its folder and name when it is outside; and each shared
+    record's id, models and scopes. Never the `text`, headings (the first line
+    of each prompt), search text, branch, tool or workflow names, or an
+    absolute path, so sessions have no titles. `/api/sessions` requires
+    `Sec-Fetch-Site: same-origin` and reads nothing for any other request.
+  - **Which files match.** Two sessions share a file when its absolute path is
+    the same, ignoring case for Windows paths. The same file in two worktrees is
+    two files. A relative path is placed under the session's project, and left
+    out if the document records none. Codex documents list few files, because
+    its patch tool names them in a form the converter does not record.
+  - **Links and bad documents.** A landing directory that is a symlink or Windows
+    junction is refused. A linked `*.json` is skipped, as is one over 16 MiB, one
+    that cannot be opened, one that is not a `transcript/v1.x` document this
+    version reads, and a second copy of a session. The page says how many of
+    each, without naming them. Subdirectories are not read.
+  - **Limits.** The newest 500 documents, up to 256 MiB together, and at most 300
+    shared files and 300 shared records, the most shared first, with 3,000 lines
+    to each. The page counts what it left out. The first load of a large
+    directory can take several seconds; after that, a document is read again
+    only when it changes. The page does not refresh by itself.
+
   `/live.html` (and `/api/live`) follows the newest file under `target/runs/`,
   so a `stel run` or `stel build` started in another terminal shows up without a
   reload: each model's status, elapsed time and progress, and how many are
@@ -8559,7 +8931,7 @@ src/stel/
 ├── backends/              # json, markdown, pdf, html, email, llm
 ├── transforms/runner.py   # loads user Python transform modules + TransformContext
 ├── checks/                # schema tests + custom Python tests + severity
-├── sharing/               # `stel share`: the policy decision, redaction, the submission file, the ledger
+├── sharing/               # `stel share` and `stel intake`: the policy decision, redaction, the share file, the landed row
 ├── synth/                 # synthetic data generators per shape
 └── templates/             # init scaffolds for {json,pdf,markdown,html,demo}
 ```

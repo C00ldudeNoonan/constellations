@@ -471,3 +471,96 @@ def test_a_group_is_unavailable_until_every_member_has_published_its_bounds() ->
     assert "different partition or configuration" in result.reasons()[0]
     # The members that are fine are reported fine: only one blocks the group.
     assert [m.available for m in result.members].count(True) == 3
+
+
+# ─── retrieval tests on a group (ADR-0089) ──────────────────────────────────
+
+
+def _validate_with_tests(
+    *tests: dict[str, Any], change: Callable[[dict[str, dict[str, Any]]], None] | None = None
+) -> None:
+    models = _models()
+    if change is not None:
+        change(models)
+    golden = {
+        "name": "golden",
+        "depends_on": ["ref('embedding_rows')"],
+        "transform": {"type": "python", "module": "transforms.golden"},
+    }
+    configs = [ModelConfig.model_validate(raw) for raw in (*models.values(), golden)]
+    project = ProjectConfig.model_validate(
+        {
+            "name": "demo",
+            "search_groups": [
+                {"name": "filings", "members": tuple(models), "retrieval_tests": list(tests)}
+            ],
+        }
+    )
+    validate_search_groups(project, configs, taken_names={config.name for config in configs})
+
+
+def _test(**changes: Any) -> dict[str, Any]:
+    return {
+        "name": "held_out",
+        "golden_set": "ref('golden')",
+        "granularity": "document",
+        "mode": "text",
+        **changes,
+    }
+
+
+def _drop_document_ids(models: dict[str, dict[str, Any]]) -> None:
+    for model in models.values():
+        model["search"]["document_id_field"] = None
+
+
+def _filter_only(models: dict[str, dict[str, Any]]) -> None:
+    for model in models.values():
+        model["search"]["query"]["modes"] = ["filter"]
+
+
+def test_a_group_may_declare_retrieval_tests() -> None:
+    _validate_with_tests(_test(), _test(name="recent", mode=None))
+
+
+@pytest.mark.parametrize(
+    ("tests", "change", "message", "path"),
+    [
+        ([_test(golden_set="ref('gone')")], None, "unknown golden_set model 'gone'", "golden_set"),
+        ([_test(golden_set="ref('mid')")], None, "names search index 'mid'", "golden_set"),
+        ([_test(granularity="record")], None, "must set `granularity: document`", "granularity"),
+        ([_test(mode="hybrid")], None, "sets `mode: hybrid`", "mode"),
+        ([_test(), _test()], None, "is declared twice", "name"),
+        ([_test()], _drop_document_ids, "declares no `document_id_field`", "document_id_field"),
+        ([_test(mode=None)], _filter_only, "has no mode to run", 0),
+    ],
+)
+def test_a_group_test_that_could_not_be_scored_is_rejected(
+    tests: list[dict[str, Any]],
+    change: Callable[[dict[str, dict[str, Any]]], None] | None,
+    message: str,
+    path: str | int,
+) -> None:
+    with pytest.raises(SearchGroupError) as excinfo:
+        _validate_with_tests(*tests, change=change)
+    assert message in str(excinfo.value)
+    assert excinfo.value.path[-1] == path
+
+
+def test_a_retrieval_test_changes_nothing_a_group_serves() -> None:
+    """Adding one must not make published members look stale (ADR-0089)."""
+    configs = [ModelConfig.model_validate(raw) for raw in _models().values()]
+    published = {
+        config.name: {"config_fingerprint": "f", "logical_collection": config.name}
+        for config in configs
+    }
+    group = {"name": "filings", "members": [config.name for config in configs]}
+    plain, tested = (
+        group_manifest_entries(
+            ProjectConfig.model_validate({"name": "demo", "search_groups": [declared]}),
+            configs,
+            published=published,
+        )
+        for declared in (group, {**group, "retrieval_tests": [_test()]})
+    )
+    assert plain == tested

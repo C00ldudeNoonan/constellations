@@ -20,6 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .identifiers import validate_node_name
+from .retrieval_test import RetrievalTestConfig
 
 PartitionType = Literal["date", "integer", "string"]
 PartitionBound = date | int | str
@@ -131,6 +132,9 @@ class SearchGroupConfig(BaseModel):
 
     name: str
     members: tuple[str, ...] = Field(min_length=2)
+    # Judges the fused group, never one member (ADR-0089). Not part of the
+    # serving manifest or `group_version`: a test says nothing about what serves.
+    retrieval_tests: tuple[RetrievalTestConfig, ...] = ()
 
     @field_validator("name")
     @classmethod

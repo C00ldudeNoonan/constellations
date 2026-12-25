@@ -1,0 +1,19 @@
+__PROJECT_NAME__:
+  target: local
+  outputs:
+    # One DuckDB file, so this runs with no account. A group whose people use
+    # different machines needs a shared warehouse: add a target for it here.
+    # `stel intake` writes to DuckDB, MotherDuck and BigQuery.
+    local:
+      warehouse:
+        type: duckdb
+        path: ./target/group.duckdb
+        schema: __PROJECT_NAME__
+      retrieval:
+        default: local
+        stores:
+          # Search runs inside the warehouse file, through DuckDB's `vss` and
+          # `fts` extensions, which DuckDB downloads once on first use.
+          local:
+            type: duckdb
+            path: ./target/group.duckdb

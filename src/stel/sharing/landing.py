@@ -1,0 +1,161 @@
+"""The relation accepted shares land in, on the group's side (issue #1068,
+ADR-0087).
+
+Only `stel intake` writes it. The group's project reads it as a `warehouse://`
+source keyed on `share_id`. Everything goes through the adapter's own upsert,
+read and delete, so no SQL is built here.
+"""
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from ..adapters.base import (
+    ReadPredicate,
+    ReadPredicateOperator,
+    WarehouseCapability,
+)
+from ..hashing import canonical_fingerprint
+
+if TYPE_CHECKING:
+    import polars as pl
+
+    from ..adapters.base import WarehouseAdapter
+
+# Frozen: the group's source names it, and a renamed relation would look like
+# one with no shares in it. No model can take the name: `stel_` is reserved.
+# Pinned in tests/test_frozen_names.py.
+LANDING_RELATION = "stel_shares"
+_KEY = "share_id"
+
+# Frozen: `share_id` is the key of every landed row.
+_SHARE_ID_DOMAIN = "stel-share-id"
+
+REQUIRED_CAPABILITIES = (
+    WarehouseCapability.TABULAR_READS,
+    WarehouseCapability.STREAMING_TABULAR_READS,
+    WarehouseCapability.TABULAR_PREDICATE_PUSHDOWN,
+    WarehouseCapability.ATOMIC_KEYED_UPSERT,
+)
+
+
+class LandingError(Exception):
+    """The landing relation could not be used. Never quotes a share."""
+
+
+@dataclass(frozen=True)
+class LandingRow:
+    """One share, one row. The fields are the relation's columns, in order."""
+
+    share_id: str
+    kind: str
+    owner_subject: str
+    owner_verified_by: str
+    origin_id: str
+    # The exchange a finding came from. A document has none.
+    origin_locator: str | None
+    title: str
+    body: str
+    submitted_content_hash: str
+    content_hash: str
+    access_groups: tuple[str, ...]
+    # Every org `allow` rule that permits it, sorted and joined by commas. A
+    # rule id cannot hold a comma.
+    policy_ref: str
+    policy_version: str
+    # None means none were declared. BigQuery has no null array, so there it
+    # reads back as an empty one, which a submission can never declare.
+    source_context_ids: tuple[str, ...] | None
+    prepared_at: datetime
+    accepted_at: datetime
+    accepted_by: str
+
+
+@dataclass(frozen=True)
+class LandedShare:
+    """What a decision about a newer file needs from the row already there."""
+
+    submitted_content_hash: str
+    content_hash: str
+    prepared_at: datetime
+    accepted_at: datetime
+
+
+def share_id_for(*, owner_subject: str, kind: str, origin_id: str) -> str:
+    """The key. The owner is in it, so nobody's file can name another person's row."""
+    return canonical_fingerprint(
+        {"owner_subject": owner_subject, "kind": kind, "origin_id": origin_id},
+        domain=_SHARE_ID_DOMAIN,
+    )
+
+
+def landing_schema() -> dict[str, pl.DataType]:
+    # Written out rather than inferred: a first row whose `source_context_ids`
+    # is null must still create an array column.
+    import polars as pl
+
+    types: dict[str, pl.DataType] = {
+        "access_groups": pl.List(pl.String),
+        "source_context_ids": pl.List(pl.String),
+        "prepared_at": pl.Datetime("us", "UTC"),
+        "accepted_at": pl.Datetime("us", "UTC"),
+    }
+    return {
+        field.name: types.get(field.name, pl.String()) for field in dataclasses.fields(LandingRow)
+    }
+
+
+def read_landed(adapter: WarehouseAdapter, share_id: str) -> LandedShare | None:
+    if not adapter.relation_exists(LANDING_RELATION):
+        return None
+    _require_landing_columns(adapter)
+    rows: list[dict[str, Any]] = []
+    with adapter.table_snapshot(
+        LANDING_RELATION,
+        columns=tuple(field.name for field in dataclasses.fields(LandedShare)),
+        predicate=ReadPredicate(_KEY, ReadPredicateOperator.EQUAL, share_id),
+    ) as snapshot:
+        for batch in snapshot:
+            rows.extend(batch.to_pylist())
+    if len(rows) > 1:
+        raise LandingError(
+            f"`{LANDING_RELATION}` has {len(rows)} rows for share {share_id}. Something other "
+            "than `stel intake` wrote to it"
+        )
+    return LandedShare(**rows[0]) if rows else None
+
+
+def land(adapter: WarehouseAdapter, row: LandingRow) -> None:
+    import polars as pl
+
+    values = {field.name: getattr(row, field.name) for field in dataclasses.fields(row)}
+    values["access_groups"] = list(row.access_groups)
+    if row.source_context_ids is not None:
+        values["source_context_ids"] = list(row.source_context_ids)
+    adapter.materialize_incremental(
+        LANDING_RELATION,
+        pl.DataFrame([values], schema=landing_schema()),
+        key_col=_KEY,
+        on_schema_change="fail",
+    )
+
+
+def remove(adapter: WarehouseAdapter, share_id: str) -> None:
+    deleted = adapter.delete_rows(LANDING_RELATION, key_col=_KEY, keys=[share_id])
+    if deleted != 1:
+        raise LandingError(f"expected to remove one row and removed {deleted}")
+
+
+def _require_landing_columns(adapter: WarehouseAdapter) -> None:
+    import polars as pl
+
+    present = dict(adapter.read_table_schema(LANDING_RELATION).schema)
+    if set(present) != set(landing_schema()) or not isinstance(
+        present["access_groups"], pl.List
+    ):
+        raise LandingError(
+            f"`{LANDING_RELATION}` does not have the columns `stel intake` writes, so something "
+            "else made it. Rename or drop it"
+        )

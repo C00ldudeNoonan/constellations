@@ -19,6 +19,8 @@ from .contracts import (
     GetDocumentResponse,
     GetEntityNeighborsRequest,
     GetEntityNeighborsResponse,
+    GetSharingPolicyRequest,
+    GetSharingPolicyResponse,
     LineageReferenceType,
     ListContextModelsRequest,
     ListContextModelsResponse,
@@ -333,6 +335,27 @@ def create_mcp_server(
                     limit=limit,
                     scope=scope,
                 ),
+                caller=_caller_info(ctx, transport),
+            )
+
+    @app.tool()
+    def get_sharing_policy(
+        ctx: Context,
+        schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
+    ) -> GetSharingPolicyResponse:
+        """The rules this group has set for what people may share with it.
+
+        Read-only, and about sharing only: it does not say what you may search
+        or read, and nothing can be shared through this server. `stel share`
+        calls it on a person's own machine.
+
+        `policy` is the `sharing_policy/v1` document the server was started
+        with and `policy_version` its hash. When there is none to use, both are
+        null and `problem` says why: `missing`, `invalid` or `unreadable`.
+        """
+        with serving_request(ctx.request_context):
+            return service.get_sharing_policy(
+                GetSharingPolicyRequest(schema_version=schema_version),
                 caller=_caller_info(ctx, transport),
             )
 

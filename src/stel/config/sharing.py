@@ -15,6 +15,7 @@ is reported by position only.
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
@@ -58,6 +59,8 @@ NoticeRecipient = Literal["person", "admin"]
 PolicyProblem = Literal["missing", "invalid", "stale", "unreadable"]
 
 DEFAULT_CONTENT: SessionContent = "findings"
+
+_MAX_PROBLEMS_SHOWN = 20
 
 # In the contract, and not implemented yet (ALE-1166).
 _UNIMPLEMENTED_MATCHERS = ("repo", "workflow", "topic")
@@ -256,32 +259,73 @@ def parse_sharing_policy(text: str, *, layer: PolicyLayer, origin: Path) -> Shar
     document = _parse_yaml(text, origin)
     if not isinstance(document.data, dict):
         raise _invalid(origin, ["  the file must hold a mapping with `version` and `rules`"])
-    if document.data.get("version") != SHARING_POLICY_VERSION:
+
+    def describe(location: ConfigPath, message: str, error_type: str) -> str:
+        position = document.position_of(location, error_type)
+        named = _named_location(location, error_type)
+        return f"  {position.line}:{position.column} [{named}] {message}"
+
+    return _validated(document.data, layer=layer, origin=origin, describe=describe)
+
+
+def sharing_policy_document(policy: SharingPolicy) -> dict[str, Any]:
+    """What a policy says, as JSON values, for sending to another machine.
+
+    The content `policy_version` hashes, so `read_sharing_policy_document` on
+    the other side arrives at the same version. Nothing of the file itself is
+    in it: comments and layout stay where they were written."""
+    return _canonical(
+        SharingPolicyDocument(version=SHARING_POLICY_VERSION, rules=policy.rules)
+    )
+
+
+def read_sharing_policy_document(
+    document: Mapping[str, Any], *, layer: PolicyLayer, origin: str
+) -> SharingPolicy:
+    """Validate a policy that arrived as data, as strictly as a file.
+
+    `origin` is only named in errors, which say what is wrong and where, and
+    repeat nothing the document says."""
+
+    def describe(location: ConfigPath, message: str, error_type: str) -> str:
+        return f"  [{_named_location(location, error_type)}] {message}"
+
+    return _validated(document, layer=layer, origin=origin, describe=describe)
+
+
+def _validated(
+    data: Mapping[str, Any],
+    *,
+    layer: PolicyLayer,
+    origin: Path | str,
+    describe: Callable[[ConfigPath, str, str], str],
+) -> SharingPolicy:
+    if data.get("version") != SHARING_POLICY_VERSION:
         # Before anything else: under another version every other complaint
         # would be about a schema the file was not written for.
         raise _invalid(
             origin,
             [
-                _problem(
-                    document,
+                describe(
                     ("version",),
                     f"`version` must be {SHARING_POLICY_VERSION}, the only version this "
                     "stel reads",
+                    "value_error",
                 )
             ],
         )
     try:
-        parsed = SharingPolicyDocument.model_validate(document.data)
+        parsed = SharingPolicyDocument.model_validate(data)
     except ValidationError as error:
         problems = [
-            _problem(document, detail["loc"], detail["msg"], detail["type"])
+            describe(detail["loc"], detail["msg"], detail["type"])
             for detail in error.errors(
                 include_url=False, include_context=False, include_input=False
             )
         ]
         raise _invalid(origin, problems) from None
     problems = [
-        _problem(document, location, message)
+        describe(location, message, "value_error")
         for location, message in _layer_problems(parsed.rules, layer)
     ]
     if problems:
@@ -347,31 +391,36 @@ def _policy_version(document: SharingPolicyDocument) -> str:
     """Hash what the policy says, not how the file is written.
 
     From the validated values, so layout, comments, key order and line endings
-    cannot reach it. Rules have no order either, so they are sorted by id."""
+    cannot reach it."""
+    return canonical_fingerprint(
+        _canonical(document),
+        domain=_POLICY_VERSION_DOMAIN,
+        digest_size=_POLICY_VERSION_DIGEST_SIZE,
+    )
+
+
+def _canonical(document: SharingPolicyDocument) -> dict[str, Any]:
+    """JSON values. Rules have no order, so they are sorted by id."""
     content = document.model_dump(mode="json", exclude_none=True)
     content["rules"].sort(key=lambda rule: rule["id"])
-    return canonical_fingerprint(
-        content, domain=_POLICY_VERSION_DOMAIN, digest_size=_POLICY_VERSION_DIGEST_SIZE
-    )
+    return content
 
 
-def _invalid(origin: Path, problems: list[str]) -> SharingPolicyError:
+def _invalid(origin: Path | str, problems: list[str]) -> SharingPolicyError:
+    # A policy from another machine can be wrong in more places than are worth
+    # printing.
+    shown = problems[:_MAX_PROBLEMS_SHOWN]
+    if len(problems) > len(shown):
+        shown.append(f"  and {len(problems) - len(shown)} more")
     return SharingPolicyError(
-        "\n".join([f"Invalid sharing policy {origin}:", *problems]), "invalid"
+        "\n".join([f"Invalid sharing policy {origin}:", *shown]), "invalid"
     )
 
 
-def _problem(
-    document: YamlDocument,
-    location: ConfigPath,
-    message: str,
-    error_type: str = "value_error",
-) -> str:
-    position = document.position_of(location, error_type)
+def _named_location(location: ConfigPath, error_type: str) -> str:
     # An unknown key is the file's text, not a name stel defines.
     named = location[:-1] if error_type in ("extra_forbidden", "invalid_key") else location
-    path = ".".join(str(part) for part in named) or "top level"
-    return f"  {position.line}:{position.column} [{path}] {message}"
+    return ".".join(str(part) for part in named) or "top level"
 
 
 def _quoted(names: list[str]) -> str:

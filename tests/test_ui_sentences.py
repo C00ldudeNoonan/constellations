@@ -114,7 +114,7 @@ def start(project: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Start]:
             "stel.mcp_server.service.ContextService.from_project",
             lambda *args, **kwargs: fake,
         )
-        httpd = ui_server(project, port=0, sentences=sentences, previews=False)
+        httpd = ui_server(project, port=0, sentences=sentences, previews=False, sessions=None)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         running.append((httpd, thread))
@@ -267,7 +267,7 @@ def test_closing_the_server_closes_the_service_so_the_query_log_flushes(
     monkeypatch.setattr(
         "stel.mcp_server.service.ContextService.from_project", lambda *a, **k: service
     )
-    server = ui_server(project, port=0, sentences=True, previews=False)
+    server = ui_server(project, port=0, sentences=True, previews=False, sessions=None)
     assert not service.closed
 
     server.server_close()
@@ -291,7 +291,7 @@ def test_a_service_that_fails_to_warm_up_is_closed_and_no_server_starts(
     )
 
     with pytest.raises(RuntimeError):
-        ui_server(project, port=0, sentences=True, previews=False)
+        ui_server(project, port=0, sentences=True, previews=False, sessions=None)
     assert service.closed
 
 

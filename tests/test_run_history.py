@@ -163,7 +163,7 @@ def project(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def get(project: Path) -> Iterator[Any]:
-    httpd = ui_server(project, port=0, sentences=False, previews=False)
+    httpd = ui_server(project, port=0, sentences=False, previews=False, sessions=None)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
 

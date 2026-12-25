@@ -107,6 +107,7 @@ nav:
       - Serve context over MCP: mcp.md
       - Run a vLLM server: vllm.md
       - Share a note with a group: reference/share-a-note-with-a-group.md
+      - Accept a share into a group: reference/accept-a-share-into-a-group.md
       - Mine agent transcripts: reference/agent-transcripts.md
       - Suggest context improvements: reference/suggesting-context-improvements.md
       - Export a star map: export-a-star-map.md

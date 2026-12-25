@@ -160,8 +160,8 @@ class IntrospectionTokenVerifier:
 
     def __init__(self, config: IntrospectionVerifierConfig) -> None:
         self._config = config
-        self._httpx = import_optional_dependency(
-            "httpx", extra="mcp", feature="MCP token introspection"
+        self._httpx2 = import_optional_dependency(
+            "httpx2", extra="mcp", feature="MCP token introspection"
         )
         self._lock = Lock()
         self._cache: dict[str, _CacheEntry] = {}
@@ -203,9 +203,9 @@ class IntrospectionTokenVerifier:
         and never closed: it lives exactly as long as the server does.
         """
         if self._client is None:
-            self._client = self._httpx.AsyncClient(
+            self._client = self._httpx2.AsyncClient(
                 timeout=_REQUEST_TIMEOUT_SECONDS,
-                limits=self._httpx.Limits(
+                limits=self._httpx2.Limits(
                     max_connections=_MAX_CONNECTIONS,
                     max_keepalive_connections=_MAX_CONNECTIONS,
                 ),

@@ -33,7 +33,6 @@ def _ctx(options: dict[str, Any] | None = None) -> TransformContext:
 def _reset_analyzer_cache() -> None:
     """LRU caches in pii.py can hold the patched mock across tests; clear them."""
     pii_module._get_analyzer.cache_clear()
-    pii_module._get_anonymizer.cache_clear()
 
 
 def _mock_analyzer(monkeypatch: pytest.MonkeyPatch, spans: list[dict[str, Any]]) -> None:

@@ -8,6 +8,11 @@ skip rather than fail. Only `user` and `assistant` records become events, and
 of those, sidechain (subagent) and meta records are dropped from a session's
 own file.
 
+Identity (issue #1099). A session's file is named by its own id. Its records
+are not enough: a session continued under a new id can open with a copy of the
+first one's records, the first one's `sessionId` included. A file renamed since
+has the id its last records carry, because the copy comes first.
+
 Subagents (issue #1088). Each writes `<project>/<session>/subagents/
 agent-<id>.jsonl`, every conversation record of it flagged `isSidechain` and
 carrying the `sessionId` of the session it ran in. That holds for a subagent
@@ -116,6 +121,9 @@ _SKILL_TOOL = "Skill"
 _EDITING_TOOLS = frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"})
 _SYNTHETIC_MODEL = "<synthetic>"
 
+# The name Claude Code gives a session's file: the session's id, a UUID.
+_SESSION_FILE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
 _SUBAGENT_DIRECTORY = "subagents"
 _SUBAGENT_PREFIX = "agent-"
 
@@ -211,7 +219,8 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
             or entry.get("isCompactSummary")
         ):
             continue
-        if session_id is None and isinstance(entry.get("sessionId"), str):
+        # A subagent keeps its first, which `is_copied_subagent` checks.
+        if (session_id is None or not subagent) and isinstance(entry.get("sessionId"), str):
             session_id = entry["sessionId"]
         cwd = entry.get("cwd")
         if isinstance(cwd, str) and cwd and cwd not in directories:
@@ -247,6 +256,8 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
         )
     if session_id is None or not any(isinstance(e, UserTurn) for e in events):
         return None
+    if not subagent and _SESSION_FILE.fullmatch(path.stem):
+        session_id = path.stem
     return ParsedSession(
         harness=HARNESS,
         session_id=session_id,

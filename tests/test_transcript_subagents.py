@@ -224,6 +224,20 @@ def test_a_copy_under_a_continued_session_is_skipped(tmp_path: Path) -> None:
         convert_file(copy, tmp_path / "landing", include_subagents=True)
 
 
+def test_a_subagent_keeps_the_first_session_id_it_carries(tmp_path: Path) -> None:
+    """A session takes the id its last records carry (issue #1099), but a
+    subagent keeps its first: `is_copied_subagent` compares it with the folder
+    the file sits in, so taking the last would skip the original as a copy."""
+    projects = tmp_path / "projects"
+    _main(projects)
+    lines = _conversation("Task", session=_SESSION) + _conversation("More", session=_OTHER_SESSION)
+    _subagent(projects, lines=lines)
+    result = _sync(tmp_path)
+
+    assert result.copied == ()
+    assert _document(tmp_path)["session_group_id"] == _SESSION
+
+
 def test_a_forked_subagents_prompt_is_read_past_the_result_beside_it(tmp_path: Path) -> None:
     """A fork opens with a copy of its parent's call, and its prompt shares a
     record with that call's result. Dropped as a tool-result carrier, the prompt

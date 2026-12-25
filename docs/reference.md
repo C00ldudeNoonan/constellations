@@ -8010,6 +8010,30 @@ converted was kept.
    files and do not change; one drafted from Codex sessions may cite a shared id
    under `evidence.sessions`.
 
+**Continued Claude Code sessions** (issue #1099). When Claude Code continues a
+session under a new id, the new transcript can open with a copy of the first
+one's records. Each lands under its own id, taken from the transcript's file
+name, so the copied exchanges are in both documents. A file you renamed gets the
+id its last records carry.
+
+stel 0.35.0 and earlier named such a document after the first session, and
+whichever of the two was converted last replaced the other. The next `sync` lands
+both, for every transcript still on disk. If the first session's transcript is
+gone, its document may hold the continued session instead, and `sync` leaves it
+there as a second copy. This lists those, to delete:
+
+```python
+import json
+from pathlib import Path
+
+landing = Path("<landing-dir>")
+for path in landing.glob("claude-code-*.json"):
+    document = json.loads(path.read_text(encoding="utf-8"))
+    source = Path(document["source_path"]).stem
+    if source != document["session_id"] and (landing / f"claude-code-{source}.json").exists():
+        print(path)
+```
+
 `sync` skips any transcript modified within `--min-idle-seconds`
 (default 300): that file is a live session, and its sealed exchanges land on
 a later pass. Landing writes are atomic and named `{harness}-{session_id}.json`,

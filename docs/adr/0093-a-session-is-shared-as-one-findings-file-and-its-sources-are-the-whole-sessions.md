@@ -5,7 +5,8 @@
 - **Prompted by:** ALE-1163 (theme ALE-1142); builds on
   [ADR-0083](0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md)
   and
-  [ADR-0087](0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md)
+  [ADR-0087](0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md);
+  uses ADR-0094 and ADR-0095
 
 ## Context
 
@@ -25,16 +26,15 @@ ids it happened to find would turn a gap into a clean answer.
 and `context_reads` entry has an `ids_status`, and only `complete` means that no
 other id was involved. Documents older than `transcript/v1.2` have null there.
 
-**Subagents are invisible.** `claude_code.py` drops sidechain records, so a
-subagent's reads are not in the document. No field says that one ran.
-`tools_used` may name the tool that started it, but that is the harness's own
-name for it. The subagent's answer still reaches the main session. Codex
+**A session does not say that it started subagents.** A Claude Code subagent
+lands as its own document, tied to its session by `session_group_id`, but only
+with `--include-subagents` (ADR-0094). Without it, nothing shows that reads are
+missing, and the subagent's answer still reaches the main session. Codex
 threads land separately and share a `session_group_id`, which does not say how
 many threads there are.
 
-**Share redaction does not find credentials.** Every one of eight fake
-credentials passed `redact_share`'s baseline (Evidence). Transcripts are where
-people paste them.
+**Credentials are already refused.** `screen_share` checks every share on both
+sides (ADR-0095). Transcripts are where people paste credentials.
 
 ## Decision
 
@@ -92,31 +92,33 @@ The set is None, and the share is refused, when any of these holds:
 - The session started a subagent, or belongs to a Codex group, and the reads of
   every thread involved are not on record. Where they are, they join the union.
 
-The transcript has no field for whether a subagent ran. It has to record that,
-with the ids of the subagents, before sessions can be shared. Guessing from
-`tools_used` would miss a tool the harness renamed. Until ALE-1237 lands their
-reads, a Claude Code session that used one is refused.
+The session's own document has to record which subagents it started, before
+sessions can be shared. That covers a subagent started in an exchange the
+session copied from an earlier one. Guessing from `tools_used` would miss a tool
+the harness renamed. A session whose subagents were not landed is refused; the
+message says to run `stel transcripts sync --include-subagents`.
 
-**There is no override.** Someone who knows better can write a note and share it
-as a document. That path tells the reviewer that nothing checked its sources.
+**There is no override for a gap in the sources.** Someone who knows better can
+write a note and share it as a document. That path tells the reviewer that
+nothing checked its sources.
 
 The set is computed again when the share is sent. It is part of the content
 hash, so a session that has read more since the dry run needs a new one.
 
-### A credential refuses the share
+### Credentials
 
-Text containing a recognized credential is refused on the person's side, and
-again by `stel intake`. The message gives its kind and line, never its value. It
-is not redacted: a leaked key needs rotating, and the person needs to know.
-ALE-1246 owns the detector, for notes too. Sessions are not shared before it.
+ADR-0095 applies unchanged: a share that looks like it holds a credential is
+refused on both sides, and only a false positive can be cleared, by hash.
 
 ### The file and the command
 
-`share_submission/v1` gains the kinds `findings` and `transcript`, with the
-session's id and its `session_group_id`, so an org `deny` on a session holds on
-arrival. An older `stel intake` refuses a kind it does not know. The content
-hash of a session share covers its kind and both ids. A document's hash does
-not change.
+A session share is a new version, `share_submission/v3`, with `kind` as
+`findings` or `transcript`, the session's id and its `session_group_id`, so an
+org `deny` on a session holds on arrival. It carries `not_a_credential`, as v2
+does. Notes stay v1 or v2. A new version is ADR-0095's precedent: a released
+`stel intake` then says it cannot read the file, and does not report a valid one
+as malformed. The content hash of a session share covers its kind and both ids.
+A document's hash does not change.
 
 Sharing a session is a CLI step, never an MCP tool, as ADR-0087 decided.
 
@@ -161,16 +163,14 @@ Useful on the day it is needed. The person cannot know what a subagent read, and
 the reviewer sees the finding and not the gap. The document path already exists
 and is labelled honestly.
 
-### Redact credentials instead of refusing
-
-It lets the share through and hides the problem from the one person who can
-rotate the key. A detector that matches most of a key would also leave the rest.
-
 ## Consequences
 
-- **Many sessions will be refused at first.** Any use of a subagent, any
-  unreadable result and any transcript converted before v1.2 is enough. How
-  many is not measured. If it is most of them, ALE-1237 comes first.
+- **Some sessions will be refused at first.** An unlanded subagent, an
+  unreadable result or a transcript converted before v1.2 is enough. How many is
+  not measured. Subagents are common: ADR-0094 counted 1,936 on one machine.
+- **Sharing sessions pushes people to land subagents**, which adds those
+  documents to every corpus that reads the same directory. ADR-0094 describes
+  how to keep them apart.
 - **One restricted read narrows everything.** A session that touched one
   narrow-audience record can share its findings only with that audience.
 - **The check can be laundered through the personal store.** A personal
@@ -189,26 +189,19 @@ rotate the key. A detector that matches most of a key would also leave the rest.
 
 ## Evidence
 
-Read against `master` at fb4ecba on 2026-12-24, and `stel intake` in
-constellations#1079, which was not yet merged:
+Read against `master` at 6cebbd3 on 2026-12-25:
 
 - `sharing/evaluate.py`: `_source_refusals` returns `sources_not_recorded` for a
   session with None. `ShareFacts.sources` says an id of unknown scope belongs in
   the set.
-- `sharing/submission.py`: `kind` is `Literal["document"]`, and the content hash
-  covers `source_context_ids`.
-- `transcripts/contract.py`: `IdsStatus`, and the comments on
-  `context_reads` and `session_group_id`.
-- `transcripts/claude_code.py`: sidechain records are dropped, and so is
-  `<task-notification>`. The document has no field about subagents.
-- `sharing/redaction.py`: "Passwords and API keys are not detected at all."
-
-Run on 2026-12-24 with `en_core_web_sm` 3.8.0: `redact_share` over eight fake
-credentials, each in a sentence (an Anthropic-style key, an AWS id and secret, a
-GitHub token, a database URL with a password, a webhook URL, a private key and a
-`password =` line). With the baseline, all eight came through whole. With every
-supported entity type added, five did, and the other three were caught in part
-as names, places or links. An email address in the same run was replaced.
+- `sharing/submission.py`: `kind` is `Literal["document"]`, in v1 and v2, and the
+  content hash covers `source_context_ids`.
+- `transcripts/contract.py`: `IdsStatus`, and the comments on `context_reads`,
+  `session_group_id` and `parent_session_id`.
+- ADR-0094's Consequences: "A session's own document still does not say that it
+  started subagents, or how many. Session sharing needs that and has to add it."
+- constellations#1100 (open): a continued Claude Code session can open with a
+  copy of the first one's records.
 
 Not verified: how many real sessions this refuses, and any of it running. No
 session-sharing code exists yet.

@@ -34,6 +34,23 @@ class RunError(Exception):
         super().__init__(*args)
         self.metrics: dict[str, Any] = metrics or {}
         self.progress: dict[str, int] = progress or {}
+        # Set by the runner on an error a model's own stage raised. Such a
+        # message can quote a transform's exception, so a command's `error`
+        # names the model and leaves the text out (ADR-0096).
+        self.model_name: str | None = None
+
+
+class ApprovalRequiredError(RunError):
+    """A deletion, reprocess or cost guard refused, and only a person may release it.
+
+    `code` is stable and `action` says how to approve. Both, and the message,
+    are stel's own text: they reach a command's JSON result (ADR-0096).
+    """
+
+    def __init__(self, message: str, *, code: str, action: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.action = action
 
 
 @dataclass

@@ -46,6 +46,14 @@ class TestResult:
     severity: str = "error"
     failures_table: str | None = None
     failure_count: int | None = None
+    #: What a JSON result says instead of `message`, for a test whose message
+    #: quotes a warehouse value or a native exception (ADR-0096). A terminal
+    #: still shows `message`.
+    artifact_message: str | None = None
+
+    @property
+    def message_for_artifact(self) -> str:
+        return self.message if self.artifact_message is None else self.artifact_message
 
     @property
     def passed(self) -> bool:
@@ -114,6 +122,7 @@ def _apply_severity(results: list[TestResult], severity: str) -> list[TestResult
                 severity=severity,
                 failures_table=r.failures_table,
                 failure_count=r.failure_count,
+                artifact_message=r.artifact_message,
             )
         )
     return out
@@ -317,6 +326,7 @@ def _python(
             column=None,
             status="fail",
             message=str(e),
+            artifact_message=e.artifact_message,
         )
     return TestResult(
         test_name=f"python:{module_path}",
@@ -377,6 +387,7 @@ def _matches_regex(
         column=column,
         status="pass" if n == 0 else "fail",
         message="" if n == 0 else f"{n} values don't match {opts['pattern']!r} (e.g. {sample})",
+        artifact_message=None if n == 0 else f"{n} values don't match {opts['pattern']!r}",
     )
     if n and store_failures:
         _store_df(
@@ -1521,7 +1532,10 @@ def _golden(
     if golden_dupes:
         raise UnknownTestError(
             f"golden model '{golden_name}' has duplicate '{key}' values: "
-            f"{golden_dupes[:5]}"
+            f"{golden_dupes[:5]}",
+            artifact_message=(
+                f"golden model '{golden_name}' has {len(golden_dupes)} duplicate '{key}' value(s)"
+            ),
         )
 
     failures: list[dict[str, Any]] = []
@@ -1699,6 +1713,7 @@ def _llm_judge(
         return TestResult(
             test_name="llm_judge", model_name=model_name, column=column,
             status="fail", message=f"llm_judge could not run: {e}",
+            artifact_message=f"llm_judge could not run [{type(e).__name__}]",
         )
 
     rate = passed / len(sample)
@@ -1936,6 +1951,7 @@ def _embedding_canary(
                 "Canary re-embedding failed: "
                 f"{artifact_error_text(error)}"
             ),
+            artifact_message=f"Canary re-embedding failed [{type(error).__name__}]",
         )
 
     worst = 1.0

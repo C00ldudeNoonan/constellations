@@ -41,6 +41,7 @@ from .adapters import (
     create_adapter,
 )
 from .adapters.base import RETRIEVAL_PUBLISH_STAGE
+from .atomic_file import replace_text
 from .compiler import (
     validate_project_contract,
     validate_sql_model_statements,
@@ -214,7 +215,8 @@ class ModelPlan:
 @dataclass(frozen=True)
 class ProjectPlan:
     models: tuple[ModelPlan, ...]
-    target: dict[str, Any]
+    #: None only for a command that failed before it read the profile.
+    target: dict[str, Any] | None
     generated_at: str
     #: The run-log relation costs were priced from, or None when the target
     #: has no run log enabled and no model could be priced.
@@ -322,12 +324,22 @@ def plan_project(
     )
 
 
-def write_plan_artifact(project_dir: Path, plan: ProjectPlan) -> Path:
+def empty_plan() -> ProjectPlan:
+    """The plan of a command that ended before it had one."""
+    return ProjectPlan(
+        models=(),
+        target=None,
+        generated_at=datetime.now(UTC).isoformat(),
+        cost_source=None,
+        confirm_cost_above_usd=None,
+    )
+
+
+def write_plan_artifact(project_dir: Path, payload: dict[str, Any]) -> Path:
     project, _, _ = load_project(project_dir)
     target_dir = (project_dir / project.target_path).resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
     out = target_dir / PLAN_FILENAME
-    out.write_text(json.dumps(plan.to_dict(), indent=2), encoding="utf-8")
+    replace_text(out, json.dumps(payload, indent=2))
     return out
 
 

@@ -429,9 +429,9 @@ date."""
     raise ConfigError(f"No {PROJECT_FILENAME} found at {project_path}")
 
 
-def load_project(
-    project_dir: Path,
-) -> tuple[ProjectConfig, list[SourceConfig], list[ModelConfig]]:
+def load_project_file(project_dir: Path) -> ProjectConfig:
+    """`stel_project.yml` alone, for a caller that needs a layout path even when
+    a source or model file is broken."""
     project_path = project_dir / PROJECT_FILENAME
     if not project_path.exists() and not project_path.is_symlink():
         _raise_for_missing_project_file(project_dir, project_path)
@@ -450,6 +450,13 @@ def load_project(
         config_path=(),
         _document=project_document,
     )
+    return project
+
+
+def load_project(
+    project_dir: Path,
+) -> tuple[ProjectConfig, list[SourceConfig], list[ModelConfig]]:
+    project = load_project_file(project_dir)
 
     # Local import: paths.py imports ConfigError from this module.
     from ..paths import resolve_within_project

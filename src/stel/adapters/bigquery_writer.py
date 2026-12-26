@@ -22,7 +22,12 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt, ValidationError
 
 from ..interrupts import check_interruption, defer_interrupts
-from .base import WRITER_CLAIM_TABLE, AdapterError
+from .base import (
+    WRITER_CLAIM_TABLE,
+    AdapterError,
+    WarehouseBusyError,
+    WriterClaimRetainedError,
+)
 
 _OWNER_LABEL = "stel_writer"
 _RECOVERY_LABEL = "stel_recovery"
@@ -179,6 +184,8 @@ class BigQueryWriterClaim:
         self._lock = threading.Lock()
 
     def acquire(self) -> None:
+        from google.api_core.exceptions import Conflict
+
         try:
             dataset = self._bigquery.Dataset(self.table_id.rsplit(".", 1)[0])
             dataset.location = self._location
@@ -194,13 +201,26 @@ class BigQueryWriterClaim:
             updated = self.client.update_table(created, ["expires"])
             if updated.expires is not None:
                 raise AdapterError("BigQuery writer claim must not expire")
-        except Exception:
+        except Exception as error:
             created = self._existing_creation_time()
             when = f" Claim created at {created.isoformat()}." if created is not None else ""
-            raise AdapterError(
+            message = (
                 f"BigQuery writer claim unavailable.{when} Another writer may be active. "
                 "Use stel writer-claim status and inspect outstanding jobs before recovery."
-            ) from None
+            )
+            # Only a 409 says that a claim exists. A denied or failed request
+            # is not another writer, and waiting would not help it.
+            if isinstance(error, Conflict):
+                raise WarehouseBusyError(
+                    message,
+                    code="bigquery_writer_claimed",
+                    action=(
+                        "Wait for the other writer to finish, then run the same command "
+                        "again. If none is running, run `stel writer-claim status`: a "
+                        "stopped writer can leave its claim behind."
+                    ),
+                ) from None
+            raise AdapterError(message) from None
 
     def _existing_creation_time(self) -> datetime | None:
         try:
@@ -308,8 +328,9 @@ class BigQueryWriterClaim:
                 if interrupted
                 else ""
             )
-            raise AdapterError(
+            raise WriterClaimRetainedError(
                 f"{attempted}BigQuery writer claim retained because completion or ownership "
                 "is uncertain. Stop the old writer and account for all outstanding API "
-                "requests before using stel writer-claim release."
+                "requests before using stel writer-claim release.",
+                code="bigquery_writer_claim_retained",
             ) from None

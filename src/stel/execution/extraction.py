@@ -55,6 +55,7 @@ from ..providers import InferenceProvider, get_inference_provider
 from ..sources import DocumentRef, DocumentSource
 from ..versioning import compute_model_code_version
 from .contracts import (
+    ApprovalRequiredError,
     ModelRunResult,
     RunError,
     state_for_skipping,
@@ -587,10 +588,16 @@ def run_extraction_model(
                     documents=docs,
                 )
                 if not approval_matches(token, deletion_approval):
-                    raise RunError(
+                    raise ApprovalRequiredError(
                         f"Extraction model '{model.name}' refused source deletion: "
                         f"{len(removed)} previously published document(s) are absent. "
-                        f"Review the deletion set, then approve snapshot {token}."
+                        f"Review the deletion set, then approve snapshot {token}.",
+                        code="source_deletion_refused",
+                        action=(
+                            "Check that the missing documents were meant to go. To delete "
+                            "their rows, a person runs once with "
+                            f"--approve-source-deletions {model.name}={token}."
+                        ),
                     )
             if model.extraction.on_source_deletion == "guard":
                 try:

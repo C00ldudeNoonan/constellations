@@ -44,6 +44,30 @@ class AdapterError(Exception):
     pass
 
 
+class CodedAdapterError(AdapterError):
+    """A failure whose message is stel's own fixed text, with a stable code.
+
+    The message may be copied into a command's JSON result (ADR-0096), so it
+    must never quote the warehouse client, a credential or its variable's name.
+    """
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class WarehouseBusyError(CodedAdapterError):
+    """Another process holds the warehouse, so the same command may work later."""
+
+    def __init__(self, message: str, *, code: str, action: str) -> None:
+        super().__init__(message, code=code)
+        self.action = action
+
+
+class WriterClaimRetainedError(CodedAdapterError):
+    """The writer claim was left in place, because releasing it could not be proven safe."""
+
+
 class TableSnapshotGenerationChangedError(AdapterError):
     """A snapshot attempt crossed a relation-generation change."""
 

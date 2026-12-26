@@ -25,6 +25,7 @@ from .base import (
     SERVING_LEDGER_TABLE,
     STAGING_TABLE_PREFIX,
     AdapterError,
+    CodedAdapterError,
     ReadPredicate,
     ReadPredicateOperator,
     SchemaChangePlan,
@@ -50,6 +51,7 @@ from .base import (
     TableSnapshotGenerationChangedError,
     TypeDrift,
     WarehouseAdapter,
+    WarehouseBusyError,
     WarehouseCapability,
     change_predicate,
     decode_state_cursor,
@@ -105,7 +107,16 @@ def _connect_file(path: Path) -> duckdb.DuckDBPyConnection:
             str(error), path
         )
         cause = sanitized_adapter_cause(error)
-    raise AdapterError(_WAREHOUSE_LOCKED if locked else _WAREHOUSE_NOT_OPENED) from cause
+    if locked:
+        raise WarehouseBusyError(
+            _WAREHOUSE_LOCKED,
+            code="duckdb_warehouse_locked",
+            action=(
+                "Stop the process that has the warehouse file open, or wait for it to "
+                "finish, then run the same command again."
+            ),
+        ) from cause
+    raise CodedAdapterError(_WAREHOUSE_NOT_OPENED, code="duckdb_connect_failed") from cause
 
 
 _MOTHERDUCK_NOT_CONNECTED = (
@@ -137,7 +148,9 @@ def _connect_motherduck(config: DuckDBWarehouseConfig) -> duckdb.DuckDBPyConnect
         return duckdb.connect(str(config.path))
     except duckdb.Error as error:
         cause = sanitized_adapter_cause(error)
-    raise AdapterError(_MOTHERDUCK_NOT_CONNECTED) from cause
+    raise CodedAdapterError(
+        _MOTHERDUCK_NOT_CONNECTED, code="motherduck_connect_failed"
+    ) from cause
 
 
 _DUCKDB_INTEGER_TYPES = frozenset(

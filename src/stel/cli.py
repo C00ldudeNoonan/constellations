@@ -29,7 +29,6 @@ import json
 import os
 import shutil
 import sys
-import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -39,6 +38,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 import click
 
 from ._distribution import distribution_version
+from .command_result import SUCCESS, ResultCommand, ResultGroup, result_session, with_envelope
 from .interrupts import interrupt_on_termination
 from .logging_setup import (
     configure_diagnostics_file,
@@ -274,7 +274,7 @@ def _project_context_options(command: Callable[..., Any]) -> Callable[..., Any]:
     return command
 
 
-@click.group()
+@click.group(cls=ResultGroup)
 @click.option(
     "--project-dir",
     type=click.Path(exists=True, file_okay=False, path_type=Path),
@@ -1127,7 +1127,18 @@ def _model_kind(model: ModelConfig) -> str:
     return model.kind_label()
 
 
-@cli.command()
+def _empty_plan(flags: frozenset[str]) -> dict[str, Any]:
+    """What `plan --json` prints when it ends before it has a plan."""
+    if "--pending" in flags:
+        from .pending import empty_pending
+
+        return empty_pending(dry_run="--dry-run" in flags).to_dict()
+    from .plan import empty_plan
+
+    return empty_plan().to_dict()
+
+
+@cli.command(cls=ResultCommand, empty_result=_empty_plan)
 @click.option(
     "--select",
     "select",
@@ -1150,7 +1161,7 @@ def _model_kind(model: ModelConfig) -> str:
     "--json",
     "json_output",
     is_flag=True,
-    help="Print target/plan.json to stdout instead of the table.",
+    help="Print one JSON result to stdout on every exit, instead of the table.",
 )
 @click.option(
     "--pending",
@@ -1217,6 +1228,7 @@ def plan(
     from .pending import format_pending_table, pending_project, write_pending_artifact
     from .plan import PlanError, format_plan_table, plan_project, write_plan_artifact
     from .reprocess_guard import guard_reprocess
+    session = result_session(ctx)
     project_dir: Path = ctx.obj["project_dir"]
     profiles_dir = ctx.obj["profiles_dir"]
     target = ctx.obj["target"]
@@ -1243,10 +1255,14 @@ def plan(
             raise ConfigClickError(str(e)) from e
         except (SelectionError, PlanError, AdapterError) as e:
             raise click.ClickException(str(e)) from e
-        pending_artifact = write_pending_artifact(project_dir, report)
+        payload = with_envelope(
+            report.to_dict(), invocation_id=session.invocation_id, verdict=SUCCESS
+        )
+        write_pending_artifact(report, payload)
+        session.finish(payload, exit_code=report.exit_code)
         if json_output:
-            click.echo(pending_artifact.read_text(encoding="utf-8"))
-        elif not report.models:
+            ctx.exit(report.exit_code)
+        if not report.models:
             click.echo("No models selected.")
         else:
             for line in format_pending_table(report):
@@ -1265,9 +1281,12 @@ def plan(
         raise ConfigClickError(str(e)) from e
     except (SelectionError, PlanError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
-    artifact = write_plan_artifact(project_dir, result)
+    payload = with_envelope(
+        result.to_dict(), invocation_id=session.invocation_id, verdict=SUCCESS
+    )
+    write_plan_artifact(project_dir, payload)
+    session.finish(payload, exit_code=0)
     if json_output:
-        click.echo(artifact.read_text(encoding="utf-8"))
         return
     if not result.models:
         click.echo("No models selected.")
@@ -1498,7 +1517,28 @@ def _confirm_cost(projection: CostProjection) -> bool:
     return click.confirm("Proceed?", default=False, err=True)
 
 
-@cli.command()
+def _empty_run_results(invocation: str) -> Callable[[frozenset[str]], dict[str, Any]]:
+    """What `run` or `build --json` prints when it ends before its body starts."""
+
+    def payload(_flags: frozenset[str]) -> dict[str, Any]:
+        from .manifest import run_results_payload
+
+        return run_results_payload(
+            None,
+            [],
+            invocation=invocation,
+            invocation_id=None,
+            verdict=SUCCESS,
+            skipped=[],
+            test_failures={},
+            tests={},
+            elapsed_seconds=None,
+        )
+
+    return payload
+
+
+@cli.command(cls=ResultCommand, empty_result=_empty_run_results("run"))
 @click.option(
     "--full-refresh", is_flag=True, help="Ignore incremental state and reprocess everything."
 )
@@ -1596,12 +1636,11 @@ def _confirm_cost(projection: CostProjection) -> bool:
     "--json",
     "json_output",
     is_flag=True,
-    help="Print the run_results.json payload to stdout instead of the table.",
+    help="Print one JSON result to stdout on every exit, instead of the table.",
 )
 @_verbose_option
 @_project_context_options
 @click.pass_context
-@interrupt_on_termination()
 def run(
     ctx: click.Context,
     full_refresh: bool,
@@ -1625,13 +1664,18 @@ def run(
     from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
+    from .cli_services.run_record import RunRecorder
     from .cli_services.watch import run_watch as _run_watch
-    from .manifest import write_run_results
-    from .run_events import new_invocation_id, record_run_events
+    from .run_events import record_run_events
     from .runner import RunError, run_project
     project_dir: Path = ctx.obj["project_dir"]
     profiles_dir = ctx.obj["profiles_dir"]
     target = ctx.obj["target"]
+    session = result_session(ctx)
+    recorder = RunRecorder(project_dir, invocation="run", invocation_id=session.invocation_id)
+    if not watch:
+        # The watch loop reports each of its runs itself.
+        session.on_failure = recorder.fail
     deletion_approvals = _parse_deletion_approvals(deletion_approval_args)
     if watch and new_only:
         raise click.UsageError("--new-only cannot be combined with --watch.")
@@ -1672,8 +1716,8 @@ def run(
             raise _run_failure(error) from error
         return
 
-    start = time.monotonic()
-    invocation_id = new_invocation_id()
+    recorder.start()
+    invocation_id = session.invocation_id
     try:
         with record_run_events(project_dir, command="run", invocation_id=invocation_id):
             results = run_project(
@@ -1695,26 +1739,16 @@ def run(
                 confirm_cost=_cost_confirmation(json_output),
                 persist_manifest=True,
                 invocation_id=invocation_id,
+                record=recorder.record,
             )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
     except (RunError, AdapterError) as e:
         raise _run_failure(e) from e
-    elapsed = round(time.monotonic() - start, 3)
     _note_diagnostics()
-
-    results_path = write_run_results(
-        project_dir,
-        results,
-        target=target,
-        profiles_dir=profiles_dir,
-        invocation="run",
-        elapsed_seconds=elapsed,
-        invocation_id=invocation_id,
-    )
+    session.finish(recorder.finish(), exit_code=1 if any(r.errors for r in results) else 0)
 
     if json_output:
-        click.echo(results_path.read_text(encoding="utf-8"))
         if any(r.errors for r in results):
             ctx.exit(1)
         return
@@ -1817,7 +1851,7 @@ def _usage_summary(
     return "  ".join(parts)
 
 
-@cli.command()
+@cli.command(cls=ResultCommand, empty_result=_empty_run_results("build"))
 @click.option(
     "--full-refresh", is_flag=True, help="Ignore incremental state and reprocess everything."
 )
@@ -1900,12 +1934,11 @@ def _usage_summary(
     "--json",
     "json_output",
     is_flag=True,
-    help="Print the run_results.json payload to stdout instead of the table.",
+    help="Print one JSON result to stdout on every exit, instead of the table.",
 )
 @_verbose_option
 @_project_context_options
 @click.pass_context
-@interrupt_on_termination()
 def build(
     ctx: click.Context,
     full_refresh: bool,
@@ -1929,16 +1962,19 @@ def build(
     from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
-    from .manifest import write_run_results
-    from .run_events import new_invocation_id, record_run_events
+    from .cli_services.run_record import RunRecorder
+    from .run_events import record_run_events
     from .runner import RunError, build_project
     project_dir: Path = ctx.obj["project_dir"]
     profiles_dir = ctx.obj["profiles_dir"]
     target = ctx.obj["target"]
+    session = result_session(ctx)
+    recorder = RunRecorder(project_dir, invocation="build", invocation_id=session.invocation_id)
+    session.on_failure = recorder.fail
     deletion_approvals = _parse_deletion_approvals(deletion_approval_args)
     _configure_output(verbose, diagnostics_file=diagnostics_file, json_output=json_output)
-    start = time.monotonic()
-    invocation_id = new_invocation_id()
+    recorder.start()
+    invocation_id = session.invocation_id
     try:
         with record_run_events(project_dir, command="build", invocation_id=invocation_id):
             result = build_project(
@@ -1960,43 +1996,24 @@ def build(
                 confirm_cost=_cost_confirmation(json_output),
                 persist_manifest=True,
                 invocation_id=invocation_id,
+                record=recorder.record,
             )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
     except (RunError, AdapterError) as e:
         raise _run_failure(e) from e
-    elapsed = round(time.monotonic() - start, 3)
     _note_diagnostics()
 
-    # Hard test failures don't populate ModelRunResult.errors, so feed them in
-    # explicitly or a failing test on a leaf model would report success.
-    test_failures: dict[str, list[str]] = {}
-    for t in result.test_results:
-        if t.is_hard_failure:
-            test_failures.setdefault(t.model_name, []).append(_test_failure_label(t))
+    failed_tests = any(t.status == "fail" for t in result.test_results)
+    errored_models = any(r.errors for r in result.run_results)
+    exit_code = 1 if failed_tests or errored_models or result.skipped else 0
+    session.finish(recorder.finish(), exit_code=exit_code)
 
-    results_path = write_run_results(
-        project_dir,
-        result.run_results,
-        target=target,
-        profiles_dir=profiles_dir,
-        invocation="build",
-        skipped=result.skipped,
-        elapsed_seconds=elapsed,
-        test_failures=test_failures,
-        invocation_id=invocation_id,
-    )
-
-    failed_tests = sum(1 for t in result.test_results if t.status == "fail")
-    errored_models = sum(1 for r in result.run_results if r.errors)
-
-    if json_output:
-        click.echo(results_path.read_text(encoding="utf-8"))
-    else:
+    if not json_output:
         _echo_build(result)
 
-    if failed_tests or errored_models or result.skipped:
-        ctx.exit(1)
+    if exit_code:
+        ctx.exit(exit_code)
 
 
 def _echo_build(result: BuildResult) -> None:
@@ -2042,12 +2059,6 @@ def _test_message(t: TestResult) -> str:
     if t.failures_table:
         return f"{t.message} [stored {t.failure_count} rows in {t.failures_table}]"
     return t.message
-
-
-def _test_failure_label(t: TestResult) -> str:
-    """Compact identifier for a failed test, for the run_results payload."""
-    name = f"{t.test_name}({t.column})" if t.column else t.test_name
-    return f"{name}: {t.message}" if t.message else name
 
 
 @cli.command()

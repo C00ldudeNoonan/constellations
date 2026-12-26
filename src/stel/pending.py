@@ -37,6 +37,7 @@ from typing import Any, Literal
 from .adapters import AdapterError, StateScope, WarehouseAdapter, create_adapter
 from .adapters.base import PendingUpstreamRequest, ReadPredicate
 from .adapters.pending import estimate_table_read_bytes, pending_upstream
+from .atomic_file import replace_text
 from .compiler import (
     validate_project_contract,
     validate_sql_model_statements,
@@ -137,7 +138,8 @@ class ModelPending:
 @dataclass(frozen=True)
 class PendingReport:
     models: tuple[ModelPending, ...]
-    target: dict[str, Any]
+    #: None only for a command that failed before it read the profile.
+    target: dict[str, Any] | None
     generated_at: str
     dry_run: bool
     artifact_dir: Path
@@ -473,10 +475,20 @@ def pending_project(
     )
 
 
-def write_pending_artifact(project_dir: Path, report: PendingReport) -> Path:
-    report.artifact_dir.mkdir(parents=True, exist_ok=True)
+def empty_pending(*, dry_run: bool) -> PendingReport:
+    """The report of a command that ended before it had one."""
+    return PendingReport(
+        models=(),
+        target=None,
+        generated_at=datetime.now(UTC).isoformat(),
+        dry_run=dry_run,
+        artifact_dir=Path(),
+    )
+
+
+def write_pending_artifact(report: PendingReport, payload: dict[str, Any]) -> Path:
     out = report.artifact_dir / PENDING_FILENAME
-    out.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+    replace_text(out, json.dumps(payload, indent=2))
     return out
 
 

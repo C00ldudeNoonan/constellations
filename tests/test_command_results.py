@@ -6,10 +6,12 @@ code. `test_command_result.py` holds the parts that need no project.
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import subprocess
 import sys
+import weakref
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -19,8 +21,11 @@ import pytest
 import yaml
 from click.testing import CliRunner, Result
 
+from stel import runner
+from stel.adapters import WarehouseAdapter
 from stel.cli import cli
 from stel.manifest import RUN_RESULTS_SCHEMA_VERSION
+from stel.runner import BuildResult, RunError, build_project, run_project
 
 pytestmark = pytest.mark.e2e
 
@@ -563,3 +568,37 @@ def test_clean_removes_the_temporary_file_of_a_killed_command(project: Path) -> 
     assert not ours.exists()
     assert not per_target.exists()
     assert theirs.exists()
+
+
+@pytest.mark.parametrize("command", ["run", "build"])
+def test_a_failed_model_does_not_keep_the_warehouse_open(
+    project: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """The record of a failure must not hold the frames it passed through: with
+    DuckDB 2 the file stayed open after the run (PR #1109)."""
+    _write(project, "transforms/totals.py", "def run(deps):\n    raise ValueError('no')\n")
+    adapters: list[weakref.ref[WarehouseAdapter]] = []
+    create = runner.create_adapter
+
+    def tracked(*args: Any, **kwargs: Any) -> WarehouseAdapter:
+        adapter = create(*args, **kwargs)
+        adapters.append(weakref.ref(adapter))
+        return adapter
+
+    monkeypatch.setattr(runner, "create_adapter", tracked)
+    record = BuildResult()
+    # Off, so that only reference counts can free the adapter.
+    gc.disable()
+    try:
+        if command == "run":
+            with pytest.raises(RunError):
+                run_project(project, record=record)
+        else:
+            build_project(project, record=record)
+        alive = [ref for ref in adapters if ref() is not None]
+    finally:
+        gc.enable()
+
+    assert [row.model_name for row in record.run_results if row.errors] == ["totals"]
+    assert adapters
+    assert not alive

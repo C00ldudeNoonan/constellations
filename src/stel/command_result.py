@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 import click
 
+from .exception_chain import exception_chain
 from .interrupts import defer_interrupts, interrupt_on_termination, interruption_requested
 
 if TYPE_CHECKING:
@@ -300,23 +301,8 @@ def _failure(cause: BaseException) -> ResultError:
     )
 
 
-def _chain(error: BaseException) -> Iterator[BaseException]:
-    """`error` and every exception behind it, including one hidden by `from None`."""
-    pending: list[BaseException] = [error]
-    seen: set[int] = set()
-    while pending:
-        current = pending.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        yield current
-        pending.extend(
-            link for link in (current.__cause__, current.__context__) if link is not None
-        )
-
-
 def _in_chain[E: BaseException](error: BaseException, kind: type[E]) -> E | None:
-    return next((link for link in _chain(error) if isinstance(link, kind)), None)
+    return next((link for link in exception_chain(error) if isinstance(link, kind)), None)
 
 
 def _is_retryable(error: BaseException) -> bool:
@@ -325,7 +311,7 @@ def _is_retryable(error: BaseException) -> bool:
     from .retrieval import RetrievalBusyError, ServingBusyError
 
     # The nearest one decides: it is what the stage gave up on.
-    for link in _chain(error):
+    for link in exception_chain(error):
         if isinstance(link, ProviderRequestError | ProviderBatchError):
             return link.retryable
         if isinstance(link, RetrievalBusyError | ServingBusyError):
@@ -334,7 +320,7 @@ def _is_retryable(error: BaseException) -> bool:
 
 
 def _message(error: BaseException, fallback: str) -> str:
-    if all(_own_words(link) for link in _chain(error)):
+    if all(_own_words(link) for link in exception_chain(error)):
         return _without_env_names(str(error))
     return f"{fallback} [{type(error).__name__}]. The detail is on stderr."
 

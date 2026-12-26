@@ -47,6 +47,7 @@ from .cost_guard import (
     project_cost,
 )
 from .dag import NodeKind, ProjectDAG, is_dbt_ref, parse_ref
+from .exception_chain import release_frames
 from .execution import ApprovalRequiredError
 from .execution import ModelRunResult as ModelRunResult
 from .execution import RunError as RunError
@@ -180,7 +181,9 @@ class BuildResult:
     skipped: list[str] = field(default_factory=list)
     #: Models whose tests ran, including those that declare none.
     tested: set[str] = field(default_factory=set)
-    #: What each failed model raised, for a caller that classifies it.
+    #: What each failed model of a build raised, without its traceback. A plain
+    #: run raises its failure instead, and must not also keep it here: this record
+    #: is in a frame of that traceback, so the two would keep the adapter alive.
     failures: dict[str, RunError] = field(default_factory=dict)
     #: None until the project and profile have loaded.
     context: RunContext | None = None
@@ -460,7 +463,6 @@ def run_project(
             result = _dispatch(name, adapter)
         except RunError as e:
             e.model_name = name
-            record.failures[name] = e
             record.run_results.append(
                 _failed_model_result(
                     models_by_name[name],
@@ -796,6 +798,7 @@ def build_project(
                 )
             except RunError as e:
                 e.model_name = name
+                release_frames(e)
                 out.failures[name] = e
                 failed = _failed_model_result(
                     model,

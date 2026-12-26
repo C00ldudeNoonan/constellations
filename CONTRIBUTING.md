@@ -417,14 +417,15 @@ pinned uv and then runs the same staging step and strict build. One thing
 differs. Vercel serves the site from the root of its domain, not from
 `/constellations/`, so staging gets `--site-url` and writes
 `mkdocs.site.yml`, a git-ignored copy of `mkdocs.yml` with only `site_url`
-changed, and Zensical builds from that. Every branch gets a preview
-deployment. A commit that touches none of the docs inputs skips the build
-(`ignoreCommand` in `vercel.json`), and the last deployment stays up.
+changed, and Zensical builds from that. Only `master` deploys
+(`git.deploymentEnabled` in `vercel.json`, #1102): the plan allows 100
+deployments a day across the team's projects, and a branch's pushes, even ones
+whose build is skipped, used them up. To see a branch's site, preview it as
+above. A commit on `master` that touches none of the docs inputs skips the
+build (`ignoreCommand`), and the last deployment stays up.
 
 The Vercel project is `stel-docs`, in the Astrolabe team, and serves
-production at https://stel-docs.vercel.app/ from `master`. Its preview URLs
-sit behind the team's deployment protection, so only team members can open
-them. Change the build in `vercel.json`, not in the dashboard: the file
+production at https://stel-docs.vercel.app/ from `master`. Change the build in `vercel.json`, not in the dashboard: the file
 overrides the project's settings.
 
 GitHub Pages, which served the site first, now publishes only redirects

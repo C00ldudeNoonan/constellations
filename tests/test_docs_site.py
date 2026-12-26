@@ -558,6 +558,14 @@ def test_the_command_writes_the_other_hosts_config_only_when_asked(tmp_path: Pat
     assert site["site_url"] == "https://x.vercel.app/" and site["nav"] == nav
 
 
+def test_vercel_deploys_master_only() -> None:
+    """Every deployment, a skipped build included, counts toward the plan's 100
+    a day, and branch pushes used them up (issue #1102). The pattern is `**`
+    because `*` stops at the slash in `feat/1-name`."""
+    vercel = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+    assert vercel["git"]["deploymentEnabled"] == {"**": False, "master": True}
+
+
 def test_vercel_builds_the_site_the_way_the_docs_workflow_does() -> None:
     """Vercel runs vercel.json's commands, never the workflow, so the two
     could drift: this pins that both stage, then build strictly, from the

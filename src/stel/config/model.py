@@ -202,6 +202,27 @@ class PostExtractConfig(BaseModel):
         return value
 
 
+class SourceDeletionLimitConfig(BaseModel):
+    """How many published documents one run may remove without being asked.
+
+    Counted in documents: the model's previously published ones that its
+    source no longer lists. A run at the limit goes ahead; one over it is
+    refused before anything changes. With both set, passing either refuses.
+    """
+
+    model_config = _STRICT_CONFIG
+
+    max_documents: int | None = Field(default=None, gt=0, strict=True)
+    # A share of the model's published documents. 1 would never refuse.
+    max_share: float | None = Field(default=None, gt=0, lt=1, strict=True)
+
+    @model_validator(mode="after")
+    def _require_a_limit(self) -> SourceDeletionLimitConfig:
+        if self.max_documents is None and self.max_share is None:
+            raise ValueError("source_deletion_limit needs `max_documents:`, `max_share:` or both")
+        return self
+
+
 class ExtractionConfig(BaseModel):
     model_config = _STRICT_CONFIG
 
@@ -209,6 +230,8 @@ class ExtractionConfig(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
     post_extract: PostExtractConfig | None = None
     on_source_deletion: Literal["delete", "guard"] = "delete"
+    # Between `delete` (no limit) and `guard` (every removal is reviewed).
+    source_deletion_limit: SourceDeletionLimitConfig | None = None
     # Rows flush to the warehouse every N documents (issue #77) — bounds
     # memory and gives incremental runs per-flush crash recovery. Excluded
     # from code_version: it changes execution, never output content.
@@ -221,6 +244,10 @@ class ExtractionConfig(BaseModel):
     # discarded and re-extracted on the next run. Excluded from code_version like
     # flush_every: it changes execution cadence, never output content.
     publish_every: int = Field(default=1, gt=0)
+
+    @property
+    def takes_deletion_approval(self) -> bool:
+        return self.on_source_deletion == "guard" or self.source_deletion_limit is not None
 
     @classmethod
     def __get_pydantic_core_schema__(
@@ -1387,6 +1414,18 @@ class ModelConfig(BaseModel):
                 f"Model '{self.name}': on_source_deletion: guard requires "
                 "`materialization: incremental`"
             )
+        if self.extraction is not None and self.extraction.source_deletion_limit is not None:
+            if self.extraction.on_source_deletion == "guard":
+                raise ValueError(
+                    f"Model '{self.name}': source_deletion_limit does not apply with "
+                    "on_source_deletion: guard, which refuses every removal until it "
+                    "is approved; drop one of them"
+                )
+            if self.materialization != "incremental":
+                raise ValueError(
+                    f"Model '{self.name}': source_deletion_limit requires "
+                    "`materialization: incremental`"
+                )
         kinds = self.declared_kinds()
         if len(kinds) > 1:
             raise ValueError(

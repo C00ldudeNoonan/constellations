@@ -3,6 +3,9 @@ version: 2
 sources:
   - name: pages
     description: "HTML pages (point me at your folder of saved/scraped pages)"
+    # This folder has to exist: if it is missing, `stel run` stops and deletes
+    # nothing. Files you remove from it are removed downstream on the next run;
+    # `source_deletion_limit` on the model caps how many.
     path: "./data/pages/"
     file_pattern: "*.html"
     recursive: true

@@ -53,6 +53,36 @@ class ApprovalRequiredError(RunError):
         self.action = action
 
 
+class SourceRootUnavailable(RunError):
+    """A source's folder, prefix or table is missing or unreadable, so the run
+    stopped before its first model (issue #1105). `code` is stable, one of
+    `sources.SourceRootProblem`; the message is not. Both reach a command's JSON
+    result (ADR-0096), so the message is stel's own text."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class SourceDeletionRefused(ApprovalRequiredError):
+    """A model would remove more published documents than it may without a
+    person's approval. `approvals` holds one `MODEL=FINGERPRINT` for each model
+    that refused, and `action` is the options that approve them all."""
+
+    def __init__(self, message: str, *, approvals: Sequence[str]) -> None:
+        options = " ".join(f"--approve-source-deletions {approval}" for approval in approvals)
+        super().__init__(
+            message,
+            code="source_deletion_refused",
+            action=(
+                "Check that the missing documents were meant to go. To delete their "
+                "rows, a person runs once, without --full-refresh or a filter, with "
+                f"{options}"
+            ),
+        )
+        self.approvals = tuple(approvals)
+
+
 @dataclass
 class ModelRunResult:
     model_name: str

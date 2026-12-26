@@ -260,6 +260,7 @@ def _failure(cause: BaseException) -> ResultError:
     from .atomic_file import ArtifactWriteError
     from .credentials import CredentialResolutionError
     from .execution import RunError
+    from .execution.contracts import SourceRootUnavailable
     from .plan import PlanError
 
     see_stderr = "Read this command's stderr, fix the cause, then run it again."
@@ -281,6 +282,16 @@ def _failure(cause: BaseException) -> ResultError:
     if retained is not None:
         return ResultError(
             retained.code, str(retained), False, "Run `stel writer-claim status` first."
+        )
+    if isinstance(cause, SourceRootUnavailable):
+        # Not retryable: stel cannot tell a drive that will come back from a
+        # folder that was renamed.
+        return ResultError(
+            cause.code,
+            str(cause),
+            False,
+            "Make the source's folder available or correct its `path:`, then run the "
+            "same command again.",
         )
     if isinstance(cause, RunError) and cause.model_name is not None:
         return ResultError(

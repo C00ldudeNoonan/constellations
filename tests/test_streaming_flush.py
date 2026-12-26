@@ -80,6 +80,7 @@ models:
       - {name: event_at, data_type: timestamp}
 """
     )
+    (dst / "data" / "invoices").mkdir(parents=True)
     return dst
 
 
@@ -161,7 +162,6 @@ def test_incremental_typed_empty_then_nonempty_preserves_types(
     assert _table_count(typed_empty_project, "raw_invoices") == 0
 
     data_dir = typed_empty_project / "data" / "invoices"
-    data_dir.mkdir(parents=True)
     (data_dir / "one.json").write_text(
         '{"invoice_id":"INV-1","total":19.5,"quantity":2,"paid":true,'
         '"note":"ready","payload":{"kind":"sample"},'
@@ -204,7 +204,6 @@ def test_declared_extraction_fields_are_an_exact_projection(
         )
     )
     data_dir = typed_empty_project / "data" / "invoices"
-    data_dir.mkdir(parents=True)
     (data_dir / "one.json").write_text(
         '{"invoice_id":"INV-1","total":19.5,"quantity":2,"paid":true,'
         '"note":"ready","payload":{},"event_date":"2026-07-11",'

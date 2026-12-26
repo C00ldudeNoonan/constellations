@@ -94,6 +94,7 @@ nav:
   - How-to guides:
       - Plan and run a change: reference/planning-a-change-stel-plan.md
       - Watch a project in stel ui: stel-ui.md
+      - When source documents disappear: reference/when-source-documents-disappear.md
       - Guard against source deletions: reference/guarding-source-deletions.md
       - Experiment with variants: reference/experimenting-with-variants.md
       - Import an ontology: reference/importing-an-ontology.md

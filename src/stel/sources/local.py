@@ -14,7 +14,14 @@ from ..config.source import SourceConfig, validate_file_pattern
 from ..hashing import HASH_DIGEST_SIZE
 from ..paths import entry_is_link, is_link_stat, resolve_within_project
 from ..versioning import compute_document_id
-from .base import DocumentRef, DocumentSource, SourceError, SourceScan
+from .base import (
+    DocumentRef,
+    DocumentSource,
+    SourceError,
+    SourceRootError,
+    SourceRootProblem,
+    SourceScan,
+)
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +51,70 @@ def _source_dir(source: SourceConfig, project_dir: Path) -> Path:
         surface=f"Source '{source.name}' path",
         external=source.external,
         hint="Set `external: true` on the source to allow it.",
+    )
+
+
+def _require_root(source: SourceConfig, source_dir: Path) -> None:
+    """Refuse a root that is missing, a file, or unreadable.
+
+    `lstat`, so nothing here follows a link: a root that became one after
+    `_source_dir` resolved it passes through to the walk, which refuses it.
+    Not `Path.exists()`, which reports some failures to look as absence.
+    """
+    try:
+        info = source_dir.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        raise _missing_root(source, source_dir) from None
+    except OSError as error:
+        # Windows refuses `*`, `?` and a scheme's `:` in a name outright.
+        if _path_hint(source.path):
+            raise _missing_root(source, source_dir) from None
+        raise _unreadable_root(source, source_dir, error) from None
+    if is_link_stat(info):
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise SourceRootError(
+            f"Source '{source.name}' path is a file, not a folder: {source_dir}. "
+            "`path:` names a folder; put the file's name in `file_pattern:`.",
+            problem=SourceRootProblem.NOT_A_FOLDER,
+        )
+    try:
+        with os.scandir(source_dir):
+            pass
+    except OSError as error:
+        raise _unreadable_root(source, source_dir, error) from None
+
+
+def _path_hint(path: str) -> str:
+    if "://" in path:
+        return (
+            " stel reads gs://, gdrive:// and warehouse:// paths; any other is "
+            "taken as a local folder."
+        )
+    if any(char in path for char in "*?["):
+        return " `path:` is one folder, taken literally; put wildcards in `file_pattern:`."
+    return ""
+
+
+def _missing_root(source: SourceConfig, source_dir: Path) -> SourceRootError:
+    return SourceRootError(
+        f"Source '{source.name}' folder does not exist: {source_dir}."
+        f"{_path_hint(source.path)} "
+        "Check that its drive is mounted and that `path:` is right. In a new "
+        "project, create the folder (or run `stel seed`). If every document was "
+        "removed on purpose, create the folder and leave it empty.",
+        problem=SourceRootProblem.MISSING,
+    )
+
+
+def _unreadable_root(
+    source: SourceConfig, source_dir: Path, error: OSError
+) -> SourceRootError:
+    return SourceRootError(
+        f"Source '{source.name}' folder could not be read "
+        f"[{type(error).__name__}]: {source_dir}. Check its permissions and that "
+        "its drive or network share is available.",
+        problem=SourceRootProblem.UNREADABLE,
     )
 
 
@@ -432,12 +503,16 @@ class LocalDocumentSource(DocumentSource):
         source_filter: Sequence[str] = (),
     ) -> list[DocumentRef]:
         source_dir = _source_dir(source, project_dir)
-        if not source_dir.exists():
-            log.info("Source '%s': path does not exist: %s", source.name, source_dir)
-            return []
+        _require_root(source, source_dir)
         log.info("Source '%s': scanning %s", source.name, source_dir)
+        try:
+            matches = _matched_files(source, source_dir, include_hash=True)
+        except OSError as error:
+            # A folder that could not be listed in full, or that went away
+            # during the walk, says nothing about what was removed.
+            raise _unreadable_root(source, source_dir, error) from None
         refs: list[DocumentRef] = []
-        for match in _matched_files(source, source_dir, include_hash=True):
+        for match in matches:
             assert match.content_hash is not None
             refs.append(
                 DocumentRef(
@@ -453,6 +528,9 @@ class LocalDocumentSource(DocumentSource):
             )
         log.info("Source '%s': discovered %d document(s)", source.name, len(refs))
         return refs
+
+    def check_root(self, source: SourceConfig, project_dir: Path) -> None:
+        _require_root(source, _source_dir(source, project_dir))
 
     def fetch(self, ref: DocumentRef, work_dir: Path) -> Path:
         file_fd = _open_ref_fd(ref)

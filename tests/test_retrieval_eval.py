@@ -147,6 +147,7 @@ def _write_project(tmp_path: Path, *, retrieval_tests_yaml: str = "") -> Path:
         )
     data = project / "data"
     data.mkdir()
+    (project / "golden").mkdir()
     for name, payload in _DOCS.items():
         (data / name).write_text(json.dumps(payload))
     return project

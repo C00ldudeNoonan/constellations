@@ -314,6 +314,20 @@ def test_a_held_warehouse_is_busy(held: Path, command: tuple[str, ...]) -> None:
     assert payload["metadata"]["error"]["retryable"] is True
 
 
+# --- a source that is not there (issue #1105) ------------------------------
+
+
+@pytest.mark.parametrize("command", ["build", "run"])
+def test_a_missing_source_folder_keeps_its_own_code(project: Path, command: str) -> None:
+    (project / "data" / "docs").rename(project / "data" / "moved")
+
+    error = _result(project, command, "--json", exit_code=1)["metadata"]["error"]
+
+    assert error["code"] == "source_root_missing"
+    assert "folder does not exist" in error["message"]
+    assert error["retryable"] is False
+
+
 # --- needs_approval ---------------------------------------------------------
 
 
@@ -333,6 +347,30 @@ def test_a_refused_source_deletion_needs_approval(project: Path) -> None:
     # The action is the approval itself, ready for the person who reviews it.
     approval = metadata["error"]["action"].rstrip(".").split()[-1]
     approved = _invoke(project, "build", "--approve-source-deletions", approval)
+    assert approved.exit_code == 0, approved.output
+
+
+def test_one_action_approves_every_model_over_its_limit(project: Path) -> None:
+    _edit(
+        project, "models/notes.yml", "    extraction:\n",
+        "    extraction:\n      source_deletion_limit: {max_share: 0.1}\n",
+    )
+    model = (project / "models" / "notes.yml").read_text(encoding="utf-8")
+    (project / "models" / "copies.yml").write_text(
+        model.replace("name: notes", "name: copies"), encoding="utf-8"
+    )
+    _result(project, *_BUILD, "--select", "notes copies", exit_code=0)
+    (project / "data" / "docs" / "d1.json").unlink()
+
+    selected = ("--select", "notes copies")
+    metadata = _result(project, *_BUILD, *selected, exit_code=1)["metadata"]
+
+    assert metadata["outcome"] == "needs_approval"
+    assert metadata["error"]["code"] == "source_deletion_refused"
+    action = metadata["error"]["action"]
+    options = action[action.index("--approve-source-deletions"):].split()
+    assert len(options) == 4
+    approved = _invoke(project, "build", *selected, *options)
     assert approved.exit_code == 0, approved.output
 
 

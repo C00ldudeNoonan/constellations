@@ -7,7 +7,7 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,7 +62,8 @@ from .execution import ml as _ml_execution
 from .execution import search as _search_execution
 from .execution import transform as _transform_execution
 from .execution import usage as _usage_execution
-from .execution.deletion_guard import is_valid_approval
+from .execution.contracts import SourceDeletionRefused, SourceRootUnavailable
+from .execution.deletion_guard import is_valid_approval, refused_source_deletions
 from .logging_setup import REPORTER_ECHO_EXTRA
 from .manifest import (
     TARGET_MANIFESTS_DIRNAME,
@@ -91,7 +92,7 @@ from .read_filters import parse_read_filters
 from .reprocess_guard import format_refusals, guard_reprocess
 from .run_events import RUN_EVENTS_DIRNAME, clean_run_events, new_invocation_id
 from .search_groups import model_partition_predicates
-from .sources import SourceError, get_document_source
+from .sources import DocumentRef, SourceError, SourceRootError, get_document_source
 from .star_map import STAR_MAP_DIRNAME, clean_star_maps
 from .versioning import compute_model_code_version
 from .vocabulary_sources import has_warehouse_vocabularies, resolve_warehouse_vocabularies
@@ -203,14 +204,15 @@ def _validate_deletion_approvals(
     guarded = {
         model.name
         for model in models
-        if model.extraction is not None and model.extraction.on_source_deletion == "guard"
+        if model.extraction is not None and model.extraction.takes_deletion_approval
     }
     if not isinstance(approvals, Mapping) or any(
         not isinstance(name, str) or name not in guarded or not is_valid_approval(token)
         for name, token in approvals.items()
     ):
         raise RunError(
-            "Invalid source deletion approval; expected a guarded model and SHA-256 token."
+            "Invalid source deletion approval; expected a model with on_source_deletion: "
+            "guard or a source_deletion_limit, and its SHA-256 token."
         )
 
 
@@ -502,8 +504,18 @@ def run_project(
             project_dir,
             source_filter=source_filter,
             warehouse=resolved.warehouse,
+            extracted=extracted_sources([models_by_name[name] for name in selected]),
         )
         log.info("connected to %s warehouse", resolved.warehouse.type)
+        if not subset_run:
+            _enforce_source_deletion_limits(
+                [models_by_name[name] for name in selected],
+                project=project,
+                adapter=adapter,
+                resolved=resolved,
+                source_docs=source_docs,
+                approvals=deletion_approvals or {},
+            )
         # Both pre-run guards count reprocessing of published rows. New-only
         # skips those keys, and the run budget still governs provider calls.
         if not new_only:
@@ -747,8 +759,18 @@ def build_project(
             project_dir,
             source_filter=source_filter,
             warehouse=resolved.warehouse,
+            extracted=extracted_sources([models_by_name[name] for name in selected]),
         )
         log.info("connected to %s warehouse", resolved.warehouse.type)
+        if not subset_run:
+            _enforce_source_deletion_limits(
+                [models_by_name[name] for name in selected],
+                project=project,
+                adapter=adapter,
+                resolved=resolved,
+                source_docs=source_docs,
+                approvals=deletion_approvals or {},
+            )
         _enforce_spend_guards(
             selected,
             models_by_name=models_by_name,
@@ -974,7 +996,12 @@ def _discover_sources(
     *,
     source_filter: Sequence[str] = (),
     warehouse: WarehouseConfig | None = None,
+    extracted: Collection[str],
 ) -> dict[str, DiscoveredSource]:
+    """List every source in `sources`. A missing root stops the run when one of
+    `extracted`, the sources a selected model extracts from, has it; for one
+    that is only an ancestor of the selection it is a warning, because nothing
+    in this run reads the source or deletes by it (issue #1105)."""
     out: dict[str, DiscoveredSource] = {}
     reporter = get_reporter()
     for source in sources:
@@ -985,6 +1012,13 @@ def _discover_sources(
             # Passed as a listing hint only — the filter below is what
             # actually decides the run's documents (issue #348).
             refs = backend.discover(source, project_dir, source_filter=source_filter)
+        except SourceRootError as e:
+            if source.name in extracted:
+                raise SourceRootUnavailable(
+                    f"{e} Nothing was changed.", code=e.code
+                ) from e
+            log.warning("%s No selected model extracts from it, so the run continues.", e)
+            refs = []
         except SourceError as e:
             raise RunError(str(e)) from e
         if source_filter:
@@ -1009,6 +1043,61 @@ def _discover_sources(
         reporter.source_discovered(source.name, len(refs))
         out[source.name] = DiscoveredSource(backend=backend, refs=refs)
     return out
+
+
+def extracted_sources(models: Sequence[ModelConfig]) -> set[str]:
+    """The sources `models` extract from: the ones whose listing decides what is
+    published and what is deleted."""
+    return {
+        parse_ref(model.source)
+        for model in models
+        if model.extraction is not None and model.source
+    }
+
+
+def model_documents(
+    models: Sequence[ModelConfig], source_docs: Mapping[str, DiscoveredSource]
+) -> dict[str, list[DocumentRef]]:
+    return {
+        model.name: source_docs[parse_ref(model.source)].refs for model in models if model.source
+    }
+
+
+def _enforce_source_deletion_limits(
+    selected: Sequence[ModelConfig],
+    *,
+    project: ProjectConfig,
+    adapter: WarehouseAdapter,
+    resolved: ResolvedProfile,
+    source_docs: Mapping[str, DiscoveredSource],
+    approvals: Mapping[str, str],
+) -> None:
+    """Stop before the first model runs if any extraction model would remove more
+    published documents than its `source_deletion_limit` (issue #1105).
+
+    Here and not only in the model's own run, because an earlier model may
+    already have published by then. Applies under `--full-refresh` too, which
+    replaces the table with whatever the source lists. The model's own run
+    asks again against the state it deletes from."""
+    limited = [
+        model
+        for model in selected
+        if model.extraction is not None and model.extraction.source_deletion_limit is not None
+    ]
+    refusals = refused_source_deletions(
+        limited,
+        project=project.name,
+        target=resolved.target_name,
+        adapter=adapter,
+        documents=model_documents(limited, source_docs),
+        approvals=approvals,
+    )
+    if refusals:
+        raise SourceDeletionRefused(
+            "Refusing to start; nothing was changed.\n"
+            + "\n".join(f"  {refusal}" for refusal in refusals),
+            approvals=[approval for refusal in refusals for approval in refusal.approvals],
+        )
 
 
 def _reject_conflicting_reprocess_flags(

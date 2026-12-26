@@ -1217,8 +1217,9 @@ def plan(
     Compares each selected model's code_version against the rows its
     published state records, names the downstream models a change reaches,
     and estimates the provider requests those rows imply -- and, when the
-    target keeps a run log, what they cost. Reads only stel's own state table
-    and run log: no source discovery, no provider call, no model table.
+    target keeps a run log, what they cost. Reads stel's own state table and
+    run log, and checks that each source is there; it lists a source only for
+    a model with a deletion limit or guard. No provider call, no model table.
     """
     from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
@@ -1226,7 +1227,13 @@ def plan(
     from .cost_guard import project_cost
     from .dag import SelectionError
     from .pending import format_pending_table, pending_project, write_pending_artifact
-    from .plan import PlanError, format_plan_table, plan_project, write_plan_artifact
+    from .plan import (
+        PlanError,
+        format_plan_table,
+        format_source_refusals,
+        plan_project,
+        write_plan_artifact,
+    )
     from .reprocess_guard import guard_reprocess
     session = result_session(ctx)
     project_dir: Path = ctx.obj["project_dir"]
@@ -1287,11 +1294,16 @@ def plan(
     write_plan_artifact(project_dir, payload)
     session.finish(payload, exit_code=0)
     if json_output:
+        # stdout is the payload's; the refusal is still worth seeing.
+        for line in format_source_refusals(result):
+            click.echo(line, err=True)
         return
     if not result.models:
         click.echo("No models selected.")
         return
     for line in format_plan_table(result):
+        click.echo(line)
+    for line in format_source_refusals(result):
         click.echo(line)
     refusals = guard_reprocess(result.models, reprocess_all=reprocess_all)
     if refusals:

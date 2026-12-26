@@ -602,8 +602,9 @@ declaration. Configuration failures exit 2.
   model. Most useful for PDF / LLM / HTML (I/O- or API-bound). The LLM cache
   is lock-serialized so threading is safe.
 - `--approve-source-deletions MODEL=FINGERPRINT` approves one reviewed source
-  snapshot for a guarded incremental extraction model. It can be repeated for
-  distinct models; see [guarding source deletions](#guarding-source-deletions).
+  snapshot for an incremental extraction model with a guard or a deletion limit.
+  It can be repeated for distinct models; see [when source documents
+  disappear](#when-source-documents-disappear).
 - `--select` / `--exclude` limit source discovery as well as model execution;
   an unrelated GCS branch is never listed or authenticated.
 - `--source-filter GLOB` (repeatable) on `run`/`build` scopes a run to the
@@ -642,11 +643,101 @@ declaration. Configuration failures exit 2.
   on the warehouse's comparison semantics for string literals against that
   type, so prefer string partition keys.
 
+## When source documents disappear
+
+An unfiltered `stel run` or `stel build` removes the published documents its
+source no longer lists. Their chunks, embeddings and index entries go with them.
+Three settings decide how much can go without a person saying so:
+
+| On the extraction model | A run that would remove documents |
+| --- | --- |
+| nothing (the default, `on_source_deletion: delete`) | removes them, however many |
+| `source_deletion_limit:` | removes them up to the limit, and is refused over it |
+| `on_source_deletion: guard` | is refused until each removal is approved |
+
+**A missing source is an error under all three.** If the folder is not there
+(its drive is not mounted, or it was renamed), the run stops before its first
+model, changes nothing and exits 1. A folder that is really a file, or that
+cannot be read, is refused the same way. This includes a first run, so create
+the folder, or run `stel seed`, before the first `stel run`. Only sources that a
+selected model extracts from are required.
+
+**An empty folder is not a missing one.** A folder that is there and holds
+nothing matching `file_pattern` lists no documents, so everything published from
+it is removed, with a warning. That is how to remove a whole source on purpose:
+empty the folder, keep it, and run. git does not keep an empty folder; commit a
+file that `file_pattern` does not match, such as `.gitkeep`. It is also a
+remaining risk: on Linux and macOS an unmounted drive often leaves an empty
+folder behind. A `source_deletion_limit` covers that case, and a renamed
+subfolder or a changed `file_pattern`, which also look like deletions.
+
+What counts as missing, by source:
+
+| Source | Refused as missing or unreadable | Read as empty |
+| --- | --- | --- |
+| Local folder | not there, a file, or unreadable, in whole or in part | there, with nothing that matches |
+| `gs://bucket/prefix` | no such bucket, no access, or **no object at all under the prefix** | the prefix holds an object, even just its own `prefix/` folder object, and none match |
+| `gs://bucket` | no such bucket, or no access | the bucket is empty, or nothing matches |
+| `gdrive://` | the folder is gone, not shared, in the trash, or not a folder | there, with nothing that matches |
+| `warehouse://` (tables, views, object tables) | no such relation, or it cannot be read | the relation has no rows |
+
+GCS has no folders, so it cannot say whether a prefix is empty or was never
+there. stel takes it as missing, because the other answer deletes. For a prefix
+that is empty on purpose, create the folder object ("Create folder" in the
+console). A `--source-filter` run deletes nothing, so one that lists no object
+is not refused.
+
+`stel plan` reports the same refusals, without changing its exit code; with
+`--json` they go to stderr. `stel plan --pending` reads no source, and reports an
+extraction model as `unsupported`. Under `run --watch`, a refused re-run prints
+the error, changes nothing and keeps watching. An embedded dbt build raises.
+
+### Limiting source deletions
+
+```yaml
+source: ref('my_documents')
+extraction:
+  backend: json
+  source_deletion_limit:
+    max_documents: 50   # and/or
+    max_share: 0.1      # of the model's published documents
+materialization: incremental
+```
+
+Off unless you set it. It counts **documents**, not rows or chunks: the ones
+this model has published that its source no longer lists. A run that removes
+exactly the limit goes ahead, and one more is refused. With both set, going over
+either refuses. `max_documents` is a whole number from 1, and `max_share` is
+between 0 and 1.
+
+The limit is per model and per run. All selected models are checked before the
+first one runs, so a refusal leaves every table and index as it was. The error
+names each model over its limit, with the counts and an approval. If the source
+is incomplete, restore it and run again. If the removal is right, review it and
+approve it:
+
+```bash
+stel build --approve-source-deletions my_model=FINGERPRINT
+```
+
+This is the approval described under [guarding source
+deletions](#guarding-source-deletions), with the same binding: it covers one
+exact listing against one exact published state, and the deletion checks that
+state again in its own transaction, which needs DuckDB, MotherDuck or BigQuery.
+An approval that does not match is refused even when the removal is under the
+limit.
+
+`--full-refresh` is checked too, and cannot be approved: approve on an ordinary
+run first, then refresh. Runs with `--source-filter`, `--read-filter` or
+`--new-only` delete nothing and are not checked. The limit does not see slow
+loss: ten runs that each remove 9% all pass a `max_share` of 0.1. It requires
+`materialization: incremental`; a `full` model is still protected from a missing
+source. Embedded dbt builds refuse a model that sets it, because stel keeps no
+record there of what was published. Changing the limit reprocesses nothing.
+
 ## Guarding source deletions
 
-Incremental extraction normally removes previously published documents absent
-from the next source listing. An incomplete listing can therefore remove valid
-data. To require an explicit review before those removals, opt in on the model:
+To require an explicit review before any removal, opt in on the model:
 
 ```yaml
 source: ref('my_documents')
@@ -656,7 +747,7 @@ extraction:
 materialization: incremental
 ```
 
-The default is `delete`, preserving existing behavior. With `guard`, an
+The default is `delete`. With `guard`, an
 unfiltered run refuses when previously published documents are absent, before
 deleting or extracting any documents for that model. The error gives the count
 and a fingerprint, not the document identifiers. Compare the source listing
@@ -890,10 +981,11 @@ that costs: for every selected model, whether its `code_version` still matches
 the rows its published state records, how many rows the next run would
 reprocess, which downstream models the change reaches, roughly how many
 provider requests that implies, and — when the target keeps a run log — what
-those rows cost. It reads stel's own state table and run log, lists the
-warehouse's tables, and nothing else — no source discovery, no provider call,
-no model table's rows — so it is safe to run against production before a
-change is.
+those rows cost. It reads stel's own state table and run log, and lists the
+warehouse's tables. It checks that each selected source is there, and lists a
+source only for a model with a [deletion limit or
+guard](#when-source-documents-disappear). It makes no provider call and reads no
+model table's rows, so it is safe to run against production before a change is.
 
 ```
 $ stel plan --select 'document_registry+'   # the rag_chunks_pipeline example, after changing chunk_size
@@ -2680,6 +2772,9 @@ prefix and then discarding the rest. Only whole segments qualify: `AMAT*` does
 not narrow (it would exclude `AMATX/…`, which the glob matches), and a glob
 beginning with a wildcard narrows nothing. Document identity is unaffected —
 the source-relative path still carries the segment the listing prefix absorbed.
+
+**A prefix with no object at all is an error**, not an empty source; see [when
+source documents disappear](#when-source-documents-disappear).
 
 Incremental identity comes from the object listing (md5 → crc32c →
 generation), so unchanged objects are skipped **without downloading
@@ -8697,7 +8792,7 @@ Every payload's `metadata` has:
 
 | `outcome` | Codes |
 |---|---|
-| `failed` | `model_failed`, `test_failed`, `model_skipped`, `command_refused`, `warehouse_error`, `duckdb_connect_failed`, `motherduck_connect_failed`, `bigquery_writer_claim_retained`, `credential_not_set`, `artifact_write_failed`, `internal_error` |
+| `failed` | `model_failed`, `test_failed`, `model_skipped`, `command_refused`, `source_root_missing`, `source_root_not_a_folder`, `source_root_unreadable`, `warehouse_error`, `duckdb_connect_failed`, `motherduck_connect_failed`, `bigquery_writer_claim_retained`, `credential_not_set`, `artifact_write_failed`, `internal_error` |
 | `busy` | `duckdb_warehouse_locked`, `bigquery_writer_claimed` |
 | `needs_approval` | `source_deletion_refused`, `guarded_full_refresh`, `reprocess_refused`, `cost_refused` |
 | `interrupted` | `interrupted`, or `bigquery_writer_claim_retained` when the signal left the writer claim in place |
@@ -8707,7 +8802,12 @@ Every payload's `metadata` has:
 provider error marked retryable, a search index another process holds, or `busy`.
 When several models failed it is true only if that holds for all of them. stel says
 false when it does not know. `error.action` says what a person should do; for a
-refused source deletion it holds the approval option and its token.
+refused source deletion it holds the approval option and its token, one for each
+model that refused.
+
+`plan` reports `success` when it could make a plan, also when a run of it would be
+refused. What a run would refuse over a source is printed to stderr and is not in
+the payload; `build` gives it as `source_deletion_refused` or a `source_root_…` code.
 
 Each row of a `run` or `build` result also has:
 

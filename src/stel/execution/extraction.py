@@ -55,14 +55,13 @@ from ..providers import InferenceProvider, get_inference_provider
 from ..sources import DocumentRef, DocumentSource
 from ..versioning import compute_model_code_version
 from .contracts import (
-    ApprovalRequiredError,
     ModelRunResult,
     RunError,
     state_for_skipping,
     update_filter_for_publish,
 )
 from .cost import budget_cost_estimator, estimate_cost
-from .deletion_guard import approval_matches, deletion_approval_token
+from .deletion_guard import DeletionReview, review_source_deletions
 from .errors import artifact_error_text
 from .typecast import TypeCastError, cast_declared_columns, frame_from_rows
 from .values import scalarize
@@ -411,6 +410,44 @@ def _guard_extraction_baseline(
         )
 
 
+def _delete_removed(
+    adapter: WarehouseAdapter,
+    model_name: str,
+    *,
+    removed: list[str],
+    state_scope: StateScope,
+    reviewed_state: dict[str, StateValue] | None,
+) -> None:
+    """Delete removed documents' rows and state together. `reviewed_state` is
+    the state an approval was bound to; the adapter deletes only while it holds."""
+    if reviewed_state is not None:
+        try:
+            adapter.delete_guarded_extraction_rows(
+                model_name,
+                keys=removed,
+                state_scope=state_scope,
+                expected_state=reviewed_state,
+            )
+        except Exception:
+            # Native adapter errors may contain SQL or source values.
+            raise RunError(
+                f"Extraction model '{model_name}' could not verify the "
+                "approved deletion; inspect the target and state before retrying."
+            ) from None
+        return
+    try:
+        adapter.delete_rows_and_state(
+            model_name,
+            key_col="document_id",
+            keys=removed,
+            state_scope=state_scope,
+        )
+    except AdapterError as e:
+        # RunError so `build` fails this model and blocks its
+        # descendants instead of aborting the invocation (#923).
+        raise RunError(str(e)) from e
+
+
 def run_extraction_model(
     *,
     model: ModelConfig,
@@ -545,6 +582,24 @@ def run_extraction_model(
     existing_tables = set(adapter.list_tables()) if is_incremental else set()
     if is_incremental and model.extraction.on_source_deletion == "guard":
         _guard_extraction_baseline(adapter, model.name, processed_state, existing_tables)
+    # A subset run (`--source-filter`) only discovered a slice of the source, so
+    # "absent from this run" does NOT mean "removed upstream" — every other
+    # partition's document would look removed. Skip the delete pass entirely:
+    # a filtered run is additive/upsert-only, and removed-document reconciliation
+    # is the job of a periodic full (unfiltered) run (#266).
+    #
+    # Reviewed before the state of a missing target is cleared below, so a
+    # refusal leaves that state as it was.
+    review = DeletionReview(removed=(), approved=False)
+    if is_incremental and not subset_run:
+        review = review_source_deletions(
+            model,
+            project=project.name,
+            target=resolved.target_name,
+            state=processed_state,
+            documents=docs,
+            approval=deletion_approval,
+        )
     # State describing a target that is gone, the rule the other incremental
     # kinds already apply (issue #859): trusting it would skip every document
     # and publish nothing. Dropping a table does this, and so does moving a
@@ -569,65 +624,17 @@ def run_extraction_model(
                 continue
         docs_to_process.append(doc)
 
-    deleted = 0
-    # A subset run (`--source-filter`) only discovered a slice of the source, so
-    # "absent from this run" does NOT mean "removed upstream" — every other
-    # partition's document would look removed. Skip the delete pass entirely:
-    # a filtered run is additive/upsert-only, and removed-document reconciliation
-    # is the job of a periodic full (unfiltered) run (#266).
-    if is_incremental and not subset_run:
-        current_ids = {doc.document_id for doc in docs}
-        removed = [doc_id for doc_id in processed_state if doc_id not in current_ids]
-        if removed:
-            if model.extraction.on_source_deletion == "guard":
-                token = deletion_approval_token(
-                    project=project.name,
-                    target=resolved.target_name,
-                    model=model.name,
-                    state=processed_state,
-                    documents=docs,
-                )
-                if not approval_matches(token, deletion_approval):
-                    raise ApprovalRequiredError(
-                        f"Extraction model '{model.name}' refused source deletion: "
-                        f"{len(removed)} previously published document(s) are absent. "
-                        f"Review the deletion set, then approve snapshot {token}.",
-                        code="source_deletion_refused",
-                        action=(
-                            "Check that the missing documents were meant to go. To delete "
-                            "their rows, a person runs once with "
-                            f"--approve-source-deletions {model.name}={token}."
-                        ),
-                    )
-            if model.extraction.on_source_deletion == "guard":
-                try:
-                    adapter.delete_guarded_extraction_rows(
-                        model.name,
-                        keys=removed,
-                        state_scope=state_scope,
-                        expected_state=processed_state,
-                    )
-                except Exception:
-                    # Native adapter errors may contain SQL or source values.
-                    raise RunError(
-                        f"Extraction model '{model.name}' could not verify the "
-                        "approved deletion; inspect the target and state before retrying."
-                    ) from None
-            else:
-                try:
-                    adapter.delete_rows_and_state(
-                        model.name,
-                        key_col="document_id",
-                        keys=removed,
-                        state_scope=state_scope,
-                    )
-                except AdapterError as e:
-                    # RunError so `build` fails this model and blocks its
-                    # descendants instead of aborting the invocation (#923).
-                    raise RunError(str(e)) from e
-            deleted = len(removed)
-        elif deletion_approval is not None:
-            raise RunError(f"Extraction model '{model.name}' has no source deletions to approve.")
+    # With no target the rows are already gone and the state was cleared above.
+    removed = [key for key in review.removed if key in processed_state]
+    if removed:
+        _delete_removed(
+            adapter,
+            model.name,
+            removed=removed,
+            state_scope=state_scope,
+            reviewed_state=processed_state if review.approved else None,
+        )
+    deleted = len(removed)
 
     skipped = len(docs) - len(docs_to_process)
     total_docs = len(docs_to_process)

@@ -69,7 +69,10 @@ stel test
 `stel run` reads only the notes whose content changed since the last run, and
 re-embeds and republishes only their passages. Edit one note in a folder of a
 thousand and one note is processed. A deleted note's passages leave the index
-on the next run. `stel plan` says what a run would reprocess before it does
+on the next run. If the whole folder is missing, because its drive is not
+mounted or it was renamed, `stel run` stops with an error and deletes nothing.
+To cap how many notes one run may remove, set `source_deletion_limit` on
+`raw_notes`. `stel plan` says what a run would reprocess before it does
 anything, and `stel test` runs the checks each model declares.
 
 Stop the MCP server before you run. Once the server below has answered a

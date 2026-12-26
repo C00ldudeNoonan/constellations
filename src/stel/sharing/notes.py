@@ -16,7 +16,7 @@ from pathlib import Path
 from ..config.source import SourceConfig
 from ..hashing import canonical_fingerprint
 from ..paths import resolve_within_project
-from ..sources import DocumentRef, LocalDocumentSource
+from ..sources import DocumentRef, LocalDocumentSource, SourceRootError, SourceRootProblem
 
 _SUFFIXES = (".md", ".markdown", ".txt")
 _TITLE_HEADING = re.compile(r"^# (.+)$", re.MULTILINE)
@@ -75,11 +75,18 @@ def note_id_for(path: Path, sources: Sequence[SourceConfig], project_dir: Path) 
 def discover_notes(
     sources: Sequence[SourceConfig], project_dir: Path
 ) -> dict[NoteId, DocumentRef]:
-    return {
-        NoteId(ref.source_name, ref.relative_path): ref
-        for source in _local(sources)
-        for ref in LocalDocumentSource().discover(source, project_dir)
-    }
+    """Every note in the project's local sources. A source whose folder is not
+    there has none: a share names one note, and deletes nothing by absence."""
+    notes: dict[NoteId, DocumentRef] = {}
+    for source in _local(sources):
+        try:
+            refs = LocalDocumentSource().discover(source, project_dir)
+        except SourceRootError as error:
+            if error.problem is not SourceRootProblem.MISSING:
+                raise
+            continue
+        notes.update({NoteId(ref.source_name, ref.relative_path): ref for ref in refs})
+    return notes
 
 
 def read_note(note_id: NoteId, ref: DocumentRef, *, title: str | None) -> Note:

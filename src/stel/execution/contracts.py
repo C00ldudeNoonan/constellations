@@ -36,6 +36,23 @@ class RunError(Exception):
         self.progress: dict[str, int] = progress or {}
 
 
+class SourceRootUnavailable(RunError):
+    """A source's folder, prefix or table is missing or unreadable, so the run
+    stopped before its first model (issue #1105). `code` is stable, one of
+    `sources.SourceRootProblem`; the message is not."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class SourceDeletionRefused(RunError):
+    """A model would remove more published documents than it may without a
+    person's approval. `code` is stable; the message is not."""
+
+    code = "source_deletion_refused"
+
+
 @dataclass
 class ModelRunResult:
     model_name: str

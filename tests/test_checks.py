@@ -326,6 +326,7 @@ def test_model_without_tests_does_not_require_a_relation(
 def test_zero_match_model_creates_testable_typed_relation(
     fresh_project: Path,
 ) -> None:
+    (fresh_project / "data" / "invoices").mkdir(parents=True)
     run_result = run_project(fresh_project, select="raw_invoices")
     assert run_result[0].rows_written == 0
     assert run_result[0].warnings == {

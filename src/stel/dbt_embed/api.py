@@ -17,7 +17,7 @@ from ..compiler import validate_project_contract
 from ..config import load_project
 from ..dag import ProjectDAG
 from ..profile import apply_source_path_overrides, resolve_profile
-from ..runner import _discover_sources, _run_model
+from ..runner import RunError, _discover_sources, _run_model, extracted_sources
 from ..vocabulary_sources import require_resolved_vocabularies
 from .adapter import CaptureAdapter
 
@@ -65,10 +65,18 @@ def materialize(
     # embedded build scans the same dev/prod roots the standalone runner would.
     sources = apply_source_path_overrides(sources, resolved)
 
+    extraction = models_by_name[model].extraction
+    if extraction is not None and extraction.source_deletion_limit is not None:
+        raise RunError(
+            f"Extraction model '{model}' sets source_deletion_limit, which embedded mode "
+            "cannot check: dbt owns the table and stel keeps no record of what it published."
+        )
+
     required_sources = set(dag.required_sources([model]))
     source_docs = _discover_sources(
         [source for source in sources if source.name in required_sources],
         project_path,
+        extracted=extracted_sources([models_by_name[model]]),
     )
 
     with CaptureAdapter(

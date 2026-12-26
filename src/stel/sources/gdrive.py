@@ -46,7 +46,14 @@ from typing import Any, Protocol
 from ..config.loader import ConfigError
 from ..config.source import SourceConfig
 from ..versioning import compute_document_id
-from .base import DocumentRef, DocumentSource, SourceError, SourceScan
+from .base import (
+    DocumentRef,
+    DocumentSource,
+    SourceError,
+    SourceRootError,
+    SourceRootProblem,
+    SourceScan,
+)
 from .gcs import _static_filter_prefixes
 
 log = logging.getLogger(__name__)
@@ -77,7 +84,7 @@ _LOGIN_HINT = (
 _LIST_FIELDS = (
     "nextPageToken,files(id,name,mimeType,modifiedTime,md5Checksum,size,version)"
 )
-_GET_FIELDS = "id,name,mimeType,modifiedTime,md5Checksum,size,version"
+_GET_FIELDS = "id,name,mimeType,modifiedTime,md5Checksum,size,version,trashed"
 _PAGE_SIZE = 1000
 _SCAN_CEILING_MULTIPLIER = 10
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -330,6 +337,9 @@ class GoogleDriveDocumentSource(DocumentSource):
         static_prefixes = _static_filter_prefixes(source_filter)
         scan_ceiling = source.max_objects * _SCAN_CEILING_MULTIPLIER
         log.info("Source '%s': walking Google Drive folder %s", source.name, root_id)
+        # Drive lists a folder in the trash as empty, so the listing alone
+        # cannot say whether the folder is still there.
+        self.check_root(source, project_dir)
         listed: list[_Listed] = []
         skipped_native = 0
         seen_paths: dict[str, str] = {}
@@ -415,6 +425,35 @@ class GoogleDriveDocumentSource(DocumentSource):
                 )
             )
         return refs
+
+    def check_root(self, source: SourceConfig, project_dir: Path) -> None:
+        root_id = parse_gdrive_path(source.path)
+        try:
+            root = self._get_api(source.project).get_file(root_id)
+        except DriveApiError as error:
+            problem = {
+                403: SourceRootProblem.UNREADABLE,
+                404: SourceRootProblem.MISSING,
+            }.get(error.status or 0)
+            if problem is None:
+                raise
+            raise SourceRootError(
+                f"Source '{source.name}': Google Drive folder {root_id} does not "
+                f"exist or is not shared with these credentials: {error}",
+                problem=problem,
+            ) from error
+        if root.get("trashed"):
+            raise SourceRootError(
+                f"Source '{source.name}': Google Drive folder {root_id} is in the "
+                "trash. Restore it, or point `path:` at another folder.",
+                problem=SourceRootProblem.MISSING,
+            )
+        if root.get("mimeType") != FOLDER_MIME:
+            raise SourceRootError(
+                f"Source '{source.name}': {root_id} is not a Google Drive folder. "
+                "`path:` names a folder; choose files with `file_pattern:`.",
+                problem=SourceRootProblem.NOT_A_FOLDER,
+            )
 
     def _verify_unchanged(self, api: DriveApi, ref: DocumentRef, meta: Mapping[str, Any]) -> None:
         """The generation-pin analogue: Drive cannot serve an old version by

@@ -70,6 +70,7 @@ from stel.adapters.bigquery import (
 )
 from stel.adapters.bigquery_writer import BigQueryWriterClaim
 from stel.adapters.duckdb import DuckDBAdapter
+from stel.adapters.errors import WarehouseBusyError, WriterClaimRetainedError
 from stel.adapters.serialized import SerializedAdapter
 from stel.cli import cli
 from stel.config.identifiers import LEGACY_SCHEMA_NAME
@@ -1254,8 +1255,10 @@ def test_writer_claim_retains_uncertain_jobs_and_requires_quiescent_recovery(fai
     assert error.value.__suppress_context__
     assert len(client.claims) == 1
     contender = _adapter(client)
-    with pytest.raises(AdapterError, match="claim unavailable"):
+    # A held claim is typed, so a command can report `busy` (issue #1104).
+    with pytest.raises(WarehouseBusyError, match="claim unavailable") as busy:
         contender.append_rows("docs", frame)
+    assert busy.value.code == "bigquery_writer_claimed"
     assert len(client.loads) == 1
     # An operator must stop the owner AND establish terminal jobs before
     # manually removing the claim. There is deliberately no timed steal API.
@@ -1279,6 +1282,8 @@ def test_writer_claim_never_deletes_another_owner_or_accepts_a_lost_acquisition(
         with _adapter(client).writer_claim():
             pytest.fail("an ambiguous acquisition authorized work")
     assert "sensitive-acquisition-response" not in str(error.value)
+    # A request that failed is not another writer: waiting would not help.
+    assert not isinstance(error.value, WarehouseBusyError)
     assert len(client.claims) == 1
     client = _FakeClient()
     owner = _adapter(client)
@@ -1507,7 +1512,7 @@ def test_interrupt_keeps_claim_when_job_never_finishes(monkeypatch: pytest.Monke
     client = _FakeClient()
     client.query_results.append(job)
     adapter = _adapter(client)
-    with interrupt_on_termination(), pytest.raises(AdapterError) as error:
+    with interrupt_on_termination(), pytest.raises(WriterClaimRetainedError) as error:
         with adapter.writer_claim():
             adapter.scalar("SELECT 1")
     assert job.cancel_calls == 1

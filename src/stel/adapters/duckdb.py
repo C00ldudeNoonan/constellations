@@ -66,6 +66,7 @@ from .base import (
 )
 from .base import STATE_TABLE as _STATE_TABLE
 from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
+from .errors import CodedAdapterError, WarehouseBusyError
 from .registry import register
 
 if TYPE_CHECKING:
@@ -105,7 +106,16 @@ def _connect_file(path: Path) -> duckdb.DuckDBPyConnection:
             str(error), path
         )
         cause = sanitized_adapter_cause(error)
-    raise AdapterError(_WAREHOUSE_LOCKED if locked else _WAREHOUSE_NOT_OPENED) from cause
+    if locked:
+        raise WarehouseBusyError(
+            _WAREHOUSE_LOCKED,
+            code="duckdb_warehouse_locked",
+            action=(
+                "Stop the process that has the warehouse file open, or wait for it to "
+                "finish, then run the same command again."
+            ),
+        ) from cause
+    raise CodedAdapterError(_WAREHOUSE_NOT_OPENED, code="duckdb_connect_failed") from cause
 
 
 _MOTHERDUCK_NOT_CONNECTED = (
@@ -137,7 +147,9 @@ def _connect_motherduck(config: DuckDBWarehouseConfig) -> duckdb.DuckDBPyConnect
         return duckdb.connect(str(config.path))
     except duckdb.Error as error:
         cause = sanitized_adapter_cause(error)
-    raise AdapterError(_MOTHERDUCK_NOT_CONNECTED) from cause
+    raise CodedAdapterError(
+        _MOTHERDUCK_NOT_CONNECTED, code="motherduck_connect_failed"
+    ) from cause
 
 
 _DUCKDB_INTEGER_TYPES = frozenset(

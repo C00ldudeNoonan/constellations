@@ -24,6 +24,7 @@ from .adapters import (
 )
 from .adapters.serialized import SerializedAdapter
 from .append_log import RUN_LOG_SCHEMA, run_log_rows, write_rows
+from .atomic_file import temporary_target
 from .budget import BudgetLedger
 from .checks import TestResult, run_model_tests, validate_test_requirements
 from .compiler import (
@@ -46,6 +47,8 @@ from .cost_guard import (
     project_cost,
 )
 from .dag import NodeKind, ProjectDAG, is_dbt_ref, parse_ref
+from .exception_chain import release_frames
+from .execution import ApprovalRequiredError
 from .execution import ModelRunResult as ModelRunResult
 from .execution import RunError as RunError
 from .execution import chunk as _chunk_execution
@@ -64,6 +67,7 @@ from .execution.deletion_guard import is_valid_approval, refused_source_deletion
 from .logging_setup import REPORTER_ECHO_EXTRA
 from .manifest import (
     TARGET_MANIFESTS_DIRNAME,
+    RunContext,
     capture_manifest,
     compute_modified_models,
     is_target_manifest_name,
@@ -170,9 +174,20 @@ def _preflight_inference(
 
 @dataclass
 class BuildResult:
+    """What a run has done so far. A caller that passes its own can still report
+    the finished models when the run ends by raising (ADR-0096)."""
+
     run_results: list[ModelRunResult] = field(default_factory=list)
     test_results: list[TestResult] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    #: Models whose tests ran, including those that declare none.
+    tested: set[str] = field(default_factory=set)
+    #: What each failed model of a build raised, without its traceback. A plain
+    #: run raises its failure instead, and must not also keep it here: this record
+    #: is in a frame of that traceback, so the two would keep the adapter alive.
+    failures: dict[str, RunError] = field(default_factory=dict)
+    #: None until the project and profile have loaded.
+    context: RunContext | None = None
 
 
 def _validate_deletion_approvals(
@@ -219,9 +234,24 @@ def _validate_guarded_full_refresh(
     if not guarded:
         return
     if "state:" in (select or "") or "state:" in (exclude or ""):
-        raise RunError("A guarded project cannot combine --full-refresh with state selectors.")
+        raise _guarded_full_refresh(
+            "A guarded project cannot combine --full-refresh with state selectors."
+        )
     if guarded.intersection(dag.select_models(select=select, exclude=exclude)):
-        raise RunError("A guarded extraction model cannot run with --full-refresh.")
+        raise _guarded_full_refresh(
+            "A guarded extraction model cannot run with --full-refresh."
+        )
+
+
+def _guarded_full_refresh(message: str) -> ApprovalRequiredError:
+    return ApprovalRequiredError(
+        message,
+        code="guarded_full_refresh",
+        action=(
+            "Run without --full-refresh. The guard then lists the deletions it needs "
+            "a person to approve."
+        ),
+    )
 
 
 def _validate_deletion_approval_selection(
@@ -258,8 +288,13 @@ def run_project(
     confirm_cost: CostConfirmation | None = None,
     persist_manifest: bool = False,
     invocation_id: str | None = None,
+    record: BuildResult | None = None,
 ) -> list[ModelRunResult]:
-    """Execute selected models; CLI callers also persist the captured manifest."""
+    """Execute selected models; CLI callers also persist the captured manifest.
+
+    `record`, when given, is filled as models finish, including the row of the
+    model whose failure ends the run."""
+    record = BuildResult() if record is None else record
     if new_only and (full_refresh or reprocess_all or deletion_approvals):
         raise RunError(
             "--new-only cannot be combined with --full-refresh, --reprocess-all, "
@@ -301,6 +336,7 @@ def run_project(
     resolved = resolve_profile(
         project, project_dir, target=target, profiles_dir=profiles_dir
     )
+    record.context = RunContext(project, sources, models, resolved)
     inference_checked = _preflight_inference(
         models, dag, project, project_dir, resolved, state, select, exclude
     )
@@ -423,6 +459,25 @@ def run_project(
     run_budget = _run_budget_ledger(resolved)
 
     def _run(name: str, adapter: WarehouseAdapter) -> ModelRunResult:
+        model_started_at = datetime.now(UTC).isoformat()
+        model_start = time.monotonic()
+        try:
+            result = _dispatch(name, adapter)
+        except RunError as e:
+            e.model_name = name
+            record.run_results.append(
+                _failed_model_result(
+                    models_by_name[name],
+                    e,
+                    started_at=model_started_at,
+                    duration_seconds=round(time.monotonic() - model_start, 3),
+                )
+            )
+            raise
+        record.run_results.append(result)
+        return result
+
+    def _dispatch(name: str, adapter: WarehouseAdapter) -> ModelRunResult:
         return _run_model(
             model=models_by_name[name],
             models_by_name=models_by_name,
@@ -490,6 +545,8 @@ def run_project(
             results_by_name = _run_sequentially(dag, selected, adapter, _run, _skip)
 
         results = [results_by_name[name] for name in selected if name in results_by_name]
+        # Parallel models finish in any order; the report keeps the DAG's.
+        record.run_results[:] = results
         # Written inside the adapter context, after the models it describes:
         # best-effort by contract, so a log failure never turns a successful
         # run into a failed one (issue #306).
@@ -538,11 +595,15 @@ def build_project(
     confirm_cost: CostConfirmation | None = None,
     persist_manifest: bool = False,
     invocation_id: str | None = None,
+    record: BuildResult | None = None,
 ) -> BuildResult:
     """Run + test each model in dependency order. A model whose run errors or
     whose tests hard-fail blocks all its descendants, which are reported as
     skipped (dbt `build` semantics). `persist_manifest` writes the configuration
-    captured before execution rather than reloading it after publication."""
+    captured before execution rather than reloading it after publication.
+
+    `record`, when given, is filled as models finish, and is what is returned."""
+    out = BuildResult() if record is None else record
     _reject_conflicting_reprocess_flags(
         full_refresh=full_refresh, reprocess_all=reprocess_all
     )
@@ -579,6 +640,7 @@ def build_project(
     resolved = resolve_profile(
         project, project_dir, target=target, profiles_dir=profiles_dir
     )
+    out.context = RunContext(project, sources, models, resolved)
     inference_checked = _preflight_inference(
         models, dag, project, project_dir, resolved, state, select, exclude
     )
@@ -687,7 +749,6 @@ def build_project(
         [model for model in models if model.name in set(selected)], resolved
     )
     run_budget = _run_budget_ledger(resolved)
-    out = BuildResult()
     blocked: set[str] = set()
     skipped_results: list[ModelRunResult] = []
 
@@ -758,6 +819,9 @@ def build_project(
                     read_predicates=read_predicates,
                 )
             except RunError as e:
+                e.model_name = name
+                release_frames(e)
+                out.failures[name] = e
                 failed = _failed_model_result(
                     model,
                     e,
@@ -797,6 +861,7 @@ def build_project(
                 )
             )
             out.test_results.extend(model_tests)
+            out.tested.add(name)
             if model_tests:
                 log.info(
                     "tested %s: %d passed, %d failed",
@@ -1030,7 +1095,8 @@ def _enforce_source_deletion_limits(
     if refusals:
         raise SourceDeletionRefused(
             "Refusing to start; nothing was changed.\n"
-            + "\n".join(f"  {refusal}" for refusal in refusals)
+            + "\n".join(f"  {refusal}" for refusal in refusals),
+            approvals=[approval for refusal in refusals for approval in refusal.approvals],
         )
 
 
@@ -1267,7 +1333,14 @@ def _enforce_reprocess_guard(
     )
     refusals = guard_reprocess(plans, reprocess_all=reprocess_all)
     if refusals:
-        raise RunError(format_refusals(refusals))
+        raise ApprovalRequiredError(
+            format_refusals(refusals),
+            code="reprocess_refused",
+            action=(
+                "Run `stel plan` to see what would be paid for again. To accept it, a "
+                "person runs once with --accept-reprocess."
+            ),
+        )
     log.info(
         "reprocess guard: %d guarded model(s) within their reprocess_limit",
         len(guarded),
@@ -1347,10 +1420,21 @@ def _enforce_cost_guard(
         log.info("cost guard: %s", projection.describe()[0])
         return
     if confirm_cost is None:
-        raise RunError(format_cost_refusal(projection, declined=False))
+        raise _cost_refused(format_cost_refusal(projection, declined=False))
     if not confirm_cost(projection):
-        raise RunError(format_cost_refusal(projection, declined=True))
+        raise _cost_refused(format_cost_refusal(projection, declined=True))
     log.info("cost guard: confirmed. %s", projection.describe()[0])
+
+
+def _cost_refused(message: str) -> ApprovalRequiredError:
+    return ApprovalRequiredError(
+        message,
+        code="cost_refused",
+        action=(
+            "Run `stel plan` to see the projected cost. To accept it, a person runs "
+            "once with --accept-cost."
+        ),
+    )
 
 
 def _single_data_parent(model: ModelConfig, dag: ProjectDAG) -> str | None:
@@ -1869,6 +1953,12 @@ def _model_kind_label(model: ModelConfig) -> str:
     return model.kind_label()
 
 
+_CLEANED_ARTIFACTS = ("manifest.json", "run_results.json", "plan.json", "sources.yml")
+# What `atomic_file` replaces in target/, whose temporary file a killed command
+# can leave behind.
+_REPLACED_ARTIFACTS = ("manifest.json", "run_results.json", "plan.json", "pending.json")
+
+
 def clean_project(
     project_dir: Path,
 ) -> str:
@@ -1933,7 +2023,12 @@ def clean_project(
     if not target_dir.is_dir():
         raise RunError(f"Configured target path is not a directory: {target_dir}")
 
-    for filename in ("manifest.json", "run_results.json", "plan.json", "sources.yml"):
+    leftovers = [
+        entry.name
+        for entry in target_dir.iterdir()
+        if temporary_target(entry.name) in _REPLACED_ARTIFACTS
+    ]
+    for filename in (*_CLEANED_ARTIFACTS, *leftovers):
         artifact = target_dir / filename
         if artifact.is_symlink():
             raise RunError(f"Refusing to clean symlinked artifact {artifact}.")
@@ -1986,7 +2081,8 @@ def _clean_target_manifests(target_dir: Path) -> None:
     if not manifests_dir.is_dir():
         return
     for entry in manifests_dir.iterdir():
-        if is_target_manifest_name(entry.name) and entry.is_file() and not entry.is_symlink():
+        name = temporary_target(entry.name) or entry.name
+        if is_target_manifest_name(name) and entry.is_file() and not entry.is_symlink():
             entry.unlink()
     try:
         manifests_dir.rmdir()

@@ -147,6 +147,7 @@ nav:
           - DuckDB-native search: reference/duckdb-native-search.md
           - MCP server: mcp-reference.md
       - Outputs:
+          - JSON results: reference/json-results.md
           - Artifacts: reference/artifacts.md
           - Append-only logs: reference/append-only-logs.md
           - Graph export: reference/graph-export.md

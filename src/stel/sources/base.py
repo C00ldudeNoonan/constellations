@@ -42,6 +42,9 @@ class SourceRootError(SourceError):
     Never reported as an empty listing: a run removes the published documents
     a listing leaves out, so "not there" read as "empty" deleted everything
     built from the source (issue #1105).
+
+    The message reaches a command's JSON result (ADR-0096): it names the source,
+    its path and an error's type or status, never a provider's own text.
     """
 
     def __init__(self, message: str, *, problem: SourceRootProblem) -> None:

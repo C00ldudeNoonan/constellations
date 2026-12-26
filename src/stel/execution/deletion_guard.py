@@ -114,7 +114,8 @@ def review_source_deletions(
         "If the source is incomplete, restore it and run again. If the removal is "
         f"intended, review the deletion set, then approve snapshot {token}: "
         f"`--approve-source-deletions {model.name}={token}`, on a run without "
-        "`--full-refresh` or a filter."
+        "`--full-refresh` or a filter.",
+        approvals=[f"{model.name}={token}"],
     )
 
 

@@ -329,7 +329,8 @@ using an operator-managed symlink.
 `stel clean` removes only known local artifacts under `target-path`
 (`manifest.json`, `run_results.json`, generated `sources.yml`, `docs/`, the
 `runs/*.jsonl` event files, the `star_map/` HTML and bundle pairs, and classic-ML
-`artifacts/`). It preserves configured warehouse/cache files and
+`artifacts/`), and the temporary copies of them that a killed command can leave.
+It preserves configured warehouse/cache files and
 unknown files, never calls an adapter-level database/schema/dataset reset,
 rejects project-root or source/model/transform overlap, and refuses symlinked
 paths. There is no `--force` option.
@@ -1154,7 +1155,8 @@ reports `upstream_missing`. The exit code is **3** when any model has pending
 rows and **0** when none do (1 is an error), so a sensor can branch without
 parsing. `--dry-run` reads nothing, so it exits 0 whatever is waiting, and
 `upstream_missing` and `unsupported` models are not pending; read the `status`
-in the JSON when that distinction matters. `--json` prints `target/pending.json` (`schema_version: 1`).
+in the JSON when that distinction matters. `--json` prints the payload of `target/pending.json`
+(`schema_version: 1`), and prints one on a failure too: see [JSON results](#json-results).
 `--dry-run` reads nothing and, on BigQuery, prints the warehouse's byte estimate for the pending report queries. DuckDB
 does not bill by bytes, so it reports null.
 
@@ -1418,7 +1420,9 @@ long streaming stage does not block other models (issue #923).
 
 `--json` is the machine path and goes quiet: the payload on stdout is the whole
 output, with no ledger on stderr. Add `-v` alongside it to get the log channel
-back while keeping stdout a single parseable payload.
+back while keeping stdout a single parseable payload. Anything a transform, or a
+program it starts, writes to stdout goes to stderr instead. [JSON results](#json-results)
+describes the payload, which is printed on a failure too.
 
 With `--source-filter`, the reported per-source count is the post-filter
 selected count, so it always reflects what is actually processed. For runs
@@ -8749,7 +8753,93 @@ once, at startup, and hands it out through the read-only
 [`get_sharing_policy`](mcp-reference.md#the-sharing-policy) tool. Restart the
 server to publish a change.
 
+## JSON results
+
+`stel build --json`, `stel run --json`, `stel plan --json` and `stel plan --pending
+--json` print exactly one JSON document to stdout however they end, unless the
+process is killed (ADR-0096). A bad option, a project that does not load, a locked
+warehouse and a signal all give one. Without `--json` nothing changes: the same
+text on stderr and the same exit codes. `run --watch` has no end to report and
+prints no result.
+
+An orchestrator should call `build`, which also tests, and read `metadata.outcome`
+rather than match text:
+
+| `outcome` | Exit | Meaning | Retry |
+|---|---|---|---|
+| `success` | 0 | Everything requested was built and passed. For `plan --pending`, no work | No |
+| `success` | 3 | `plan --pending` only: there is work | No |
+| `failed` | 1 | A model or test failed. Other rows may have published | Only if `error.retryable` |
+| `busy` | 1 | Another process holds the warehouse | Yes, a few times |
+| `needs_approval` | 1 | A deletion, reprocess or cost guard refused | Never; a person decides |
+| `interrupted` | 1 | Stopped by SIGINT or SIGTERM | When you want the work done |
+| `config_error` | 2 | The command line, project or profile is wrong | Never |
+
+No document, or one that does not parse, means the process was killed.
+
+Every payload's `metadata` has:
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | An integer per payload: `run_results` 2, `plan` 5, `pending` 1. Adding a field keeps it; removing or redefining one raises it |
+| `invocation_id` | For `run` and `build`, also on the run-event file and the warehouse run log |
+| `outcome` | One of the values above |
+| `error` | Null on success, otherwise `code`, `message`, `retryable` and `action` |
+
+`target` is null when the command ended before it read the profile.
+
+`error.code` is stable, and new codes can be added:
+
+| `outcome` | Codes |
+|---|---|
+| `failed` | `model_failed`, `test_failed`, `model_skipped`, `command_refused`, `source_root_missing`, `source_root_not_a_folder`, `source_root_unreadable`, `warehouse_error`, `duckdb_connect_failed`, `motherduck_connect_failed`, `bigquery_writer_claim_retained`, `credential_not_set`, `artifact_write_failed`, `internal_error` |
+| `busy` | `duckdb_warehouse_locked`, `bigquery_writer_claimed` |
+| `needs_approval` | `source_deletion_refused`, `guarded_full_refresh`, `reprocess_refused`, `cost_refused` |
+| `interrupted` | `interrupted`, or `bigquery_writer_claim_retained` when the signal left the writer claim in place |
+| `config_error` | `invalid_usage`, `invalid_project`, `invalid_profile`, `invalid_selection`, `missing_dependency`, `invalid_configuration` |
+
+`error.retryable` is true only when the kind of failure says that waiting helps: a
+provider error marked retryable, a search index another process holds, or `busy`.
+When several models failed it is true only if that holds for all of them. stel says
+false when it does not know. `error.action` says what a person should do; for a
+refused source deletion it holds the approval option and its token, one for each
+model that refused.
+
+`plan` reports `success` when it could make a plan, also when a run of it would be
+refused. What a run would refuse over a source is printed to stderr and is not in
+the payload; `build` gives it as `source_deletion_refused` or a `source_root_…` code.
+
+Each row of a `run` or `build` result also has:
+
+| Field | Meaning |
+|---|---|
+| `tests` | Every test with `name`, `column`, `status`, `severity` and `message`. `[]` when the model declares none, null when its tests did not run: `run` never runs them, and a skipped or failed model has none |
+| `dbt_source` | The `source` and `table` names `stel emit-dbt-sources` gives the model by default. Null for a search model |
+| `relation` | Where the table is, including a schema set by `relation_schemas`. Null for a search model |
+
+**What a result can contain.** `error` holds only text stel wrote. It names models
+and settings, never a credential, the name of an environment variable, document
+text or a provider's response. An error stel cannot vouch for is given by its type
+and the detail stays on stderr. Test messages leave out sample values and the text
+of exceptions; the terminal still shows them. Two things do carry project text:
+
+- **A row's `errors` pass on the text of an exception that your Python transform
+  raised.** Do not put document text or secrets in one, and do not copy `errors`
+  into a system that more people can read.
+- A custom Python test's returned message is that test's `message`.
+
+`target/run_results.json` holds the same payload as `run` and `build` print,
+including after a failure. Two cases leave the file as it was, because no run
+started: an option Click refuses, and a `stel_project.yml` that cannot be read in a
+project with its own `target-path`. Read stdout, not the file, when you started the
+command yourself.
+
 ## Artifacts
+
+`manifest.json`, `run_results.json`, `plan.json` and `pending.json` are replaced in
+one step, so a reader sees the old file or the new one. On Windows a program that
+keeps one open blocks that; stel retries for about two seconds, then fails with
+`artifact_write_failed`.
 
 `stel compile` writes the manifest; `run` and `build` write the manifest and
 run results under `target-path`:
@@ -8778,11 +8868,15 @@ run results under `target-path`:
   failed keeps its configured `kind`, its real duration and the counters it
   reached before failing (issue #623). The payload's `dbt_ml_version` names
   the release that produced it; new row keys such as these two are added
-  under that version, as `prompt_name`/`prompt_version` were, so a consumer
-  reads the keys it knows. LLM extraction models also carry
+  without a new `schema_version` (now 2), so a consumer
+  reads the keys it knows. `outcome` and `error` in the metadata, and `tests`
+  and `dbt_source` on each row, are described under [JSON results](#json-results). LLM extraction models also carry
   token accounting in `metrics` (API calls, cache hits, input/output/cache
   tokens, and `estimated_cost_usd` when the profile sets `pricing:`).
-  `run`/`build` also accept `--json` to print this payload to stdout.
+  `run`/`build` also accept `--json` to print this payload to stdout. The file
+  is removed when a `run` or `build` starts and written when it ends, also when
+  it fails, so it never holds an older result than the last command's. After a
+  killed command there is no file.
   `metadata.invocation_id` (additive, ALE-1007) is the id of the invocation
   that wrote it: the same id is on the run-event file's lines and in the
   warehouse run log's `invocation_id`, so the three can be joined. It is
@@ -8852,12 +8946,14 @@ run results under `target-path`:
   state rows it holds and how many carry a stale code version, the rows the
   next run would reprocess (with `reprocess_is_upper_bound` when an upstream
   change makes that a ceiling), the upstream models that caused it, and the
-  estimated provider calls. `schema_version: 5`. `--json` prints it.
+  estimated provider calls. `schema_version: 5`. `--json` prints it. A plan that
+  fails leaves the last successful one in place.
 - **`pending.json`** — written by `stel plan --pending`: per selected model,
   status (`pending`, `none`, `unsupported`, `upstream_missing`, `dry_run`),
   `new_rows`, `deleted_rows`, the partition span and oldest pending value,
   the first cluster column's distinct count, and the bytes estimate.
   `changed_rows` is null unless `--include-changed`. `schema_version: 1`. `--json` prints it.
+  A report that fails leaves the last successful one in place.
 - **`sources.yml`** — only when you call `emit-dbt-sources`, in dbt's `sources.yml` format.
 - **`docs/`** — static HTML site (`stel docs generate`) with project overview,
   Mermaid DAG, per-model pages. Serve locally with `stel docs serve`, which binds
@@ -9099,6 +9195,8 @@ src/stel/
 ├── adapters/              # warehouse adapters + adapter-owned incremental state
 ├── runner.py              # extract → materialize orchestration
 ├── manifest.py            # target/manifest.json + run_results.json
+├── command_result.py      # the one JSON result a command prints on every exit
+├── atomic_file.py         # replaces an artifact in one step
 ├── dbt_export.py          # target/sources.yml, for a dbt project
 ├── freshness.py           # source mtime check
 ├── backends/              # json, markdown, pdf, html, email, llm

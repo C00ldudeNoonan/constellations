@@ -52,9 +52,14 @@ def fresh_project(tmp_path: Path, example_project_dir: Path) -> Path:
 # dropped, renamed, or added without this test being updated on purpose.
 _EXPECTED_RESULT_ROW_KEYS = {f.name for f in fields(ModelRunResult)} | {
     "test_failures",
+    "tests",
     "relation",
+    "dbt_source",
 }
 _EXPECTED_METADATA_KEYS = {
+    "schema_version",
+    "outcome",
+    "error",
     "dbt_ml_version",
     "generated_at",
     "invocation",

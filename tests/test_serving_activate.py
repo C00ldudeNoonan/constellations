@@ -240,7 +240,8 @@ def test_activate_serves_a_complete_generation_whose_pointer_was_lost(tmp_path: 
     from stel.search import SearchError
 
     project = _write_project(tmp_path)
-    run_project(project, full_refresh=True)
+    published = run_project(project, full_refresh=True)[-1].data_version
+    assert published is not None
     ledger = _Ledger(project)
     before = ledger.status()
     assert before.status == STATUS_READY
@@ -283,6 +284,10 @@ def test_activate_serves_a_complete_generation_whose_pointer_was_lost(tmp_path: 
     results = run_project(project)
     assert results[-1].serving_resource is not None
     assert results[-1].serving_resource["status"] == "ready"
+    # The command changed what readers get, outside any build, so the next build
+    # reports a new version though it writes nothing (ADR-0096).
+    assert results[-1].rows_written == 0
+    assert results[-1].data_version not in (None, published)
     assert results[-1].rows_written == 0
     assert ledger.status().active_collection == generation
 

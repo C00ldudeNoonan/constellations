@@ -5386,6 +5386,7 @@ def test_integration_sync_watermark_round_trips_and_overwrites() -> None:
     the exact gap `state_generation` alone cannot close.
     """
     from stel.adapters import StateRecord, StateScope, SyncWatermark
+    from stel.adapters.data_version import mint_data_version, read_data_version
 
     dataset = "stel_it_" + os.urandom(3).hex()
     cfg = parse_warehouse_config(
@@ -5411,6 +5412,15 @@ def test_integration_sync_watermark_round_trips_and_overwrites() -> None:
             adapter.execute(f"INSERT INTO {adapter.table_ref('parent_model')} VALUES ('x', 1)")
             content = adapter.table_content_fingerprint("parent_model")
             assert content is not None and content.rows == 1
+
+            # Data versions (ADR-0096): one row a model, replaced each time.
+            assert read_data_version(adapter, "parent_model") is None
+            minted = [mint_data_version(adapter, "parent_model") for _ in range(2)]
+            assert minted[0] != minted[1]
+            assert read_data_version(adapter, "parent_model") == minted[1]
+            assert adapter.rows(
+                f"SELECT COUNT(*) FROM {adapter.table_ref('stel_data_version')}"
+            ) == [(1,)]
 
             # WHEN NOT MATCHED: first write for this (child, parent) pair.
             watermark = SyncWatermark(state=state, content=content)

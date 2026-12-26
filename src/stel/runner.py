@@ -63,6 +63,7 @@ from .execution import search as _search_execution
 from .execution import transform as _transform_execution
 from .execution import usage as _usage_execution
 from .execution.contracts import SourceDeletionRefused, SourceRootUnavailable
+from .execution.data_version import VersionedAdapter
 from .execution.deletion_guard import is_valid_approval, refused_source_deletions
 from .logging_setup import REPORTER_ECHO_EXTRA
 from .manifest import (
@@ -461,19 +462,21 @@ def run_project(
     def _run(name: str, adapter: WarehouseAdapter) -> ModelRunResult:
         model_started_at = datetime.now(UTC).isoformat()
         model_start = time.monotonic()
+        versioned = VersionedAdapter(adapter, name)
         try:
-            result = _dispatch(name, adapter)
+            result = _dispatch(name, cast(WarehouseAdapter, versioned))
         except RunError as e:
             e.model_name = name
-            record.run_results.append(
-                _failed_model_result(
-                    models_by_name[name],
-                    e,
-                    started_at=model_started_at,
-                    duration_seconds=round(time.monotonic() - model_start, 3),
-                )
+            failed = _failed_model_result(
+                models_by_name[name],
+                e,
+                started_at=model_started_at,
+                duration_seconds=round(time.monotonic() - model_start, 3),
             )
+            failed.data_version = versioned.reported_version(clean=False)
+            record.run_results.append(failed)
             raise
+        result.data_version = versioned.reported_version(clean=not result.errors)
         record.run_results.append(result)
         return result
 
@@ -800,6 +803,7 @@ def build_project(
             # model's own span, not the invocation's (issue #623).
             model_started_at = datetime.now(UTC).isoformat()
             model_start = time.monotonic()
+            versioned = VersionedAdapter(adapter, name)
             try:
                 result = _run_model(
                     model=model,
@@ -807,7 +811,7 @@ def build_project(
                     project=project,
                     project_dir=project_dir,
                     source_docs=source_docs,
-                    adapter=adapter,
+                    adapter=cast(WarehouseAdapter, versioned),
                     resolved=resolved,
                     full_refresh=full_refresh,
                     reprocess_all=reprocess_all,
@@ -828,6 +832,7 @@ def build_project(
                     started_at=model_started_at,
                     duration_seconds=round(time.monotonic() - model_start, 3),
                 )
+                failed.data_version = versioned.reported_version(clean=False)
                 out.run_results.append(failed)
                 # _run_model raised before reaching its own model_finished, so
                 # the ledger would skip this model entirely without this.
@@ -842,6 +847,7 @@ def build_project(
                 blocked |= dag.descendants(name)
                 continue
 
+            result.data_version = versioned.reported_version(clean=not result.errors)
             out.run_results.append(result)
             if result.errors:
                 blocked |= dag.descendants(name)

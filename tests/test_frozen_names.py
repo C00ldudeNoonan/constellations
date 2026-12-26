@@ -60,6 +60,7 @@ from stel.adapters.base import (
     WRITER_CLAIM_TABLE,
     staging_table_name,
 )
+from stel.adapters.data_version import DATA_VERSION_TABLE
 from stel.checks.schema import _failures_table_name
 from stel.classic_ml.artifacts import ARTIFACT_RUNTIME_VERSION_KEY
 from stel.config.identifiers import (
@@ -122,6 +123,13 @@ _FROZEN_LITERALS: tuple[tuple[str, object, object, str], ...] = (
         "name strands existing watermarks, which only costs a one-time missed "
         "skip per model -- but a collision with a name already in use would be "
         "a real, silent conflict",
+    ),
+    (
+        "adapters.data_version.DATA_VERSION_TABLE",
+        DATA_VERSION_TABLE,
+        "stel_data_version",
+        "holds the version an orchestrator last saw of each model (ADR-0096); a new "
+        "name makes every model look changed once, and list_tables() must hide it",
     ),
     (
         "adapters.base.LEGACY_STATE_TABLE",

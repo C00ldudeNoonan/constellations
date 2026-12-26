@@ -8816,6 +8816,30 @@ Each row of a `run` or `build` result also has:
 | `tests` | Every test with `name`, `column`, `status`, `severity` and `message`. `[]` when the model declares none, null when its tests did not run: `run` never runs them, and a skipped or failed model has none |
 | `dbt_source` | The `source` and `table` names `stel emit-dbt-sources` gives the model by default. Null for a search model |
 | `relation` | Where the table is, including a schema set by `relation_schemas`. Null for a search model |
+| `data_version` | An opaque string that differs from the last one you saw when stel may have changed the model's table or search index |
+
+**Refresh from `data_version`, not from `rows_written`.** Keep the value you last
+delivered and refresh when it differs. If one model publishes and a later one
+fails, the retry reports 0 rows for the first model, and its `data_version` still
+shows the change.
+
+- stel records a new version in the warehouse before a model's first write, and
+  never uses one twice. A run that is killed can report a change that did not
+  happen, and never hides one that did. If the version cannot be recorded, the
+  model fails and nothing is written.
+- It stays the same when a run finds nothing to do. It is new on every run for a
+  `full` model, an incremental SQL model and an `eval` model, which write each time,
+  even when the rows come out the same.
+- `stel serving activate` moves it too: the next build reports the change.
+- Null means unknown, so treat it as changed. A skipped model has none, nor does a
+  model that failed before it ever had a version.
+- A failed model can have a new version, because part of it may be published. Refresh
+  only from models that passed.
+- It covers what stel writes. An edit made to the table by hand does not move it, nor
+  does a run of a stel release that has no `data_version`.
+
+The versions are in `stel_data_version`, one row a model, beside `stel_state`. If
+that table is dropped, every model reports one change.
 
 **What a result can contain.** `error` holds only text stel wrote. It names models
 and settings, never a credential, the name of an environment variable, document
@@ -8869,8 +8893,8 @@ run results under `target-path`:
   reached before failing (issue #623). The payload's `dbt_ml_version` names
   the release that produced it; new row keys such as these two are added
   without a new `schema_version` (now 2), so a consumer
-  reads the keys it knows. `outcome` and `error` in the metadata, and `tests`
-  and `dbt_source` on each row, are described under [JSON results](#json-results). LLM extraction models also carry
+  reads the keys it knows. `outcome` and `error` in the metadata, and `tests`,
+  `dbt_source` and `data_version` on each row, are described under [JSON results](#json-results). LLM extraction models also carry
   token accounting in `metrics` (API calls, cache hits, input/output/cache
   tokens, and `estimated_cost_usd` when the profile sets `pricing:`).
   `run`/`build` also accept `--json` to print this payload to stdout. The file

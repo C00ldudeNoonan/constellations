@@ -66,6 +66,7 @@ from .base import (
 )
 from .base import STATE_TABLE as _STATE_TABLE
 from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
+from .data_version import DATA_VERSION_TABLE
 from .errors import CodedAdapterError, WarehouseBusyError
 from .registry import register
 
@@ -1969,6 +1970,9 @@ class DuckDBAdapter(WarehouseAdapter):
         if path.exists():
             path.unlink()
         return str(path)
+
+    def list_tables(self) -> list[str]:
+        return [name for name in super().list_tables() if name != DATA_VERSION_TABLE]
 
     def list_all_tables(self, schema: str | None = None) -> list[str]:
         rows = self.connection.execute(

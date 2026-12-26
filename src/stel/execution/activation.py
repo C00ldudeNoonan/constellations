@@ -57,6 +57,7 @@ from ..adapters import (
     WarehouseAdapter,
 )
 from ..adapters.base import RETRIEVAL_PUBLISH_STAGE
+from ..adapters.data_version import mint_data_version
 from ..config.model import ModelConfig
 from ..config.project import ProjectConfig
 from ..dag import parse_ref
@@ -377,6 +378,10 @@ def activate_search_generation(
                     "Retrieval collection failed post-publication row-count validation"
                 )
             active_generation = metadata.physical_generation
+        # Readers get other rows from here on, so the next build has to report a
+        # change (ADR-0096).
+        with adapter.writer_claim():
+            mint_data_version(adapter, model.name)
         coordinator.begin_state_swap(lease)
         _activate_generation(
             adapter,

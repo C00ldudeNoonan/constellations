@@ -14,12 +14,8 @@ import click
 import pytest
 
 from stel import atomic_file
-from stel.adapters import (
-    AdapterError,
-    WarehouseAdapter,
-    WarehouseBusyError,
-    WriterClaimRetainedError,
-)
+from stel.adapters import AdapterError, WarehouseAdapter
+from stel.adapters.errors import WarehouseBusyError, WriterClaimRetainedError
 from stel.atomic_file import ArtifactWriteError, replace_text, temporary_target
 from stel.checks import TestResult
 from stel.checks.schema import _apply_severity, _python

@@ -22,12 +22,8 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt, ValidationError
 
 from ..interrupts import check_interruption, defer_interrupts
-from .base import (
-    WRITER_CLAIM_TABLE,
-    AdapterError,
-    WarehouseBusyError,
-    WriterClaimRetainedError,
-)
+from .base import WRITER_CLAIM_TABLE, AdapterError
+from .errors import WarehouseBusyError, WriterClaimRetainedError
 
 _OWNER_LABEL = "stel_writer"
 _RECOVERY_LABEL = "stel_recovery"

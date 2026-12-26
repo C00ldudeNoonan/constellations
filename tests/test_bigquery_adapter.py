@@ -39,9 +39,7 @@ from stel.adapters import (
     StateScopeFence,
     StateValue,
     TableSnapshotGenerationChangedError,
-    WarehouseBusyError,
     WarehouseCapability,
-    WriterClaimRetainedError,
     adapter_capabilities,
     create_adapter,
     list_adapter_types,
@@ -72,6 +70,7 @@ from stel.adapters.bigquery import (
 )
 from stel.adapters.bigquery_writer import BigQueryWriterClaim
 from stel.adapters.duckdb import DuckDBAdapter
+from stel.adapters.errors import WarehouseBusyError, WriterClaimRetainedError
 from stel.adapters.serialized import SerializedAdapter
 from stel.cli import cli
 from stel.config.identifiers import LEGACY_SCHEMA_NAME

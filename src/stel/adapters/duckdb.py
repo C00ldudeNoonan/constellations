@@ -25,7 +25,6 @@ from .base import (
     SERVING_LEDGER_TABLE,
     STAGING_TABLE_PREFIX,
     AdapterError,
-    CodedAdapterError,
     ReadPredicate,
     ReadPredicateOperator,
     SchemaChangePlan,
@@ -51,7 +50,6 @@ from .base import (
     TableSnapshotGenerationChangedError,
     TypeDrift,
     WarehouseAdapter,
-    WarehouseBusyError,
     WarehouseCapability,
     change_predicate,
     decode_state_cursor,
@@ -68,6 +66,7 @@ from .base import (
 )
 from .base import STATE_TABLE as _STATE_TABLE
 from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
+from .errors import CodedAdapterError, WarehouseBusyError
 from .registry import register
 
 if TYPE_CHECKING:

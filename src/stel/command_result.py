@@ -118,7 +118,7 @@ def classify(error: BaseException, *, interrupted: bool) -> Verdict:
                 "Correct the command line.",
             ),
         )
-    from .adapters import WarehouseBusyError
+    from .adapters.errors import WarehouseBusyError
     from .execution import ApprovalRequiredError
 
     # The CLI wraps a failure in a ClickException to print it; the failure
@@ -213,7 +213,7 @@ def _names(names: Sequence[str]) -> str:
 
 
 def _interrupted(cause: BaseException) -> Verdict:
-    from .adapters import WriterClaimRetainedError
+    from .adapters.errors import WriterClaimRetainedError
 
     action = (
         "Run the same command again. stel resumes from its own state, so finished "
@@ -254,7 +254,8 @@ def _config_error(cause: BaseException) -> ResultError:
 
 
 def _failure(cause: BaseException) -> ResultError:
-    from .adapters import AdapterError, CodedAdapterError, WriterClaimRetainedError
+    from .adapters import AdapterError
+    from .adapters.errors import CodedAdapterError, WriterClaimRetainedError
     from .atomic_file import ArtifactWriteError
     from .credentials import CredentialResolutionError
     from .execution import RunError
@@ -340,7 +341,8 @@ def _message(error: BaseException, fallback: str) -> str:
 
 def _own_words(error: BaseException) -> bool:
     """Whether stel wrote this exception's text, from names and settings only."""
-    from .adapters import AdapterConfigError, CodedAdapterError, LegacyWarehouseNamesError
+    from .adapters import AdapterConfigError, LegacyWarehouseNamesError
+    from .adapters.errors import CodedAdapterError
     from .config import ConfigError
     from .dag import DAGError, SelectionError
     from .execution import RunError

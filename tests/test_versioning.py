@@ -256,12 +256,16 @@ def test_code_version_ignores_flush_every(tmp_path: Path) -> None:
     ) == compute_code_version(extraction=tuned, transform=None, project_dir=tmp_path)
 
 
-def test_code_version_ignores_extraction_deletion_guard(tmp_path: Path) -> None:
-    """#741: enabling the safety guard must not reprocess existing documents."""
+@pytest.mark.parametrize(
+    "policy",
+    [{"on_source_deletion": "guard"}, {"source_deletion_limit": {"max_documents": 5}}],
+)
+def test_code_version_ignores_extraction_deletion_guard(
+    tmp_path: Path, policy: dict[str, Any]
+) -> None:
+    """#741, #1105: enabling a safety guard must not reprocess existing documents."""
     base = ExtractionConfig(backend="json", options={"fields": ["a"]})
-    guarded = ExtractionConfig(
-        backend="json", options={"fields": ["a"]}, on_source_deletion="guard"
-    )
+    guarded = ExtractionConfig(backend="json", options={"fields": ["a"]}, **policy)
     assert compute_code_version(
         extraction=base, transform=None, project_dir=tmp_path
     ) == compute_code_version(extraction=guarded, transform=None, project_dir=tmp_path)

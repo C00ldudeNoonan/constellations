@@ -3,6 +3,9 @@ version: 2
 sources:
   - name: engineering_docs
     description: "Acme Cloud postmortems, runbooks, and release notes"
+    # This folder has to exist: if it is missing, `stel run` stops and deletes
+    # nothing. Files you remove from it are removed downstream on the next run;
+    # `source_deletion_limit` on the model caps how many.
     path: "./data/docs/"
     file_pattern: "*.md"
   - name: support_tickets

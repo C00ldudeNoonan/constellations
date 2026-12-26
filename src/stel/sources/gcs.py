@@ -28,7 +28,14 @@ from typing import Any
 from ..config.loader import ConfigError
 from ..config.source import SourceConfig
 from ..versioning import compute_document_id
-from .base import DocumentRef, DocumentSource, SourceError, SourceScan
+from .base import (
+    DocumentRef,
+    DocumentSource,
+    SourceError,
+    SourceRootError,
+    SourceRootProblem,
+    SourceScan,
+)
 
 log = logging.getLogger(__name__)
 
@@ -134,6 +141,27 @@ def _matches(relative: str, pattern: str, recursive: bool) -> bool:
     return fnmatch.fnmatchcase(target, pattern)
 
 
+def _list_prefix(prefix: str) -> str:
+    """Directory-boundary semantics: GCS prefixes are raw string matches, so
+    listing `raw/doc` would also return `raw/docs/...`. A trailing slash keeps
+    sibling prefixes out."""
+    return f"{prefix.rstrip('/')}/" if prefix else ""
+
+
+def _missing_prefix(source: SourceConfig, bucket_name: str, list_prefix: str) -> SourceRootError:
+    """GCS has no folders, so a prefix that holds nothing and one that was
+    renamed away list the same. Refused, because the other reading deletes
+    everything published from the source; a placeholder object says "empty"."""
+    return SourceRootError(
+        f"Source '{source.name}': no object at all under "
+        f"gs://{bucket_name}/{list_prefix}, which GCS cannot tell from a prefix "
+        "that does not exist. Check `path:`. If the prefix is empty on purpose, "
+        f"create a folder object named '{list_prefix}' (\"Create folder\" in the "
+        "console) to say so.",
+        problem=SourceRootProblem.MISSING,
+    )
+
+
 def content_hash_for_blob(blob: Any) -> str:
     """Prefixed so hashes from different mechanisms can never collide."""
     if getattr(blob, "md5_hash", None):
@@ -172,6 +200,18 @@ class GCSDocumentSource(DocumentSource):
         if isinstance(status, int) and not isinstance(status, bool):
             label = f"{label} {status}"
         return SourceError(f"GCS {operation} failed [{label}]")
+
+    def _listing_error(
+        self, source: SourceConfig, bucket_name: str, label: str, error: Exception
+    ) -> SourceError:
+        api_error = self._api_error(f"listing gs://{bucket_name}/{label}", error)
+        problem = {
+            403: SourceRootProblem.UNREADABLE,
+            404: SourceRootProblem.MISSING,
+        }.get(getattr(error, "code", None) or 0)
+        if problem is None:
+            return api_error
+        return SourceRootError(f"Source '{source.name}': {api_error}", problem=problem)
 
     def _make_client(self, project: str | None = None) -> Any:
         storage = _storage()
@@ -236,10 +276,7 @@ class GCSDocumentSource(DocumentSource):
         source_filter: Sequence[str] = (),
     ) -> list[DocumentRef]:
         bucket_name, prefix = parse_gcs_path(source.path)
-        # Directory-boundary semantics: GCS prefixes are raw string matches,
-        # so listing `raw/doc` would also return `raw/docs/…`. Normalizing
-        # to a trailing slash keeps sibling prefixes out.
-        list_prefix = f"{prefix.rstrip('/')}/" if prefix else ""
+        list_prefix = _list_prefix(prefix)
         # The filter can narrow what is *listed*, but never what `relative` is
         # measured against: document identity is the source-relative path, so
         # stripping a filter-derived prefix would change every document_id.
@@ -295,9 +332,11 @@ class GCSDocumentSource(DocumentSource):
         except (SourceError, ConfigError):
             raise
         except Exception as e:
-            raise self._api_error(
-                f"listing gs://{bucket_name}/{listing_label}", e
-            ) from e
+            raise self._listing_error(source, bucket_name, listing_label, e) from e
+        # Only a listing of the whole prefix can say the prefix holds nothing:
+        # a `--source-filter` narrows it, and a filtered run deletes nothing.
+        if scanned == 0 and list_prefix and listing_prefixes == (list_prefix,):
+            raise _missing_prefix(source, bucket_name, list_prefix)
         log.info(
             "Source '%s': scanned %d object(s), %d matched under gs://%s/%s",
             source.name,
@@ -335,6 +374,22 @@ class GCSDocumentSource(DocumentSource):
                 )
             )
         return refs
+
+    def check_root(self, source: SourceConfig, project_dir: Path) -> None:
+        bucket_name, prefix = parse_gcs_path(source.path)
+        list_prefix = _list_prefix(prefix)
+        client = self._get_client(source.project)
+        try:
+            found = any(
+                True
+                for _ in client.list_blobs(
+                    bucket_name, prefix=list_prefix or None, max_results=1
+                )
+            )
+        except Exception as e:
+            raise self._listing_error(source, bucket_name, list_prefix, e) from e
+        if list_prefix and not found:
+            raise _missing_prefix(source, bucket_name, list_prefix)
 
     def fetch(self, ref: DocumentRef, work_dir: Path) -> Path:
         assert ref.source_metadata is not None

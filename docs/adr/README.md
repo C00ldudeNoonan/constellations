@@ -104,6 +104,7 @@ history (issue #311).
 | [0095](0095-a-share-that-holds-a-credential-is-refused-and-an-override-travels-as-a-claim.md) | A share that looks like it holds a credential is refused on both sides, never redacted, and its text is not shown; `--not-a-credential HASH` clears one exact text, is asked for at every step, and reaches the group as a claim in `share_submission/v2` that clears nothing there | accepted |
 | [0096](0096-stel-reports-what-happened-and-the-orchestrator-decides-when.md) | stel reports what happened and the orchestrator decides when: Dagster and Prefect are separate, thin packages over one subprocess contract built on `stel build --json`; stel says what may be retried and which declared downstreams are ready, approvals are passed through and never made, and Dagster is built first | accepted |
 | [0097](0097-tokens-and-edits-move-every-transcript-document-to-v1-7.md) | Token usage, models and edited files move every transcript document to `transcript/v1.7`; each is null when the transcript does not show it, never a partial sum or a guess, and the sessions map marks edits by two sessions whose exchanges overlap | accepted; amends 0094 |
+| [0100](0100-a-missing-source-is-an-error-and-deletions-can-be-capped.md) | A source whose folder, prefix or relation is missing stops the run instead of reading as empty, and `source_deletion_limit` caps what one run of a model may delete, checked for every model before the first runs; over it, ADR-0047's approval applies | accepted; extends 0047 |
 
 ## When to write one
 

@@ -9,3 +9,6 @@ sources:
     # To index a folder you already keep elsewhere (an Obsidian vault, a
     # docs checkout), point `path:` at it and add `external: true`, which is
     # the explicit opt-in for reading outside the project directory.
+    # A note you delete leaves the index on the next run. If the whole folder
+    # is missing, say because its drive is not mounted, the run stops with an
+    # error and deletes nothing.

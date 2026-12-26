@@ -9,7 +9,11 @@ model whose table is gone, so the plan lists the warehouse's tables and says
 `rebuild` for one (ALE-1039). Input changes need source discovery or an
 upstream read, which this command deliberately does not do: it connects to the
 warehouse, reads stel's own state table and the table names, and reads no model
-table, source, or provider.
+table, source document, or provider.
+
+It does ask whether each source it depends on is there, and lists the ones
+behind a model that limits or guards its deletions, because a run refuses to
+start over either (issue #1105) and a plan that said otherwise would mislead.
 
 A change cascades. A re-keyed chunk model gives its embed child new ids, and
 a re-run transform gives its child new input fingerprints, so a downstream
@@ -46,20 +50,25 @@ from .compiler import (
     validate_sql_model_statements,
     validate_warehouse_capabilities,
 )
-from .config.loader import load_project
+from .config.loader import ConfigError, load_project
 from .config.model import ModelConfig
 from .config.project import ProjectConfig
+from .config.source import SourceConfig
 from .dag import ProjectDAG, parse_ref
 from .embedding import EmbeddingIdentity, estimate_embed_requests
+from .execution.contracts import RunError, SourceRootUnavailable
+from .execution.deletion_guard import refused_source_deletions
 from .execution.values import warehouse_key_cast_matches_python
 from .profile import (
     ResolvedProfile,
+    apply_source_path_overrides,
     resolve_embedding_options,
     resolve_profile,
     validate_inference_dependencies,
 )
 from .providers import ProviderError
 from .retrieval import StoreRole, create_store
+from .sources import DocumentRef, SourceError, SourceRootError, get_document_source
 from .state_reconciliation import count_identity_turnover
 from .versioning import (
     CodeIdentity,
@@ -221,6 +230,13 @@ class ProjectPlan:
     cost_source: str | None
     #: The target's cost-guard threshold (issue #586), or None when unset.
     confirm_cost_above_usd: float | None
+    #: What a run of this selection would raise before or instead of deleting:
+    #: a source it cannot read, or a deletion over its limit or guard (issue
+    #: #1105). The exceptions themselves, so a caller can tell them apart by
+    #: type and `code`. Not serialized.
+    source_refusals: tuple[RunError | ConfigError, ...] = ()
+    #: The sources listed in full to answer that.
+    listed_sources: tuple[str, ...] = ()
 
     def counts(self) -> dict[str, int]:
         counts = {status: 0 for status in get_args(PlanStatus)}
@@ -274,6 +290,14 @@ def plan_project(
     )
     resolve_warehouse_vocabularies(project, sources, models, project_dir, adapter)
     with adapter:
+        source_refusals, listed_sources = _source_refusals(
+            planned,
+            sources=apply_source_path_overrides(sources, resolved),
+            project=project,
+            project_dir=project_dir,
+            adapter=adapter,
+            resolved=resolved,
+        )
         plans = plan_models(
             planned,
             dag=dag,
@@ -310,6 +334,8 @@ def plan_project(
         models=tuple(plans),
         cost_source=cost_source,
         confirm_cost_above_usd=resolved.confirm_cost_above_usd,
+        source_refusals=source_refusals,
+        listed_sources=listed_sources,
         target={
             "profile": resolved.profile_name,
             "name": resolved.target_name,
@@ -320,6 +346,63 @@ def plan_project(
         },
         generated_at=datetime.now(UTC).isoformat(),
     )
+
+
+def _source_refusals(
+    planned: list[ModelConfig],
+    *,
+    sources: list[SourceConfig],
+    project: ProjectConfig,
+    project_dir: Path,
+    adapter: WarehouseAdapter,
+    resolved: ResolvedProfile,
+) -> tuple[tuple[RunError | ConfigError, ...], tuple[str, ...]]:
+    """What an unfiltered run of `planned` would refuse over its sources, and
+    the sources listed to find out.
+
+    A source is only listed when a model that reads it limits or guards its
+    deletions; for the rest, at most one request asks whether it is there."""
+    extractions = [model for model in planned if model.extraction is not None and model.source]
+    asking = [m for m in extractions if m.extraction and m.extraction.takes_deletion_approval]
+    to_list = {parse_ref(model.source) for model in asking if model.source}
+    refusals: list[RunError | ConfigError] = []
+    documents: dict[str, list[DocumentRef]] = {}
+    read = {parse_ref(model.source) for model in extractions if model.source}
+    for source in sources:
+        if source.name not in read:
+            continue
+        backend = get_document_source(
+            source.path, warehouse=resolved.warehouse, project_dir=project_dir
+        )
+        try:
+            if source.name in to_list:
+                documents[source.name] = backend.discover(source, project_dir)
+            else:
+                backend.check_root(source, project_dir)
+        except SourceRootError as error:
+            refusals.append(SourceRootUnavailable(str(error), code=error.code))
+        except SourceError as error:
+            refusals.append(RunError(str(error)))
+        except ConfigError as error:
+            refusals.append(error)
+        finally:
+            backend.close()
+    listed = {
+        model.name: documents[parse_ref(model.source)]
+        for model in asking
+        if model.source and parse_ref(model.source) in documents
+    }
+    refusals.extend(
+        refused_source_deletions(
+            [model for model in asking if model.name in listed],
+            project=project.name,
+            target=resolved.target_name,
+            adapter=adapter,
+            documents=listed,
+            approvals={},
+        )
+    )
+    return tuple(refusals), tuple(sorted(documents))
 
 
 def write_plan_artifact(project_dir: Path, plan: ProjectPlan) -> Path:
@@ -1097,6 +1180,16 @@ def format_plan_table(plan: ProjectPlan) -> list[str]:
     return lines
 
 
+def format_source_refusals(plan: ProjectPlan) -> list[str]:
+    if not plan.source_refusals:
+        return []
+    return [
+        "",
+        "`stel run` and `stel build` would refuse over a source or its deletions:",
+        *(f"  {refusal}" for refusal in plan.source_refusals),
+    ]
+
+
 def _summary_line(plan: ProjectPlan) -> str:
     counts = plan.counts()
     reprocessing = counts["changed"] + counts["cascade"] + counts["rebuild"]
@@ -1127,9 +1220,13 @@ def _summary_line(plan: ProjectPlan) -> str:
         )
         if cost := _cost_sentence(plan):
             parts.append(cost)
+    listed = (
+        f"Listed {', '.join(plan.listed_sources)} to check source deletions; "
+        if plan.listed_sources
+        else "No source was discovered and "
+    )
     parts.append(
-        "No source was discovered and no provider was called; "
-        "changed inputs are found by the run itself."
+        f"{listed}no provider was called; changed inputs are found by the run itself."
     )
     return " ".join(parts)
 

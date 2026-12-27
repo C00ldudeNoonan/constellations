@@ -1,6 +1,6 @@
 # ADR-0093: A session is shared as one findings file the person owns, and its sources are the whole session's
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-24
 - **Prompted by:** ALE-1163 (theme ALE-1142); builds on
   [ADR-0083](0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md)

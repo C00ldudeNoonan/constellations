@@ -1,0 +1,411 @@
+{
+  "steps": [
+    {
+      "exit_code": 1,
+      "name": "test_fails",
+      "payload": {
+        "downstream": [
+          {
+            "inputs": {
+              "notes": "00000000000000000000000000000002"
+            },
+            "name": "notes_board",
+            "ready": false,
+            "type": "other"
+          },
+          {
+            "inputs": {
+              "totals": null
+            },
+            "name": "totals_mart",
+            "ready": false,
+            "type": "other"
+          },
+          {
+            "inputs": {
+              "digest": null
+            },
+            "name": "digest_mail",
+            "ready": false,
+            "type": "other"
+          }
+        ],
+        "metadata": {
+          "counts": {
+            "error": 1,
+            "skipped": 2,
+            "success": 0,
+            "total": 3,
+            "warnings": 0
+          },
+          "dbt_ml_version": "0.0.0",
+          "elapsed_seconds": 0.0,
+          "error": {
+            "action": "Read `tests` on each failed row of this result.",
+            "code": "test_failed",
+            "message": "1 test(s) failed on: notes.",
+            "retryable": false
+          },
+          "generated_at": "2026-01-01T00:00:00+00:00",
+          "invocation": "build",
+          "invocation_id": "00000000000000000000000000000001",
+          "outcome": "failed",
+          "schema_version": 2,
+          "sources_considered": [
+            "docs"
+          ],
+          "status": "error",
+          "target": {
+            "adapter_type": "duckdb",
+            "catalog": "db",
+            "location": "/project/target/db.duckdb",
+            "name": "dev",
+            "profile": "shop",
+            "schema": "main"
+          }
+        },
+        "results": [
+          {
+            "artifact_metadata": null,
+            "artifact_path": null,
+            "artifact_version": null,
+            "backend": "json",
+            "completed_at": "2026-01-01T00:00:00+00:00",
+            "data_version": "00000000000000000000000000000002",
+            "dbt_source": {
+              "source": "dbt_ml_shop",
+              "table": "notes"
+            },
+            "documents_deleted": 0,
+            "documents_processed": 2,
+            "documents_skipped": 0,
+            "duration_seconds": 0.0,
+            "errors": [],
+            "kind": "extraction",
+            "materialization": "incremental",
+            "metrics": {},
+            "model_name": "notes",
+            "prompt_name": null,
+            "prompt_version": null,
+            "provider": null,
+            "provider_implementation": null,
+            "provider_model": null,
+            "relation": {
+              "catalog": "db",
+              "fully_qualified": "db.main.notes",
+              "name": "notes",
+              "schema": "main"
+            },
+            "rows_failed": 0,
+            "rows_inserted": 0,
+            "rows_updated": 0,
+            "rows_written": 2,
+            "serving_resource": null,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "status": "error",
+            "test_failures": [
+              "matches_regex(note_id): 2 values don't match '^z'"
+            ],
+            "tests": [
+              {
+                "column": "note_id",
+                "message": "2 values don't match '^z'",
+                "name": "matches_regex",
+                "severity": "error",
+                "status": "fail"
+              }
+            ],
+            "training_input": null,
+            "warnings": {}
+          },
+          {
+            "artifact_metadata": null,
+            "artifact_path": null,
+            "artifact_version": null,
+            "backend": null,
+            "completed_at": null,
+            "data_version": null,
+            "dbt_source": {
+              "source": "dbt_ml_shop",
+              "table": "totals"
+            },
+            "documents_deleted": 0,
+            "documents_processed": 0,
+            "documents_skipped": 0,
+            "duration_seconds": 0.0,
+            "errors": [],
+            "kind": "skipped",
+            "materialization": "",
+            "metrics": {},
+            "model_name": "totals",
+            "prompt_name": null,
+            "prompt_version": null,
+            "provider": null,
+            "provider_implementation": null,
+            "provider_model": null,
+            "relation": {
+              "catalog": "db",
+              "fully_qualified": "db.main.totals",
+              "name": "totals",
+              "schema": "main"
+            },
+            "rows_failed": 0,
+            "rows_inserted": 0,
+            "rows_updated": 0,
+            "rows_written": 0,
+            "serving_resource": null,
+            "started_at": null,
+            "status": "skipped",
+            "test_failures": [],
+            "tests": null,
+            "training_input": null,
+            "warnings": {}
+          },
+          {
+            "artifact_metadata": null,
+            "artifact_path": null,
+            "artifact_version": null,
+            "backend": null,
+            "completed_at": null,
+            "data_version": null,
+            "dbt_source": {
+              "source": "dbt_ml_shop",
+              "table": "digest"
+            },
+            "documents_deleted": 0,
+            "documents_processed": 0,
+            "documents_skipped": 0,
+            "duration_seconds": 0.0,
+            "errors": [],
+            "kind": "skipped",
+            "materialization": "",
+            "metrics": {},
+            "model_name": "digest",
+            "prompt_name": null,
+            "prompt_version": null,
+            "provider": null,
+            "provider_implementation": null,
+            "provider_model": null,
+            "relation": {
+              "catalog": "db",
+              "fully_qualified": "db.main.digest",
+              "name": "digest",
+              "schema": "main"
+            },
+            "rows_failed": 0,
+            "rows_inserted": 0,
+            "rows_updated": 0,
+            "rows_written": 0,
+            "serving_resource": null,
+            "started_at": null,
+            "status": "skipped",
+            "test_failures": [],
+            "tests": null,
+            "training_input": null,
+            "warnings": {}
+          }
+        ]
+      }
+    },
+    {
+      "exit_code": 0,
+      "name": "test_fixed",
+      "payload": {
+        "downstream": [
+          {
+            "inputs": {
+              "notes": "00000000000000000000000000000002"
+            },
+            "name": "notes_board",
+            "ready": true,
+            "type": "other"
+          },
+          {
+            "inputs": {
+              "totals": "00000000000000000000000000000004"
+            },
+            "name": "totals_mart",
+            "ready": true,
+            "type": "other"
+          },
+          {
+            "inputs": {
+              "digest": "00000000000000000000000000000005"
+            },
+            "name": "digest_mail",
+            "ready": true,
+            "type": "other"
+          }
+        ],
+        "metadata": {
+          "counts": {
+            "error": 0,
+            "skipped": 0,
+            "success": 3,
+            "total": 3,
+            "warnings": 0
+          },
+          "dbt_ml_version": "0.0.0",
+          "elapsed_seconds": 0.0,
+          "error": null,
+          "generated_at": "2026-01-01T00:00:00+00:00",
+          "invocation": "build",
+          "invocation_id": "00000000000000000000000000000003",
+          "outcome": "success",
+          "schema_version": 2,
+          "sources_considered": [
+            "docs"
+          ],
+          "status": "success",
+          "target": {
+            "adapter_type": "duckdb",
+            "catalog": "db",
+            "location": "/project/target/db.duckdb",
+            "name": "dev",
+            "profile": "shop",
+            "schema": "main"
+          }
+        },
+        "results": [
+          {
+            "artifact_metadata": null,
+            "artifact_path": null,
+            "artifact_version": null,
+            "backend": "json",
+            "completed_at": "2026-01-01T00:00:00+00:00",
+            "data_version": "00000000000000000000000000000002",
+            "dbt_source": {
+              "source": "dbt_ml_shop",
+              "table": "notes"
+            },
+            "documents_deleted": 0,
+            "documents_processed": 0,
+            "documents_skipped": 2,
+            "duration_seconds": 0.0,
+            "errors": [],
+            "kind": "extraction",
+            "materialization": "incremental",
+            "metrics": {},
+            "model_name": "notes",
+            "prompt_name": null,
+            "prompt_version": null,
+            "provider": null,
+            "provider_implementation": null,
+            "provider_model": null,
+            "relation": {
+              "catalog": "db",
+              "fully_qualified": "db.main.notes",
+              "name": "notes",
+              "schema": "main"
+            },
+            "rows_failed": 0,
+            "rows_inserted": 0,
+            "rows_updated": 0,
+            "rows_written": 0,
+            "serving_resource": null,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "status": "success",
+            "test_failures": [],
+            "tests": [
+              {
+                "column": "note_id",
+                "message": "",
+                "name": "not_null",
+                "severity": "error",
+                "status": "pass"
+              }
+            ],
+            "training_input": null,
+            "warnings": {}
+          },
+          {
+            "artifact_metadata": null,
+            "artifact_path": null,
+            "artifact_version": null,
+            "backend": null,
+            "completed_at": "2026-01-01T00:00:00+00:00",
+            "data_version": "00000000000000000000000000000004",
+            "dbt_source": {
+              "source": "dbt_ml_shop",
+              "table": "totals"
+            },
+            "documents_deleted": 0,
+            "documents_processed": 0,
+            "documents_skipped": 0,
+            "duration_seconds": 0.0,
+            "errors": [],
+            "kind": "transform",
+            "materialization": "full",
+            "metrics": {},
+            "model_name": "totals",
+            "prompt_name": null,
+            "prompt_version": null,
+            "provider": null,
+            "provider_implementation": null,
+            "provider_model": null,
+            "relation": {
+              "catalog": "db",
+              "fully_qualified": "db.main.totals",
+              "name": "totals",
+              "schema": "main"
+            },
+            "rows_failed": 0,
+            "rows_inserted": 0,
+            "rows_updated": 0,
+            "rows_written": 2,
+            "serving_resource": null,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "status": "success",
+            "test_failures": [],
+            "tests": [],
+            "training_input": null,
+            "warnings": {}
+          },
+          {
+            "artifact_metadata": null,
+            "artifact_path": null,
+            "artifact_version": null,
+            "backend": null,
+            "completed_at": "2026-01-01T00:00:00+00:00",
+            "data_version": "00000000000000000000000000000005",
+            "dbt_source": {
+              "source": "dbt_ml_shop",
+              "table": "digest"
+            },
+            "documents_deleted": 0,
+            "documents_processed": 0,
+            "documents_skipped": 0,
+            "duration_seconds": 0.0,
+            "errors": [],
+            "kind": "transform",
+            "materialization": "full",
+            "metrics": {},
+            "model_name": "digest",
+            "prompt_name": null,
+            "prompt_version": null,
+            "provider": null,
+            "provider_implementation": null,
+            "provider_model": null,
+            "relation": {
+              "catalog": "db",
+              "fully_qualified": "db.main.digest",
+              "name": "digest",
+              "schema": "main"
+            },
+            "rows_failed": 0,
+            "rows_inserted": 0,
+            "rows_updated": 0,
+            "rows_written": 2,
+            "serving_resource": null,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "status": "success",
+            "test_failures": [],
+            "tests": [],
+            "training_input": null,
+            "warnings": {}
+          }
+        ]
+      }
+    }
+  ]
+}

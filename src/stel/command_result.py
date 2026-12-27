@@ -262,6 +262,7 @@ def _failure(cause: BaseException) -> ResultError:
     from .execution import RunError
     from .execution.contracts import SourceRootUnavailable
     from .plan import PlanError
+    from .sources import SourceError, SourceRootError
 
     see_stderr = "Read this command's stderr, fix the cause, then run it again."
     if isinstance(cause, ArtifactWriteError):
@@ -292,6 +293,19 @@ def _failure(cause: BaseException) -> ResultError:
             False,
             "Make the source's folder available or correct its `path:`, then run the "
             "same command again.",
+        )
+    if isinstance(cause, SourceRootError):
+        # From `source freshness`, which reads a source outside a run.
+        return ResultError(
+            cause.code,
+            str(cause),
+            False,
+            "Make the source's folder available or correct its `path:`, then run the "
+            "same command again.",
+        )
+    if isinstance(cause, SourceError):
+        return ResultError(
+            "source_unreadable", _message(cause, "A source could not be read"), False, see_stderr
         )
     if isinstance(cause, RunError) and cause.model_name is not None:
         return ResultError(
@@ -502,8 +516,9 @@ class ResultCommand(click.Command):
 
 
 class ResultGroup(click.Group):
-    """The root group. It refuses its own options, such as a ``--project-dir``
-    that does not exist, before the command they were meant for is reached."""
+    """A group above a `ResultCommand`: the root, `source`, `transcripts`. It
+    refuses its own options, such as a ``--project-dir`` that does not exist,
+    before the command they were meant for is reached."""
 
     def make_context(
         self,
@@ -516,10 +531,21 @@ class ResultGroup(click.Group):
         try:
             return super().make_context(info_name, args, parent=parent, **extra)
         except click.UsageError as error:
-            command = next((self.commands[a] for a in given if a in self.commands), None)
+            command = _named_command(self, given)
             if isinstance(command, ResultCommand):
                 command.report_usage_error(given, error)
             raise
+
+
+def _named_command(group: click.Group, args: Sequence[str]) -> click.Command | None:
+    """The command `args` name under `group`, through any group between them."""
+    for position, arg in enumerate(args):
+        command = group.commands.get(arg)
+        if isinstance(command, click.Group):
+            return _named_command(command, args[position + 1 :])
+        if command is not None:
+            return command
+    return None
 
 
 def _is_artifact_error(error: OSError) -> bool:

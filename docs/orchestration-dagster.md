@@ -1,170 +1,222 @@
-# Orchestrating stel with Dagster (dagster-dbt)
+# Orchestrate stel with Dagster (`dagster-stel`)
 
-stel can declare its materialized tables as dbt **sources**
-(`stel emit-dbt-sources`). That means it slots straight into the
-[`dagster-dbt`](https://docs.dagster.io/integrations/libraries/dbt) integration —
-when your dbt project is loaded with `@dbt_assets`, any model that does
-`{{ source('dbt_ml_<project>', '<table>') }}` gets an upstream asset dependency,
-and stel is the asset that produces it. No custom lineage glue.
+`dagster-stel` runs a stel project from Dagster. It starts `stel build --json` as
+a command, reads the one JSON result stel prints, and reports what stel said:
+which models changed, which tests passed, and which declared downstream assets
+are due a refresh. It decides nothing stel already decided. Retry rules, deletion
+guards and readiness stay in stel ([JSON results](reference.md#json-results),
+ADR-0096).
 
-This page shows that native wiring. stel itself stays pure Python and gains no
-Dagster dependency; the code below lives in your Dagster project (e.g.
-`economic-data-project`).
+It does not import stel, and stel does not import Dagster. stel can live in
+another environment: the command that starts it is a setting.
 
-## How the keys line up
+This page used to be a recipe to copy into your Dagster project. The package
+replaces it. The recipe also crashed on a project with a search model, because it
+read `relation` from every row and a search model has none.
 
-`dagster-dbt`'s default asset key for a dbt source table is
-`[source_name, table_name]`. So for the source stel emits — `dbt_ml_<project>` —
-table `raw_invoices` becomes the asset key `dbt_ml_<project>/raw_invoices`.
+## Install
 
-`stel emit-dbt-sources --dagster-meta` pins that exact key onto each table via
-`meta.dagster.asset_key`, so the producer (stel) and the consumers (your dbt
-models) agree on one key without you hand-copying anything. Pure dbt ignores the
-`meta`, so the same file still works in a plain dbt project.
-
-```yaml
-# _stel_sources.yml (emitted)
-sources:
-  - name: dbt_ml_invoice_pipeline
-    tables:
-      - name: raw_invoices
-        meta:
-          dagster:
-            asset_key: [dbt_ml_invoice_pipeline, raw_invoices]
-```
-
-## Step 1 — emit sources into the dbt project
-
-Run this **before** Dagster loads the dbt manifest (the `@dbt_assets` decorator
-reads the manifest at definition time, so the source must exist when `dbt parse`
-runs). A natural home is the `DbtProject` prepare step, a Makefile, or CI:
+In the Dagster code location:
 
 ```bash
-uv run stel --project-dir /opt/pipelines/document_extraction \
-  emit-dbt-sources --dagster-meta \
-  --output /opt/pipelines/dbt/models/sources/_stel_sources.yml
+pip install "dagster-stel @ git+https://github.com/C00ldudeNoonan/constellations#subdirectory=integrations/dagster-stel"
 ```
 
-## Step 2 — load the dbt project
+`dagster-stel` is not on PyPI yet; that line installs it from this repository.
+It needs Python 3.10 or later and Dagster 1.11 or later, below 2. It reads
+`run_results` `schema_version: 2` and `manifest_version` 6 and 7, which stel
+writes from the release after 0.35.0, and refuses any other rather than guess.
 
-Standard `dagster-dbt` setup:
-
-```python
-from pathlib import Path
-
-from dagster import AssetExecutionContext
-from dagster_dbt import DbtCliResource, DbtProject, dbt_assets
-
-dbt_project = DbtProject(project_dir=Path("/opt/pipelines/dbt"))
-dbt_project.prepare_if_dev()
-
-
-@dbt_assets(manifest=dbt_project.manifest_path)
-def dbt_models(context: AssetExecutionContext, dbt: DbtCliResource):
-    yield from dbt.cli(["build"], context=context).stream()
-```
-
-## Step 3 — make stel the producer of the source assets
-
-Model the stel run as one `@multi_asset` whose outputs are exactly the source
-asset keys stel feeds. `get_asset_keys_by_output_name_for_source` reads those
-keys back out of the dbt manifest, so the two sides can never drift. The op runs
-`stel run --json` once and attaches per-table metadata from `run_results.json`.
+## Define the assets
 
 ```python
-import json
-import subprocess
+import dagster as dg
 
-from dagster import AssetOut, MaterializeResult, multi_asset
-from dagster_dbt import get_asset_keys_by_output_name_for_source
+from dagster_stel import StelProject, build_stel_assets, build_stel_downstream_sensor
 
-STEL_PROJECT = "/opt/pipelines/document_extraction"
-SOURCE_NAME = "dbt_ml_invoice_pipeline"
-
-_keys_by_output = get_asset_keys_by_output_name_for_source([dbt_models], SOURCE_NAME)
-
-
-@multi_asset(
-    outs={name: AssetOut(key=key) for name, key in _keys_by_output.items()},
-    can_subset=True,
+shop = StelProject(
+    project_dir="/opt/pipelines/shop",
+    # How to start stel. It can be in another environment.
+    command=["uv", "run", "--project", "/opt/stel", "stel"],
 )
-def stel_documents(context: AssetExecutionContext):
-    proc = subprocess.run(
-        ["uv", "run", "stel", "--project-dir", STEL_PROJECT, "run", "--json"],
-        capture_output=True,
-        text=True,
-    )
-    # 2 = misconfigured project, 1 = a model/document/test failed, 0 = ok.
-    if proc.returncode == 2:
-        raise RuntimeError(f"stel project is misconfigured:\n{proc.stderr}")
-    if proc.returncode == 1:
-        context.log.error(proc.stdout or proc.stderr)
-        raise RuntimeError("stel run failed")
 
-    payload = json.loads(proc.stdout)
-    by_model = {r["model_name"]: r for r in payload["results"]}
-    target = payload["metadata"]["target"]
+stel_assets = build_stel_assets(shop)
 
-    for output_name, key in _keys_by_output.items():
-        # output_name mirrors the source table name, which is the stel model.
-        r = by_model.get(key.path[-1], {})
-        metrics = r.get("metrics", {})
-        yield MaterializeResult(
-            asset_key=key,
-            metadata={
-                "relation": r.get("relation", {}).get("fully_qualified"),
-                "rows_written": r.get("rows_written", 0),
-                "documents_processed": r.get("documents_processed", 0),
-                "documents_skipped": r.get("documents_skipped", 0),
-                "failed_documents": len(r.get("errors", [])),
-                "failed_tests": len(r.get("test_failures", [])),
-                "warehouse": target["adapter_type"],
-                # LLM models carry token accounting (issue #75); empty otherwise.
-                "input_tokens": metrics.get("input_tokens", 0),
-                "estimated_cost_usd": metrics.get("estimated_cost_usd"),
-            },
+
+@dg.asset(deps=[dg.AssetKey(["dbt_ml_shop", "notes"])])
+def notes_board() -> None:
+    """Whatever refreshes the dashboard that reads `notes`."""
+
+
+refresh_downstream = build_stel_downstream_sensor(
+    shop, assets={"notes_board": [notes_board.key]}
+)
+
+defs = dg.Definitions(
+    assets=[stel_assets, notes_board],
+    sensors=[refresh_downstream],
+    schedules=[
+        dg.ScheduleDefinition(
+            name="build_shop", target=dg.AssetSelection.assets(stel_assets), cron_schedule="0 * * * *"
         )
-```
-
-Wire it all together:
-
-```python
-from dagster import Definitions
-
-defs = Definitions(
-    assets=[stel_documents, dbt_models],
-    resources={"dbt": DbtCliResource(project_dir=dbt_project)},
+    ],
 )
 ```
 
-Dagster now shows one asset graph: `stel_documents` (per table) → the dbt models
-that `{{ source(...) }}` them → downstream marts.
+`StelProject` also takes `target`, `profiles_dir`, `manifest_path`,
+`source_name`, `max_retries` (3), `retry_delay_seconds` (30) and
+`stop_grace_seconds` (10). It takes no credentials: those stay in the stel
+profile and the environment of the process that runs the step.
 
-### Single-table sources
+**The assets come from `manifest.json`**, which `stel compile` writes to
+`<project_dir>/target/`. Write it when you build or deploy the code location,
+since Dagster reads it every time it loads your definitions:
 
-If the stel source has one table, skip the multi-asset and use the single-key
-helper:
-
-```python
-from dagster import asset
-from dagster_dbt import get_asset_key_for_source
-
-@asset(key=get_asset_key_for_source([dbt_models], "dbt_ml_invoice_pipeline"))
-def stel_documents(context): ...
+```bash
+stel --project-dir /opt/pipelines/shop compile
 ```
 
-## Why the exit codes matter here
+`shop.compile()` runs the same command from Python, for local development.
 
-The subprocess branches on stel's status codes:
+There is one asset for each model, search models included, keyed
+`[<source>, <model>]`, with the dependencies of the stel graph. `<source>` is
+`dbt_ml_<project>`, the dbt source name `stel emit-dbt-sources` uses, so these
+are the same keys `dagster-dbt` gives those tables: a dbt project loaded with
+`@dbt_assets` that reads them through `{{ source(...) }}` hangs off the stel
+assets with no glue. If you run `emit-dbt-sources --source-name <name>`, pass
+`source_name="<name>"` to `StelProject`.
 
-| Code | Meaning | Dagster reaction |
-| ---- | ------- | ---------------- |
-| `0`  | Success | materialize with metadata |
-| `1`  | A model/document/test failed | fail the asset loudly |
-| `2`  | Misconfigured project (bad YAML, DAG cycle, bad selector, profile) | fail with a distinct message |
+## What a build reports
+
+All the models are built by one step, which runs one command:
+`stel build --json --select <the selected models, by name>`.
+
+| stel says | Dagster shows |
+|---|---|
+| A model passed and its `data_version` is new | A materialization with that data version |
+| A model passed and its `data_version` is the one last reported | An observation |
+| A model failed, was skipped, or failed a test | Nothing for the asset |
+| The model's `tests` | One check on the asset, `stel_tests`, with each test's status |
+| `outcome` is not `success` | The step fails, with stel's `message` and `action` |
+| A selected model has no row | The step fails, even when stel exits 0 |
+| No result, or half of one | The step fails with "no result": stel was killed |
+| A `schema_version` the package does not know | The step fails before anything is reported |
+
+A materialization means "stel changed this table", not "the step ran". That is
+what lets a retry, or a build with nothing to do, leave everything downstream
+alone. A `full` model is written on every build, so it is materialized every
+time.
+
+**What is stored in Dagster.** For each model: status, row and document counts,
+duration, `data_version`, the relation's name, token and cost metrics, and how
+many documents failed. Not `errors`, which carries the text of exceptions your
+own transforms raised, and not the message of a custom Python test. stel's stderr
+is streamed to the step's log, which is where the detail is.
+
+## Retries
+
+The step asks for a retry only when stel says so: `outcome: busy`, or `failed`
+with `error.retryable`. It runs the same command again, up to `max_retries`
+times, `retry_delay_seconds` apart, and stel resumes from its own state. When
+`busy` runs out, the failure says to run `stel writer-claim status`, because a
+stranded claim looks the same as a live one.
+
+`needs_approval`, `interrupted` and `config_error` are never retried. Set no
+`RetryPolicy` on these assets, and do not give their job run retries
+(`dagster/max_retries`): Dagster would apply either to a refused deletion too.
+
+## Approvals
+
+When a deletion, reprocess or cost guard refuses, the failure shows stel's
+`action`, which names the option to pass. A person passes it to one run, from
+the launchpad:
+
+```yaml
+ops:
+  stel_build_shop:
+    config:
+      approve_source_deletions: ["notes=<token from the failure>"]
+```
+
+`accept_reprocess` and `accept_cost` are the other two. Nothing sets them by
+default, a retry adds none, and a run that a schedule, a sensor or automation
+started is refused if it carries one. The same config takes `source_filter` and
+`read_filter`, passed through to stel for a partition.
+
+## One build at a time
+
+Every step of a project uses the pool `stel_<project>`, or
+`stel_<project>_<target>` when `target` is set. Give it a limit of 1, in the UI
+or with `dagster instance concurrency set stel_shop 1`. Slots held by cancelled
+runs are freed only if `free_slots_after_run_end_seconds` is set.
+
+## Cancelling
+
+When a run is terminated the step sends SIGINT to stel and everything it
+started, waits `stop_grace_seconds`, sends SIGTERM, waits again, and then kills
+what is left. It returns only when none of it is running. If your run launcher
+kills the container itself, give it a grace period longer than twice
+`stop_grace_seconds`.
+
+On Windows there is no SIGINT to send to another process: the step sends
+Ctrl+Break, which ends stel at once and without a result, and then ends the job
+object that holds everything stel started.
+
+## Downstream assets
+
+Declare what reads stel's tables under
+[`downstream:`](reference.md#downstream-assets) in `stel_project.yml`, and give
+each name the assets that are refreshed for it:
+
+```python
+refresh_downstream = build_stel_downstream_sensor(
+    shop,
+    assets={
+        "notes_board": [notes_board.key],
+        "support_marts": list(dbt_models.keys),  # a dbt project is one entry
+    },
+)
+```
+
+The sensor starts a run of a downstream's assets when the newest build that
+read one of its inputs says it is `ready`, and its `inputs` differ from the
+ones of its last refresh that succeeded. So:
+
+- a build that published one model and then failed refreshes what reads only
+  that model, and nothing that reads the failed one;
+- the retry, which reports no rows for the first model, refreshes nothing twice;
+- a refresh that failed is started again after the next build;
+- a refresh that is still running is not started a second time.
+
+A name the stel project does not declare is refused when the definitions load.
+A declared name you leave out is not refreshed by the sensor. The sensor is
+stopped by default, like any sensor: turn it on.
+
+Keep downstream assets out of the build's own job. In one run, Dagster skips a
+step whose upstream asset was only observed, so a dbt step would be skipped
+whenever one of several inputs had no change.
+
+If you do not need `ready`, an `AutomationCondition.eager()` on the downstream
+asset also works, because an unchanged model is an observation and not a
+materialization. It refreshes a downstream whose other input failed, which the
+sensor does not.
+
+## What is not here
+
+- **Other commands.** Only `stel build` is run. `stel test`, `stel plan
+  --pending` and `stel source freshness` are in the contract and not yet in the
+  package; `share`, `intake`, `grants` and the recovery commands are outside
+  the contract on purpose.
+- **Partitions.** `source_filter` and `read_filter` are passed through from run
+  config; nothing maps a Dagster partition to them for you.
+- **A deployment.** The package is tested in process and against real stel on
+  DuckDB. It has not yet run in a deployed Dagster instance.
 
 ## Related
 
-- `examples/dbt_consumer/` — the round-trip proof that stel's emitted
-  `sources.yml` is dbt-parseable and that dbt models read stel tables directly.
-- `emit-dbt-sources` reference in the main `README.md`.
+- [JSON results](reference.md#json-results) and
+  [Downstream assets](reference.md#downstream-assets): the contract this
+  package reads.
+- `integrations/conformance/`: the cases every orchestrator integration must
+  pass, and the stub `stel` they run against.
+- `examples/dbt_consumer/`: stel's emitted `sources.yml` in a dbt project.

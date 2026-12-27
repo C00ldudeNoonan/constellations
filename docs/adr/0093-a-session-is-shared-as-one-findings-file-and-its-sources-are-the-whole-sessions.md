@@ -6,7 +6,9 @@
   [ADR-0083](0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md)
   and
   [ADR-0087](0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md);
-  uses ADR-0094 and ADR-0095
+  uses ADR-0094 and ADR-0095, and was read again against
+  [ADR-0097](0097-tokens-and-edits-move-every-transcript-document-to-v1-7.md)
+  on 2026-12-27
 
 ## Context
 
@@ -15,7 +17,7 @@ landing row, and leaves three things to ALE-1163: where findings come from, how
 one session's findings become rows, and how the audience check learns what the
 session read.
 
-Four facts about the code as built bear on them:
+Five facts about the code as built bear on them:
 
 **The evaluator is ready and fails closed.** `evaluate_share` takes a session's
 sources as a set, or as None for "not recorded", and refuses None
@@ -31,7 +33,15 @@ lands as its own document, tied to its session by `session_group_id`, but only
 with `--include-subagents` (ADR-0094). Without it, nothing shows that reads are
 missing, and the subagent's answer still reaches the main session. Codex
 threads land separately and share a `session_group_id`, which does not say how
-many threads there are.
+many threads there are. Every document is now written as `transcript/v1.7`
+(ADR-0097), and v1.7 does not record either.
+
+**A continued session repeats the first one's exchanges.** Claude Code can
+continue a session under a new id, and the new transcript then opens with a
+copy of the first one's records. Each lands under its own id, and the copied
+exchanges stay in both documents (constellations#1100). The subagents are
+copied too, but a copy is skipped: a subagent lands once, under the id of the
+session it ran in (ADR-0094, decision 6).
 
 **Credentials are already refused.** `screen_share` checks every share on both
 sides (ADR-0095). Transcripts are where people paste credentials.
@@ -94,9 +104,16 @@ The set is None, and the share is refused, when any of these holds:
 
 The session's own document has to record which subagents it started, before
 sessions can be shared. That covers a subagent started in an exchange the
-session copied from an earlier one. Guessing from `tools_used` would miss a tool
-the harness renamed. A session whose subagents were not landed is refused; the
-message says to run `stel transcripts sync --include-subagents`.
+session copied from an earlier one. Such a subagent's document carries the first
+session's id, so the record has to say which document to look for, and a count
+is not enough. Guessing from `tools_used` would miss a tool the harness renamed.
+A session whose subagents were not landed is refused; the message says to run
+`stel transcripts sync --include-subagents`.
+
+That record is a new field, so it needs a version after `transcript/v1.7`. A
+document written before it cannot say whether it started a subagent. That is a
+gap like any other, and the session is refused until `sync` has written its
+document again.
 
 **There is no override for a gap in the sources.** Someone who knows better can
 write a note and share it as a document. That path tells the reviewer that
@@ -166,8 +183,18 @@ and is labelled honestly.
 ## Consequences
 
 - **Some sessions will be refused at first.** An unlanded subagent, an
-  unreadable result or a transcript converted before v1.2 is enough. How many is
-  not measured. Subagents are common: ADR-0094 counted 1,936 on one machine.
+  unreadable result or a document written before the subagent record exists is
+  enough. How many is not measured. Subagents are common: ADR-0094 counted 1,936
+  on one machine.
+- **No session landed today can be shared until it is converted again.** The
+  next `sync` after the new version rewrites every session still on disk, as
+  ADR-0097's did, and incremental models process those documents again. A
+  session whose transcript is gone keeps its old document and is never
+  shareable as a session.
+- **A continued session carries the first one's sources.** The copied exchanges
+  are in its document, so their reads are in its union. It can also be refused
+  for a subagent the first session started, when that session's files are gone
+  and only the copy is left, because a copy does not land.
 - **Sharing sessions pushes people to land subagents**, which adds those
   documents to every corpus that reads the same directory. ADR-0094 describes
   how to keep them apart.
@@ -189,7 +216,7 @@ and is labelled honestly.
 
 ## Evidence
 
-Read against `master` at 6cebbd3 on 2026-12-25:
+Read against `master` at 2af342c on 2026-12-27:
 
 - `sharing/evaluate.py`: `_source_refusals` returns `sources_not_recorded` for a
   session with None. `ShareFacts.sources` says an id of unknown scope belongs in
@@ -197,11 +224,17 @@ Read against `master` at 6cebbd3 on 2026-12-25:
 - `sharing/submission.py`: `kind` is `Literal["document"]`, in v1 and v2, and the
   content hash covers `source_context_ids`.
 - `transcripts/contract.py`: `IdsStatus`, and the comments on `context_reads`,
-  `session_group_id` and `parent_session_id`.
+  `session_group_id` and `parent_session_id`. `TRANSCRIPT_SCHEMA_VERSION` is
+  `transcript/v1.7`, and no field of a document or an exchange names a subagent
+  or a thread that it started.
 - ADR-0094's Consequences: "A session's own document still does not say that it
   started subagents, or how many. Session sharing needs that and has to add it."
-- constellations#1100 (open): a continued Claude Code session can open with a
-  copy of the first one's records.
+  ADR-0097 superseded only its decision 5, and added nothing for this.
+- constellations#1100 (merged 2026-12-25): a continued Claude Code session can
+  open with a copy of the first one's records. It lands under its own file's id,
+  and the copied exchanges stay in both documents.
+- `transcripts/claude_code.py`: `is_copied_subagent`, and `sync` reports such a
+  file as `copied` and does not land it.
 
 Not verified: how many real sessions this refuses, and any of it running. No
 session-sharing code exists yet.

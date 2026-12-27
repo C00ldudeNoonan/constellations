@@ -78,6 +78,14 @@ def _conversation(prompt: str, *, session: str = _SESSION, sidechain: bool = Tru
     ]
 
 
+def _no_sessions(tmp_path: Path) -> str:
+    """A harness folder that is there and holds nothing. One that is missing
+    fails the sync (issue #1114)."""
+    folder = tmp_path / "none"
+    folder.mkdir(exist_ok=True)
+    return str(folder)
+
+
 def _write(path: Path, lines: list[Line]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
@@ -324,7 +332,7 @@ def test_the_commands_take_subagents_only_with_the_flag(tmp_path: Path) -> None:
     _subagent(projects, under=_OTHER_SESSION)
     out = ["--out", str(tmp_path / "landing")]
     sync = ["transcripts", "sync", *out, "--claude-dir", str(projects), "--codex-dir",
-            str(tmp_path / "none")]
+            _no_sessions(tmp_path)]
     convert = ["transcripts", "convert", str(agent), *out]
 
     refused = CliRunner().invoke(cli, convert)

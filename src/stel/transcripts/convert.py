@@ -112,10 +112,12 @@ class SyncResult:
     bounds, with the error naming each and why. `needs_zstd` holds the
     compressed rollouts left unread because no zstd module is installed.
     `copied` holds the subagent files skipped because they lie under a session
-    other than the one they ran in.
+    other than the one they ran in. `unchanged` holds the documents in
+    `written` whose landing file already had the same text.
     """
 
     written: tuple[Path, ...]
+    unchanged: tuple[Path, ...]
     rejected: tuple[Path, ...]
     unreadable: tuple[TranscriptReadError, ...]
     needs_zstd: tuple[Path, ...]
@@ -240,19 +242,29 @@ def convert_file(
 
 
 def write_landing_document(document: TranscriptDocument, out_dir: Path) -> Path:
+    return _land(document, out_dir)[0]
+
+
+def _land(document: TranscriptDocument, out_dir: Path) -> tuple[Path, bool]:
+    """Write the document, and say whether its file already held this text.
+
+    The file is replaced either way, as it always was: a repeat sync writes the
+    same bytes (ADR-0096).
+    """
     # The contract already holds this rule; a document built with
     # `model_construct` skips validation, so the write checks again.
     if not is_plain_session_id(document.session_id):
         raise InvalidSessionIdError(document.source_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{document.harness}-{document.session_id}.json"
-    payload = document.model_dump_json(indent=2)
+    text = document.model_dump_json(indent=2) + "\n"
+    unchanged = target.is_file() and target.read_text(encoding="utf-8") == text
     # Atomic publish: the landing directory is a live source for extraction,
     # which must never observe a half-written document.
     temp = target.with_name(target.name + ".tmp")
-    temp.write_text(payload + "\n", encoding="utf-8")
+    temp.write_text(text, encoding="utf-8")
     temp.replace(target)
-    return target
+    return target, unchanged
 
 
 def sync_transcripts(
@@ -298,6 +310,7 @@ def sync_transcripts(
     unreadable: list[TranscriptReadError] = []
     needs_zstd: list[Path] = []
     copied: list[Path] = []
+    unchanged: list[Path] = []
     for path, parse in candidates:
         if path.stat().st_mtime > cutoff:
             continue
@@ -318,10 +331,15 @@ def sync_transcripts(
             copied.append(path)
             continue
         document = build_document(session)
-        if document is not None:
-            written.append(write_landing_document(document, out_dir))
+        if document is None:
+            continue
+        landed, same = _land(document, out_dir)
+        written.append(landed)
+        if same:
+            unchanged.append(landed)
     return SyncResult(
         written=tuple(written),
+        unchanged=tuple(unchanged),
         rejected=tuple(rejected),
         unreadable=tuple(unreadable),
         needs_zstd=tuple(needs_zstd),

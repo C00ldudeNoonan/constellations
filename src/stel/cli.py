@@ -2074,7 +2074,16 @@ def _test_message(t: TestResult) -> str:
     return t.message
 
 
-@cli.command()
+def _empty_tests(_flags: frozenset[str]) -> dict[str, Any]:
+    from .cli_services.check_payloads import tests_payload
+
+    return tests_payload([])
+
+
+_JSON_RESULT_HELP = "Print one JSON result to stdout on every exit, instead of the table."
+
+
+@cli.command(cls=ResultCommand, empty_result=_empty_tests)
 @click.option("--select", "select", default=None, help="Selector expression for models to test.")
 @click.option("--exclude", default=None, help="Selector expression for models to skip.")
 @click.option(
@@ -2088,6 +2097,7 @@ def _test_message(t: TestResult) -> str:
     default=None,
     help="Previous manifest.json (or its directory) for state:modified selection.",
 )
+@click.option("--json", "json_output", is_flag=True, help=_JSON_RESULT_HELP)
 @_project_context_options
 @click.pass_context
 def test(
@@ -2096,10 +2106,12 @@ def test(
     exclude: str | None,
     store_failures: bool,
     state: Path | None,
+    json_output: bool,
 ) -> None:
     """Run schema tests against materialized tables."""
     from .adapters import AdapterError
     from .checks import run_project_tests
+    from .cli_services.check_payloads import tests_payload, tests_verdict
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
     project_dir: Path = ctx.obj["project_dir"]
@@ -2120,13 +2132,25 @@ def test(
     except AdapterError as e:
         raise click.ClickException(str(e)) from e
 
+    failed = sum(1 for r in results if r.status == "fail")
+    session = result_session(ctx)
+    session.finish(
+        with_envelope(
+            tests_payload(results),
+            invocation_id=session.invocation_id,
+            verdict=tests_verdict(results),
+        ),
+        exit_code=1 if failed else 0,
+    )
+    if json_output:
+        ctx.exit(1 if failed else 0)
+
     if not results:
         click.echo("No tests defined.")
         return
 
     passed = sum(1 for r in results if r.status == "pass")
     warned = sum(1 for r in results if r.status == "warn")
-    failed = sum(1 for r in results if r.status == "fail")
     nw = column_width((r.model_name for r in results), minimum=22)
     tw = column_width((r.test_name for r in results), minimum=14)
     cw = column_width((r.column or "" for r in results), minimum=22)
@@ -3533,17 +3557,26 @@ def ui(
         raise click.ClickException(str(e)) from e
 
 
-@cli.group()
+@cli.group(cls=ResultGroup)
 @_project_context_options
 def source() -> None:
     """Inspect sources (freshness, etc.)."""
 
 
-@source.command("freshness")
+def _empty_freshness(_flags: frozenset[str]) -> dict[str, Any]:
+    from .cli_services.check_payloads import freshness_payload
+
+    return freshness_payload([])
+
+
+@source.command("freshness", cls=ResultCommand, empty_result=_empty_freshness)
+@click.option("--json", "json_output", is_flag=True, help=_JSON_RESULT_HELP)
 @_project_context_options
 @click.pass_context
-def source_freshness(ctx: click.Context) -> None:
+def source_freshness(ctx: click.Context, json_output: bool) -> None:
     """Check source freshness against configured warn/error thresholds."""
+    from .adapters import AdapterError
+    from .cli_services.check_payloads import freshness_payload, freshness_verdict
     from .cli_services.context import ConfigClickError
     from .config import ConfigError
     from .freshness import check_freshness
@@ -3558,8 +3591,21 @@ def source_freshness(ctx: click.Context) -> None:
         )
     except (ConfigError, ProfileError) as e:
         raise ConfigClickError(str(e)) from e
-    except SourceError as e:
+    except (SourceError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
+
+    stale = any(r.status == "fail" for r in results)
+    session = result_session(ctx)
+    session.finish(
+        with_envelope(
+            freshness_payload(results),
+            invocation_id=session.invocation_id,
+            verdict=freshness_verdict(results),
+        ),
+        exit_code=1 if stale else 0,
+    )
+    if json_output:
+        ctx.exit(1 if stale else 0)
 
     if not results:
         click.echo("No sources defined.")
@@ -5281,7 +5327,7 @@ def providers_list(output: str) -> None:
         )
 
 
-@cli.group()
+@cli.group(cls=ResultGroup)
 def transcripts() -> None:
     """Convert agent-session transcripts into transcript/v1 landing files.
 
@@ -5361,7 +5407,13 @@ def transcripts_convert(
         click.echo(f"wrote {landed}")
 
 
-@transcripts.command("sync")
+def _empty_sync(_flags: frozenset[str]) -> dict[str, Any]:
+    from .cli_services.check_payloads import sync_payload
+
+    return sync_payload(None)
+
+
+@transcripts.command("sync", cls=ResultCommand, empty_result=_empty_sync)
 @click.option(
     "--out",
     "out_dir",
@@ -5403,19 +5455,33 @@ def transcripts_convert(
     help="Also land each Claude Code subagent as its own document. "
     "Off by default: every model reading the landing directory gains them.",
 )
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    help="Print one JSON result to stdout on every exit: counts only, no path, "
+    "title or text.",
+)
+@click.pass_context
 def transcripts_sync(
+    ctx: click.Context,
     out_dir: Path,
     claude_dir: Path | None,
     codex_dir: Path | None,
     min_idle_seconds: float | None,
     capture_context_queries: bool,
     include_subagents: bool,
+    json_output: bool,
 ) -> None:
     """Scan the harness directories and convert every settled transcript.
 
     Reads Claude Code's `*.jsonl` and Codex's `*.jsonl` and `*.jsonl.zst`
     rollouts (compressed ones need the `zstd` extra before Python 3.14),
-    following no symlink."""
+    following no symlink.
+
+    Exits 1 when a transcript could not be landed, or when a folder named by
+    --claude-dir or --codex-dir (or both default folders) does not exist."""
+    from .cli_services.check_payloads import missing_dirs_verdict, sync_payload, sync_verdict
     from .transcripts import (
         DEFAULT_MIN_IDLE_SECONDS,
         default_claude_dir,
@@ -5423,10 +5489,33 @@ def transcripts_sync(
         sync_transcripts,
     )
 
+    session = result_session(ctx)
+    scan_claude = claude_dir if claude_dir is not None else default_claude_dir()
+    scan_codex = codex_dir if codex_dir is not None else default_codex_dir()
+    # A harness nobody uses has no default folder, and that is not a failure.
+    # A folder someone named is: a drive that is not mounted must not pass for
+    # "no sessions" (ADR-0096).
+    named_missing = [
+        option
+        for option, named in (("--claude-dir", claude_dir), ("--codex-dir", codex_dir))
+        if named is not None and not named.is_dir()
+    ]
+    if named_missing or not (scan_claude.is_dir() or scan_codex.is_dir()):
+        verdict = missing_dirs_verdict(named_missing)
+        session.finish(
+            with_envelope(
+                sync_payload(None), invocation_id=session.invocation_id, verdict=verdict
+            ),
+            exit_code=1,
+        )
+        assert verdict.error is not None
+        click.echo(f"Error: {verdict.error.message}", err=True)
+        ctx.exit(1)
+
     result = sync_transcripts(
         out_dir=out_dir,
-        claude_dir=claude_dir if claude_dir is not None else default_claude_dir(),
-        codex_dir=codex_dir if codex_dir is not None else default_codex_dir(),
+        claude_dir=scan_claude,
+        codex_dir=scan_codex,
         min_idle_seconds=(
             min_idle_seconds
             if min_idle_seconds is not None
@@ -5435,7 +5524,14 @@ def transcripts_sync(
         capture_query=capture_context_queries,
         include_subagents=include_subagents,
     )
-    click.echo(f"wrote {len(result.written)} transcript document(s) to {out_dir}")
+    verdict = sync_verdict(result)
+    exit_code = 0 if verdict.error is None else 1
+    session.finish(
+        with_envelope(sync_payload(result), invocation_id=session.invocation_id, verdict=verdict),
+        exit_code=exit_code,
+    )
+    if not json_output:
+        click.echo(f"wrote {len(result.written)} transcript document(s) to {out_dir}")
     if result.rejected:
         click.echo(
             f"skipped {len(result.rejected)} transcript(s) whose session id is not "
@@ -5463,6 +5559,8 @@ def transcripts_sync(
             "pip install 'stel[zstd]'",
             err=True,
         )
+    if exit_code:
+        ctx.exit(exit_code)
 
 
 @cli.command()

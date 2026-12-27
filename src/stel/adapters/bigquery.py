@@ -843,12 +843,17 @@ _BQ_INT_DTYPES = (
 
 
 def _bq_scalar_type(dtype: pl.DataType) -> str | None:
-    """The BigQuery type of a scalar polars dtype, or None when it has none
-    (a nested dtype, an all-null column, a duration, a decimal wider than
-    NUMERIC). Checks membership rather than raising, so a caller that skips
-    unsupported dtypes cannot also skip an unexpected failure (issue #921)."""
+    """The BigQuery type a Parquet load gives a scalar polars dtype, or None
+    when it has none (a nested dtype, an all-null column, a duration, a decimal
+    wider than NUMERIC). Checks membership rather than raising, so a caller that
+    skips unsupported dtypes cannot also skip an unexpected failure (issue #921).
+
+    These are the types a load creates, not the closest BigQuery names. A load
+    makes every datetime a TIMESTAMP, zone or not, and makes a time or a
+    nanosecond datetime a plain integer. Naming DATETIME or TIME here refuses
+    the second load of a column stel wrote itself (issue #1121)."""
     if isinstance(dtype, pl.Datetime):
-        return "TIMESTAMP" if dtype.time_zone is not None else "DATETIME"
+        return "INT64" if dtype.time_unit == "ns" else "TIMESTAMP"
     if isinstance(dtype, pl.Decimal):
         precision = dtype.precision if dtype.precision is not None else 38
         return "NUMERIC" if precision <= 38 and dtype.scale <= 9 else None
@@ -865,7 +870,7 @@ def _bq_scalar_type(dtype: pl.DataType) -> str | None:
     if dtype == pl.Date:
         return "DATE"
     if dtype == pl.Time:
-        return "TIME"
+        return "INT64"
     if dtype == pl.Binary:
         return "BYTES"
     return None

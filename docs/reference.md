@@ -526,7 +526,7 @@ stel compile                                             # parse YAML, validate 
 stel compile --check-models                              # also check each NLP route's model is installed and reports its language
 stel graph                                               # Mermaid DAG to stdout
 stel run [--select EXPR] [--exclude EXPR] [--full-refresh] [--reprocess-all] [--accept-reprocess] [--accept-cost] [--threads N] [--watch] [--state DIR] [--source-filter GLOB] [-v] [--diagnostics-file PATH]
-stel test [--select EXPR] [--exclude EXPR] [--store-failures] [--state DIR]
+stel test [--select EXPR] [--exclude EXPR] [--store-failures] [--state DIR] [--json]
 stel eval [--select EXPR] [--exclude EXPR] [--json]      # golden-set retrieval evaluation (recall/precision/MRR/NDCG@k)
 stel eval --compare EXPR [--baseline MODEL] [--max-group-fanout N] [--json]  # score variants on one golden set: deltas, and the queries that moved
 stel eval --against PATH [--tolerance FALL] [--json]     # compare with a recorded retrieval_eval.json; exit 1 on a fall past FALL
@@ -560,7 +560,7 @@ stel share status                                        # what you proposed and
 stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared; NOTE can be a session id
 stel intake FILE --from SUBJECT --target T [--accept HASH] [--not-a-credential HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
-stel source freshness                                    # mtime vs warn_after/error_after
+stel source freshness [--json]                           # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
 stel ui [--port N] [--sentences] [--previews] [--sessions DIR]   # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages, --sessions to a map of the agent sessions landed in DIR)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
@@ -2933,8 +2933,12 @@ would leave duplicates or delete a row the batch did not name. Run with
 BigQuery compare DataFrame and SQL incremental batches alike, before any write.
 
 On BigQuery a DataFrame batch's type comes from its polars dtype (integers are
-`INT64`, floats `FLOAT64`, a naive datetime `DATETIME`, a timezone-aware one
-`TIMESTAMP`, a decimal `NUMERIC`), compared with the target's column type under
+`INT64`, floats `FLOAT64`, a decimal `NUMERIC`). It is the type a load creates:
+a datetime is `TIMESTAMP` with or without a time zone, one without a zone being
+read as UTC, and a time of day or a nanosecond datetime is stored as `INT64`.
+Cast a nanosecond datetime to microseconds to store it as `TIMESTAMP`. A datetime
+batch into an existing `DATETIME` column is a type change, because BigQuery
+rejects that write. The batch's type is compared with the target's column type under
 the same rules as above, with one difference from DuckDB: a scalar batch column
 into a `STRING` column is a type change, not stored as text. What the
 comparison leaves out is left to BigQuery: a nested (`STRUCT`) or repeated
@@ -7815,8 +7819,18 @@ under a `## [<ordinal>] <prompt>` markdown heading, so a `chunk:` model with
 
 ```bash
 stel transcripts convert <transcript.jsonl> --out <landing-dir>   # e.g. from a SessionEnd hook
-stel transcripts sync --out <landing-dir>                          # scan ~/.claude/projects and ~/.codex/sessions
+stel transcripts sync --out <landing-dir> [--json]                 # scan ~/.claude/projects and ~/.codex/sessions
 ```
+
+**`sync` exits 1 when something did not land** (issue #1114), so a scheduler
+sees it: a transcript that could not be read, one whose session id cannot name a
+file, or a compressed rollout left unread for want of the `zstd` extra. The
+other sessions still land. It also exits 1, and reads and writes nothing, when
+a folder given to `--claude-dir` or `--codex-dir` does not exist, or when
+neither default folder does: a drive that is not mounted must not pass for "no
+sessions". Using one harness only is fine, since the other's default folder may
+be absent. To leave a harness out, point its option at an empty folder. `--json`
+prints the counts: see [JSON results](#checks-test-source-freshness-and-transcripts-sync).
 
 **What `sync` reads** (issue #1045). Under the Claude Code directory, each
 `<project>/<session>.jsonl`. Under the Codex directory, at any depth, both
@@ -7834,7 +7848,7 @@ few kilobytes of zstd cannot cost gigabytes. A refused, corrupt or truncated
 `.zst` is skipped and named on stderr with a fixed reason (`decompresses to
 more than 256 MiB`, `has a line longer than 16 MiB`, `is not a valid zstd
 stream`, `is not UTF-8 text`), never a line of its content; the other
-sessions still convert and the command exits 0. On Python before 3.14,
+sessions still convert and the command exits 1. On Python before 3.14,
 reading `.zst` needs the `zstd` extra (`pip install 'stel[zstd]'`); without
 it `sync` converts everything else and reports how many compressed rollouts
 it left unread, with that command, and `convert` of a `.zst` stops with it.
@@ -8494,7 +8508,8 @@ time to notice.
 
 A session is shared as **findings**: a note you write about it, checked against
 the session's [landed transcript](#agent-transcripts). `stel share` calls no
-model for this. The design is ADR-0093.
+model for this. The design is
+[ADR-0093](adr/0093-a-session-is-shared-as-one-findings-file-and-its-sources-are-the-whole-sessions.md).
 
 > A group's `stel intake` cannot land a session share yet. It refuses the file
 > and changes nothing.
@@ -8883,21 +8898,23 @@ server to publish a change.
 
 ## JSON results
 
-`stel build --json`, `stel run --json`, `stel plan --json` and `stel plan --pending
---json` print exactly one JSON document to stdout however they end, unless the
+`stel build --json`, `stel run --json`, `stel plan --json`, `stel plan --pending
+--json`, `stel test --json`, `stel source freshness --json` and `stel transcripts
+sync --json` print exactly one JSON document to stdout however they end, unless the
 process is killed (ADR-0096). A bad option, a project that does not load, a locked
 warehouse and a signal all give one. Without `--json` nothing changes: the same
 text on stderr and the same exit codes. `run --watch` has no end to report and
 prints no result.
 
 An orchestrator should call `build`, which also tests, and read `metadata.outcome`
-rather than match text:
+rather than match text. [`dagster-stel`](orchestration-dagster.md) does this for
+Dagster:
 
 | `outcome` | Exit | Meaning | Retry |
 |---|---|---|---|
 | `success` | 0 | Everything requested was built and passed. For `plan --pending`, no work | No |
 | `success` | 3 | `plan --pending` only: there is work | No |
-| `failed` | 1 | A model or test failed. Other rows may have published | Only if `error.retryable` |
+| `failed` | 1 | A model or test failed. Other rows may have published. For a check: a test failed, a source is too old, or a transcript did not land | Only if `error.retryable` |
 | `busy` | 1 | Another process holds the warehouse | Yes, a few times |
 | `needs_approval` | 1 | A deletion, reprocess or cost guard refused | Never; a person decides |
 | `interrupted` | 1 | Stopped by SIGINT or SIGTERM | When you want the work done |
@@ -8909,18 +8926,19 @@ Every payload's `metadata` has:
 
 | Field | Meaning |
 |---|---|
-| `schema_version` | An integer per payload: `run_results` 2, `plan` 5, `pending` 1. Adding a field keeps it; removing or redefining one raises it |
+| `schema_version` | An integer per payload: `run_results` 2, `plan` 5, `pending` 1, and 1 for each of `test`, `source freshness` and `transcripts sync`. Adding a field keeps it; removing or redefining one raises it |
 | `invocation_id` | For `run` and `build`, also on the run-event file and the warehouse run log |
 | `outcome` | One of the values above |
 | `error` | Null on success, otherwise `code`, `message`, `retryable` and `action` |
 
-`target` is null when the command ended before it read the profile.
+`target` is null when the command ended before it read the profile. The three
+checks have no `target`.
 
 `error.code` is stable, and new codes can be added:
 
 | `outcome` | Codes |
 |---|---|
-| `failed` | `model_failed`, `test_failed`, `model_skipped`, `command_refused`, `source_root_missing`, `source_root_not_a_folder`, `source_root_unreadable`, `warehouse_error`, `duckdb_connect_failed`, `motherduck_connect_failed`, `bigquery_writer_claim_retained`, `credential_not_set`, `artifact_write_failed`, `internal_error` |
+| `failed` | `model_failed`, `test_failed`, `model_skipped`, `command_refused`, `source_root_missing`, `source_root_not_a_folder`, `source_root_unreadable`, `source_unreadable`, `source_stale`, `transcript_not_landed`, `transcripts_dir_missing`, `warehouse_error`, `duckdb_connect_failed`, `motherduck_connect_failed`, `bigquery_writer_claim_retained`, `credential_not_set`, `artifact_write_failed`, `internal_error` |
 | `busy` | `duckdb_warehouse_locked`, `bigquery_writer_claimed` |
 | `needs_approval` | `source_deletion_refused`, `guarded_full_refresh`, `reprocess_refused`, `cost_refused` |
 | `interrupted` | `interrupted`, or `bigquery_writer_claim_retained` when the signal left the writer claim in place |
@@ -9015,6 +9033,66 @@ again.
   ended before its first model.
 
 A downstream nobody declared is never reported.
+
+### Checks: `test`, `source freshness` and `transcripts sync`
+
+These three change no model. Each has its own payload under the same `metadata`,
+with `invocation` naming the command and `counts` summing the rows (issue #1114).
+A result that ended before the command's own work has the same keys, with zero
+counts and no rows.
+
+**`stel test --json`** has one entry in `results` for every test that ran:
+
+```json
+{"model_name": "tickets", "name": "not_null", "column": "ticket_id",
+ "status": "pass", "severity": "error", "message": "",
+ "failures_table": null, "failure_count": null}
+```
+
+`status` is `pass`, `warn`, `fail` or `skipped`, and `counts` has one key for each
+plus `total`. A `fail` gives `failed` with `test_failed` and exit 1; a `warn` does
+not. `message` leaves out sample values, as a `build` row's `tests` do. A model
+that was never built has one failing `relation_exists` entry. `failures_table` and
+`failure_count` are set under `--store-failures`. No tests selected is a `success`
+with `results: []`.
+
+**`stel source freshness --json`** has one entry in `sources` for every source:
+
+```json
+{"source_name": "invoices", "status": "warn", "newest_age_seconds": 7312.4,
+ "file_count": 212, "message": "newest file is 2.0h old (threshold: 1 hour)"}
+```
+
+`status` is `pass`, `warn`, `fail` or `no_data`. A source older than `error_after`
+gives `failed` with `source_stale` and exit 1; `warn` and `no_data` are a
+`success`, so read the rows if an empty source matters to you. `newest_age_seconds`
+is null for `no_data`. The newest document is not named. A source that cannot be
+read at all gives `failed` with a `source_root_…` code or `source_unreadable`.
+
+**`stel transcripts sync --json`** has counts only. It names no file, session,
+title or text; stderr names the files that failed.
+
+```json
+{"metadata": {"counts": {"landed": 3, "unchanged": 41, "failed": 1}, "...": "..."},
+ "failures": {"unreadable": 1, "invalid_session_id": 0, "needs_zstd": 0},
+ "skipped": {"copied_subagents": 0}}
+```
+
+| Field | Meaning |
+|---|---|
+| `counts.landed` | Documents written that are new, or differ from the file that was there |
+| `counts.unchanged` | Documents whose landing file already held the same text. The file is written again with the same bytes |
+| `counts.failed` | Transcripts that should have landed and did not: the sum of `failures` |
+| `failures.unreadable` | Could not be read within its bounds: corrupt, truncated or too large |
+| `failures.invalid_session_id` | Its session id cannot name a landing file |
+| `failures.needs_zstd` | A compressed Codex rollout, with no zstd module installed |
+| `skipped.copied_subagents` | Subagent files under a session they did not run in. Not a failure |
+
+Any `failed` gives outcome `failed` with `transcript_not_landed` and exit 1; the
+others still land. A missing folder gives `transcripts_dir_missing`, with nothing
+read or written. Neither is retryable: the same file fails the same way until it is
+fixed or removed. A session still being written is skipped and not counted, and
+lands on a later sync.
 
 ### What a result can contain
 
@@ -9363,11 +9441,11 @@ run results under `target-path`:
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on
-a configuration error, so an orchestrator can branch on the cause. Because
-stel tables are dbt sources, they wire natively into the `dagster-dbt`
-integration — see
-[`docs/orchestration-dagster.md`](orchestration-dagster.md) (use
-`emit-dbt-sources --dagster-meta` to pin the Dagster asset keys).
+a configuration error, so an orchestrator can branch on the cause; with `--json`
+the result says more than the code ([JSON results](#json-results)). For Dagster,
+the `dagster-stel` package runs a project over that contract and keys its assets
+like the dbt sources, so they line up with `dagster-dbt`: see
+[`docs/orchestration-dagster.md`](orchestration-dagster.md).
 
 ## Benchmarks
 

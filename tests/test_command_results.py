@@ -1,7 +1,9 @@
-"""One JSON result on every exit of `build`, `plan` and `run` (issue #1104, ADR-0096).
+"""One JSON result on every exit of `build`, `plan`, `run`, `test` and `source
+freshness` (issues #1104 and #1114, ADR-0096).
 
 Each row of the ADR's outcome table has a case here for the payload and the exit
-code. `test_command_result.py` holds the parts that need no project.
+code. `test_command_result.py` holds the parts that need no project, and
+`test_transcripts.py` the result of `transcripts sync`, which reads none.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import weakref
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,11 +24,12 @@ import pytest
 import yaml
 from click.testing import CliRunner, Result
 
-from stel import runner
+from stel import freshness, runner
 from stel.adapters import WarehouseAdapter
 from stel.cli import cli
 from stel.manifest import RUN_RESULTS_SCHEMA_VERSION
 from stel.runner import BuildResult, RunError, build_project, run_project
+from stel.sources import SourceError, SourceRootError, SourceRootProblem
 
 pytestmark = pytest.mark.e2e
 
@@ -60,7 +64,12 @@ _FILES = {
 _BUILD = ("build", "--json")
 _PLAN = ("plan", "--json")
 _PENDING = ("plan", "--pending", "--json")
+_TEST = ("test", "--json")
+_FRESHNESS = ("source", "freshness", "--json")
 _COMMANDS = [_BUILD, _PLAN, _PENDING, ("run", "--json")]
+# The commands that only check (issue #1114). They share every failure that
+# comes before a command's own work.
+_CHECKS = [_TEST, _FRESHNESS]
 
 
 @pytest.fixture
@@ -305,7 +314,7 @@ def held(project: Path) -> Iterator[Path]:
             process.wait(timeout=30)
 
 
-@pytest.mark.parametrize("command", _COMMANDS, ids=" ".join)
+@pytest.mark.parametrize("command", [*_COMMANDS, _TEST], ids=" ".join)
 def test_a_held_warehouse_is_busy(held: Path, command: tuple[str, ...]) -> None:
     payload = _result(held, *command, exit_code=1)
 
@@ -431,7 +440,7 @@ def test_a_signal_reports_interrupted_and_frees_the_warehouse(
 # --- config_error -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("command", _COMMANDS, ids=" ".join)
+@pytest.mark.parametrize("command", [*_COMMANDS, *_CHECKS], ids=" ".join)
 def test_a_broken_model_file_is_a_config_error(project: Path, command: tuple[str, ...]) -> None:
     _write(project, "models/notes.yml", "version: 2\nmodels:\n  - nme: notes\n")
     metadata = _result(project, *command, exit_code=2)["metadata"]
@@ -440,7 +449,7 @@ def test_a_broken_model_file_is_a_config_error(project: Path, command: tuple[str
     assert metadata["error"]["retryable"] is False
 
 
-@pytest.mark.parametrize("command", _COMMANDS, ids=" ".join)
+@pytest.mark.parametrize("command", [*_COMMANDS, *_CHECKS], ids=" ".join)
 def test_an_unknown_option_is_a_config_error(project: Path, command: tuple[str, ...]) -> None:
     metadata = _result(project, *command, "--no-such-option", exit_code=2)["metadata"]
     assert metadata["outcome"] == "config_error"
@@ -640,3 +649,174 @@ def test_a_failed_model_does_not_keep_the_warehouse_open(
     assert [row.model_name for row in record.run_results if row.errors] == ["totals"]
     assert adapters
     assert not alive
+
+
+# --- `stel test --json` (issue #1114) ---------------------------------------
+
+
+def test_a_passing_test_run_lists_every_test(project: Path) -> None:
+    assert _invoke(project, "build").exit_code == 0
+
+    payload = _result(project, *_TEST, exit_code=0)
+
+    assert payload["metadata"]["schema_version"] == 1
+    assert payload["metadata"]["invocation"] == "test"
+    assert payload["metadata"]["outcome"] == "success"
+    assert payload["metadata"]["counts"] == {
+        "pass": 1, "warn": 0, "fail": 0, "skipped": 0, "total": 1
+    }
+    assert payload["results"] == [
+        {
+            "model_name": "notes",
+            "name": "not_null",
+            "column": "note_id",
+            "status": "pass",
+            "severity": "error",
+            "message": "",
+            "failures_table": None,
+            "failure_count": None,
+        }
+    ]
+
+
+def test_a_failed_test_run_says_which_model_and_quotes_no_value(project: Path) -> None:
+    assert _invoke(project, "build").exit_code == 0
+    _edit(
+        project,
+        "models/notes.yml",
+        "- not_null: note_id",
+        "- matches_regex: {column: note_id, pattern: '^z'}",
+    )
+
+    payload = _result(project, *_TEST, exit_code=1)
+
+    assert payload["metadata"]["outcome"] == "failed"
+    error = payload["metadata"]["error"]
+    assert error["code"] == "test_failed"
+    assert error["message"] == "1 test(s) failed on: notes."
+    assert error["retryable"] is False
+    (test,) = payload["results"]
+    assert test["status"] == "fail"
+    # The terminal shows sample values; the result, which is kept, does not.
+    assert "n0" not in json.dumps(payload)
+    assert "'n0'" in _invoke(project, "test").output
+
+
+def test_a_test_run_with_nothing_to_test_succeeds_with_no_rows(project: Path) -> None:
+    assert _invoke(project, "build").exit_code == 0
+
+    payload = _result(project, *_TEST, "--select", "totals", exit_code=0)
+
+    assert payload["metadata"]["outcome"] == "success"
+    assert payload["results"] == []
+
+
+def test_without_json_the_test_table_is_what_it_was(project: Path) -> None:
+    assert _invoke(project, "build").exit_code == 0
+
+    result = _invoke(project, "test")
+
+    assert result.exit_code == 0
+    assert "1 passed, 0 failed (of 1)" in result.stdout
+    assert "invocation_id" not in result.stdout
+
+
+# --- `stel source freshness --json` (issue #1114) ---------------------------
+
+_THRESHOLDS = (
+    "    freshness:\n"
+    "      warn_after: {count: 1, period: hour}\n"
+    "      error_after: {count: 1, period: day}\n"
+)
+
+
+def _aged(project: Path, seconds: float) -> None:
+    """Give the source thresholds, and make its newest document this old."""
+    pattern = "file_pattern: '*.json'\n"
+    _edit(project, "sources/src.yml", pattern, pattern + _THRESHOLDS)
+    then = time.time() - seconds
+    for document in (project / "data" / "docs").iterdir():
+        os.utime(document, (then, then))
+
+
+def test_a_late_source_that_only_warns_is_a_success(project: Path) -> None:
+    _aged(project, 2 * 3600)
+
+    payload = _result(project, *_FRESHNESS, exit_code=0)
+
+    assert payload["metadata"]["schema_version"] == 1
+    assert payload["metadata"]["invocation"] == "source freshness"
+    assert payload["metadata"]["outcome"] == "success"
+    assert payload["metadata"]["counts"] == {
+        "pass": 0, "warn": 1, "fail": 0, "no_data": 0, "total": 1
+    }
+    (source,) = payload["sources"]
+    # No document is named: the result is kept longer than the terminal's text.
+    assert set(source) == {"source_name", "status", "newest_age_seconds", "file_count", "message"}
+    assert source["source_name"] == "docs"
+    assert source["status"] == "warn"
+    assert source["file_count"] == 2
+    assert 7000 < source["newest_age_seconds"] < 8000
+
+
+def test_a_stale_source_fails_and_is_not_worth_a_retry(project: Path) -> None:
+    _aged(project, 3 * 86400)
+
+    payload = _result(project, *_FRESHNESS, exit_code=1)
+
+    assert payload["metadata"]["outcome"] == "failed"
+    error = payload["metadata"]["error"]
+    assert error["code"] == "source_stale"
+    assert error["message"] == "1 source(s) are older than `error_after`: docs."
+    assert error["retryable"] is False
+    assert payload["sources"][0]["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    ("raised", "code", "in_result"),
+    [
+        (
+            SourceRootError("Source 'docs': prefix is gone", problem=SourceRootProblem.MISSING),
+            "source_root_missing",
+            True,
+        ),
+        (SourceError("provider said: raw text sk-1"), "source_unreadable", False),
+    ],
+    ids=["root", "other"],
+)
+def test_a_source_that_cannot_be_read_fails_with_a_code(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raised: SourceError,
+    code: str,
+    in_result: bool,
+) -> None:
+    """stel wrote a root error's text, so it is passed on. Any other source
+    error can quote a provider, so only its type is."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise raised
+
+    monkeypatch.setattr(freshness, "check_freshness", refuse)
+    result = _invoke(project, *_FRESHNESS)
+
+    assert result.exit_code == 1
+    error = _envelope(result.stdout)["metadata"]["error"]
+    assert error["code"] == code
+    assert (str(raised) in error["message"]) is in_result
+    assert "raw text" not in result.stdout
+    assert str(raised) in result.stderr
+
+
+@pytest.mark.parametrize("before", ["stel", "source"])
+def test_a_group_option_that_is_refused_still_gives_a_result(tmp_path: Path, before: str) -> None:
+    """`stel` and `source` each take --project-dir, and refuse it before
+    `freshness`, two groups down, is reached."""
+    where = ["--project-dir", str(tmp_path / "absent")]
+    args = [*where, "source"] if before == "stel" else ["source", *where]
+    result = CliRunner().invoke(cli, [*args, "freshness", "--json"])
+
+    assert result.exit_code == 2
+    metadata = _envelope(result.stdout)["metadata"]
+    assert metadata["invocation"] == "source freshness"
+    assert metadata["outcome"] == "config_error"

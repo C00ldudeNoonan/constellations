@@ -78,7 +78,7 @@ class RunRecorder:
         tests: dict[str, list[dict[str, Any]]] = {name: [] for name in record.tested}
         test_failures: dict[str, list[str]] = {}
         for test in record.test_results:
-            tests.setdefault(test.model_name, []).append(_test_entry(test))
+            tests.setdefault(test.model_name, []).append(test_entry(test))
             # Hard test failures don't populate ModelRunResult.errors, so feed
             # them in or a failing test on a leaf model would report success.
             if test.is_hard_failure:
@@ -110,7 +110,7 @@ class RunRecorder:
         )
 
 
-def _test_entry(test: TestResult) -> dict[str, Any]:
+def test_entry(test: TestResult) -> dict[str, Any]:
     return {
         "name": test.test_name,
         "column": test.column,

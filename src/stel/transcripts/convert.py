@@ -186,6 +186,8 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
         session_id=session.session_id,
         session_group_id=session.session_group_id,
         parent_session_id=session.parent_session_id,
+        involved_session_ids=session.involved_session_ids,
+        automatic_review=session.automatic_review,
         source_path=str(session.source_path),
         project_path=session.project_path,
         git_branch=session.git_branch,

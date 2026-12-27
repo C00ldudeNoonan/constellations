@@ -260,4 +260,4 @@ def test_an_older_document_validates_with_nothing_recorded() -> None:
 def test_the_contract_refuses_what_is_not_a_count_or_a_model(field: dict[str, Any]) -> None:
     payload = json.loads(_OLDER.read_text(encoding="utf-8"))
     with pytest.raises(ValidationError):
-        TranscriptDocument.model_validate({**payload, "schema_version": "transcript/v1.7", **field})
+        TranscriptDocument.model_validate({**payload, "schema_version": "transcript/v1.8", **field})

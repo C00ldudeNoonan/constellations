@@ -1,9 +1,11 @@
 {
-  "schema_version": "transcript/v1.7",
+  "schema_version": "transcript/v1.8",
   "harness": "claude-code",
   "session_id": "0f5a2c1e-0000-4aaa-8bbb-000000000001",
   "session_group_id": null,
   "parent_session_id": null,
+  "involved_session_ids": [],
+  "automatic_review": false,
   "source_path": "<source>",
   "project_path": "/work/app",
   "git_branch": "main",

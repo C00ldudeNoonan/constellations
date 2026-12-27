@@ -169,6 +169,8 @@ class ParsedSession:
     # See `contract.TranscriptDocument`; None when not recorded.
     usage: TranscriptUsage | None
     models: tuple[str, ...] | None
+    involved_session_ids: tuple[str, ...] | None
+    automatic_review: bool | None
 
 
 def workflow_name(raw: str) -> str | None:

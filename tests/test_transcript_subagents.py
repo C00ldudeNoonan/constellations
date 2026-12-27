@@ -141,7 +141,7 @@ def test_a_corpus_that_does_not_opt_in_is_unchanged(tmp_path: Path) -> None:
     nothing else lands, and with it the session's own document does not move."""
     main = _main(tmp_path / "projects")
     _subagent(tmp_path / "projects", meta={"spawnDepth": 1})
-    expected = (_FIXTURES / "claude-code-session.v1.7.json").read_text(encoding="utf-8")
+    expected = (_FIXTURES / "claude-code-session.v1.8.json").read_text(encoding="utf-8")
     expected = expected.replace('"<source>"', json.dumps(str(main)))
 
     _sync(tmp_path, include=False)
@@ -162,7 +162,7 @@ def test_a_subagent_lands_under_its_session_with_its_reads(tmp_path: Path) -> No
     _sync(tmp_path)
 
     document = _document(tmp_path)
-    assert document["schema_version"] == "transcript/v1.7"
+    assert document["schema_version"] == "transcript/v1.8"
     assert document["session_id"] == f"{_SESSION}-agent-{_AGENT}"
     assert document["session_group_id"] == document["parent_session_id"] == _SESSION
     # The same reduction as the session's: only the prompt differs.
@@ -319,6 +319,8 @@ def test_a_document_older_than_v16_cannot_name_a_parent(tmp_path: Path) -> None:
     _subagent(tmp_path / "projects", meta={"spawnDepth": 1})
     _sync(tmp_path)
     landed = _document(tmp_path)
+    # An older document cannot have these (see the contract).
+    del landed["involved_session_ids"], landed["automatic_review"]
     TranscriptDocument.model_validate({**landed, "schema_version": "transcript/v1.6"})
     payload = {**landed, "schema_version": "transcript/v1.5"}
     with pytest.raises(ValidationError, match=r"needs transcript/v1\.6"):

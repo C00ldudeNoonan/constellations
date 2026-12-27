@@ -3,7 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-27
 - **Prompted by:** #1115 (ALE-1163, theme ALE-1142); the prerequisite that
-  ADR-0093 (accepted, in pull request 1081, so not linked until it merges) names
+  [ADR-0093](0093-a-session-is-shared-as-one-findings-file-and-its-sources-are-the-whole-sessions.md) names
   and
   [ADR-0094](0094-claude-code-subagents-land-on-request-as-their-own-documents.md)
   left open

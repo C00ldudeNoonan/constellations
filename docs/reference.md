@@ -8061,14 +8061,49 @@ changed: `Edit`, `MultiEdit`, `Write` or `NotebookEdit` in Claude Code, and
   saying which files it changed. That exchange's `files_edited` is null, and so
   is the document's. An empty list means no edit was seen.
 
-These fields make the document `transcript/v1.7`, the version of every document
-`sync` writes now, subagents included. `v1` to `v1.6` documents remain valid,
-with all of them null. **The next `sync` rewrites the document of every session
-still on disk**, so models built from them, embeddings included, process those
-documents again; set `embedding.cache_path` to avoid paying again for text that
-did not change. Only Codex documents with patches change in `text` and
-`files_touched`, which now name the patched files. No `--full-refresh` is needed
-unless you add the new fields to a model's `fields`.
+These fields make the document `transcript/v1.7`. `v1` to `v1.6` documents
+remain valid, with all of them null. Only Codex documents with patches changed
+in `text` and `files_touched`, which now name the patched files.
+
+**The other threads a document involved** (issue #1115, ADR-0102).
+`involved_session_ids` lists the `session_id` of every other document whose
+thread the transcript shows it started or exchanged messages with. It is what a
+check over everything a session read needs, to know which other documents hold
+reads of the same session:
+
+| Harness | What is listed | How it is found |
+|---|---|---|
+| Claude Code session | Each subagent it started, as `<session id>-agent-<agent id>` | The result of the call that started it names the subagent (`toolUseResult.agentId`), whatever the tool is called |
+| Claude Code subagent | Each subagent it started | The `agent-<id>.meta.json` of the one it started names it as the parent |
+| Codex thread | Each thread it started or messaged | A `SubAgentActivity` item names the thread |
+
+- **The list says what ran, not what landed.** A subagent is listed whether or
+  not `--include-subagents` landed its document.
+- **A subagent of a copied exchange is listed under the session it ran in.** A
+  session continued under a new id opens with the first one's exchanges, and
+  their subagents land under the first session's id.
+- **Null means not recorded, and an empty list means none.** It is null in a
+  document older than `transcript/v1.8`, and when a launch names no thread: a
+  Claude Code `Agent` or `Task` call whose result names no subagent (a failed
+  launch can still have started one), an id that is not a plain identifier, or
+  more Codex `spawn_agent` calls than started threads. One launch that is not
+  named makes the whole list null.
+- **`automatic_review`** is true when Codex's automatic approval reviewer was on
+  at any time in the thread. Each review runs in a thread of its own, which the
+  reviewed thread neither names nor counts, so reviews are never in the list. It
+  is false for Claude Code, and null when the rollout does not record the
+  setting or the document is older than `transcript/v1.8`.
+- **A Codex thread that another one started** now has that thread's id in
+  `parent_session_id` (`session_meta.parent_thread_id`), review threads included.
+
+These fields make the document `transcript/v1.8`, the version of every document
+`sync` writes now, subagents included. `v1` to `v1.7` documents remain valid,
+with both fields null; a document older than `v1.8` that sets either is refused.
+**The next `sync` rewrites the document of every session still on disk**, so
+models built from them, embeddings included, process those documents again; set
+`embedding.cache_path` to avoid paying again for text that did not change. No
+document's `text` changes. No `--full-refresh` is needed unless you add the new
+fields to a model's `fields`.
 
 **Upgrading Codex documents landed before v1.4.** They were named by the shared
 id, so threads of one session overwrote each other and only the last one
@@ -8179,7 +8214,8 @@ and reads are recorded in the same fields. Its document has:
 | `session_id` | `<session id>-agent-<agent id>`, the same on every sync |
 | `session_group_id` | The id of the session it ran in, however deeply nested. That session's own document has null here, so group by `coalesce(session_group_id, session_id)` |
 | `parent_session_id` | The `session_id` of the document that started it: the session's, or another subagent's. Null when it is not known |
-| `schema_version` | `transcript/v1.7`, as for every document; one landed before v1.7 is `transcript/v1.6` |
+| `involved_session_ids` | The subagents it started itself; see [the other threads a document involved](#agent-transcripts) |
+| `schema_version` | `transcript/v1.8`, as for every document; one landed before v1.7 is `transcript/v1.6` |
 
 The parent comes from the `agent-<id>.meta.json` Claude Code writes beside the
 transcript. Without that file, or when it does not say, `parent_session_id` is

@@ -167,8 +167,10 @@ def test_an_older_document_validates_with_no_group_recorded(
     tmp_path: Path, version: str
 ) -> None:
     payload = _converted(tmp_path, _meta(id=_FORK, session_id=_SESSION), _prompt("Go"))
-    assert payload["schema_version"] == "transcript/v1.7"
+    assert payload["schema_version"] == "transcript/v1.8"
     del payload["session_group_id"]
+    # An older document cannot have these (see the contract).
+    del payload["involved_session_ids"], payload["automatic_review"]
     document = TranscriptDocument.model_validate({**payload, "schema_version": version})
     assert document.session_group_id is None
 

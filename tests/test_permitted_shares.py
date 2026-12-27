@@ -80,7 +80,7 @@ def test_without_a_usable_policy_nothing_is_published_and_the_build_goes_on(
         ({"access_groups": "[]"}, "at least one access group"),
         ({"access_groups": None}, "at least one access group"),
         ({"access_groups": '[" eng"]'}, "its access groups are not valid"),
-        ({"kind": "transcript"}, "publishes documents only"),
+        ({"kind": "something-newer"}, "does not publish this kind of share"),
     ],
     ids=["wider", "none", "null", "malformed", "another kind"],
 )
@@ -129,3 +129,52 @@ def test_a_share_that_cannot_be_redacted_is_left_out(
 
     assert _permitted(tmp_path) == []
     assert "redaction has no recognizer for NOT_A_TYPE" in caplog.text
+
+
+# --- a session's findings or transcript (issue #1115, ADR-0093) -------------------
+
+SESSION = "0f5a2c1e-0000-4aaa-8bbb-000000000001"
+SESSION_RULE: dict[str, Any] = {
+    "id": "sessions", "direction": "out", "action": "allow",
+    "match": {"kind": ["session"]}, "access_groups": ["eng", "platform"],
+}
+
+
+def test_a_sessions_findings_are_published_as_that_session(tmp_path: Path) -> None:
+    _policy(tmp_path, SESSION_RULE)
+
+    (share,) = _permitted(tmp_path, kind="findings", origin_id=SESSION)
+
+    assert (share.kind, share.policy_ref) == ("findings", "org:sessions")
+
+
+@pytest.mark.parametrize(
+    ("rules", "changes", "reason"),
+    [
+        # The rule for notes that let a document through says nothing of a session.
+        ([RULE], {"kind": "findings", "origin_id": SESSION}, "no org rule allows this"),
+        ([SESSION_RULE], {"kind": "transcript", "origin_id": SESSION}, "no org rule allows this"),
+        (
+            [SESSION_RULE, {"id": "no", "direction": "out", "action": "deny",
+                            "match": {"session": [SESSION]}}],
+            {"kind": "findings", "origin_id": SESSION},
+            "a `deny` rule applies",
+        ),
+        # A project made before sessions could be shared does not read the id.
+        ([SESSION_RULE], {"kind": "findings"}, "has no `origin_id`"),
+        ([SESSION_RULE], {"kind": "findings", "origin_id": "not an id"}, "are not valid"),
+    ],
+    ids=["notes-rule", "findings-rule", "denied-later", "no-id", "bad-id"],
+)
+def test_a_session_the_policy_does_not_allow_now_is_left_out(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    rules: list[dict[str, Any]],
+    changes: dict[str, Any],
+    reason: str,
+) -> None:
+    _policy(tmp_path, *rules)
+
+    assert _permitted(tmp_path, **changes) == []
+
+    assert reason in caplog.text

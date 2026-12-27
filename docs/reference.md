@@ -8496,8 +8496,17 @@ A session is shared as **findings**: a note you write about it, checked against
 the session's [landed transcript](#agent-transcripts). `stel share` calls no
 model for this. The design is ADR-0093.
 
-> A group's `stel intake` cannot land a session share yet. It refuses the file
-> and changes nothing.
+The landed transcript has to be a file that one of the project's local sources
+matches, as a note does. Give the landing folder a source:
+
+```yaml
+# sources/transcripts.yml, after `stel transcripts sync --out ./transcripts/ --include-subagents`
+version: 2
+sources:
+  - name: transcripts
+    path: ./transcripts/
+    file_pattern: "*.json"
+```
 
 The findings file is a note in one of the project's local sources: a title, then
 one `## ` section per finding. The first line of each section names the
@@ -8574,6 +8583,22 @@ Transcripts are where credentials get pasted, and the
 **`stel share withdraw SESSION_ID`**, with the id that `status` shows, cancels
 what is on hold. With `--output` it writes one `share_withdrawal/v2` that takes
 back the findings and the transcript, whichever were sent.
+
+**On the group's side** the file goes through
+[`stel intake`](#accept-a-share-into-a-group) like any other. A group on stel
+0.35.0 cannot read it. The group's `sharing.yml` needs a rule for sessions:
+
+```yaml
+  - id: team-sessions
+    direction: out
+    match:
+      kind: [session]
+    action: allow
+    access_groups: [team]
+```
+
+That allows findings. A transcript needs a second rule with
+`content: transcript`.
 
 Once a session is proposed, `.stel/shares.json` is a `share_ledger/v2`, which
 stel 0.35.0 and earlier refuse to read. It goes back to `v1` when it holds notes
@@ -8681,7 +8706,8 @@ stel intake retries.json --from ana --target prod --accept HASH
 
 You need the `pii` extra with its spaCy model, and a
 [`sharing.yml`](#sharing-policy) in the group's project with an `allow` for
-`kind: [document]`. A personal project is refused.
+`kind: [document]`, or for `kind: [session]` to accept
+[agent sessions](#share-an-agent-session). A personal project is refused.
 
 **You vouch for the sender.** `--from` is their subject, as in the group's
 [grants](mcp.md), and it becomes the owner. Nothing in the file can set it: a
@@ -8722,6 +8748,25 @@ review shows as `On hold`. Accepting the same file twice changes nothing.
 **A withdrawal file** goes through the same two steps. It removes the row only if
 the person named by `--from` owns it. There is nothing to approve, so process it
 soon: the group keeps the text until you do.
+
+**A session** arrives as a `share_submission/v3`, and the review has a `Session:`
+line with its id and whether it is `findings` or a `transcript`. It differs from
+a note in four ways:
+
+- The org rule has to be one for `kind: [session]`, and for a transcript one
+  with `content: transcript`. A `deny` or `hold` that names the session's id, or
+  the id its Codex threads share, applies.
+- Its sources are always listed, and each is checked as above. `none` means the
+  sender's stel found that the session used no group record. The list is the
+  sender's: you cannot check that nothing is missing from it.
+- Findings land as one row with `kind` `findings`, and a transcript as another
+  with `kind` `transcript`. `origin_id` is the session's id. A newer file
+  replaces the row, so a finding the sender removed is gone.
+- Findings must still name their exchanges after the group's redaction, or the
+  file is refused.
+
+A session's withdrawal is a `share_withdrawal/v2`. It removes every row of that
+session that the sender owns, and the review lists each one.
 
 **Where it lands.** One row per share in `stel_shares`, in the target's schema,
 keyed on `share_id`. Only `stel intake` should write to it. `policy_ref` names
@@ -8783,9 +8828,18 @@ the policy has stopped allowing.
 
 A run with `--select` or `--source-filter` may not do any of this.
 
-**What a build does not check.** The records a share declared with `--source` are
-checked when it is accepted and not again. If one of them is restricted later,
-the share keeps its audience. Withdraw it, or narrow the policy.
+**What a build does not check.** The records a share declared with `--source`,
+and the sources of a session, are checked when it is accepted and not again. If
+one of them is restricted later, the share keeps its audience. Withdraw it, or
+narrow the policy.
+
+**A session's findings or transcript** are published by the same model, and the
+policy is asked about that session at every build: a `deny` added for its id
+takes it out. This needs `origin_id` among the fields `raw_shares` reads, which
+a project scaffolded before sessions could be shared does not have. Until you
+add it, a session's row is left out and the run says why. A rule that names only
+the id a Codex session's threads share is checked on arrival and not at a build,
+because the row does not keep that id.
 
 **Who can find a share.** Rows are never public, and the index filters on
 `access_groups`, so a reader needs one of the share's groups. `stel search` has

@@ -1,4 +1,4 @@
-from .loader import ConfigError, load_project
+from .loader import ConfigError, load_project, load_project_file
 from .model import (
     AgentContextConfig,
     ChunkConfig,
@@ -44,4 +44,5 @@ __all__ = [
     "SourceFile",
     "TransformConfig",
     "load_project",
+    "load_project_file",
 ]

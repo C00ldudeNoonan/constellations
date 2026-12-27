@@ -47,6 +47,16 @@ def default_dbt_source_name(project_name: str) -> str:
     return f"{DEFAULT_SOURCE_NAME_PREFIX}{project_name}"
 
 
+def dbt_source_for_schema(source_name: str, *, schema: str, target_schema: str) -> str:
+    """The source a table in `schema` is listed under.
+
+    A dbt source has one schema for all its tables, so a placed model needs a
+    source of its own per schema (issue #941). The target's keeps the plain
+    name, and an unplaced project's output is unchanged.
+    """
+    return source_name if schema == target_schema else f"{source_name}__{schema}"
+
+
 def build_dbt_sources(
     project_dir: Path,
     *,
@@ -85,9 +95,6 @@ def build_dbt_sources(
     name = source_name or default_dbt_source_name(project.name)
     catalog = _derive_catalog(resolved.warehouse)
 
-    # A dbt source has one schema for all its tables, so a placed model needs a
-    # source of its own per schema (issue #941). The target's keeps the plain
-    # name, and an unplaced project's output is unchanged.
     target_schema = resolved.warehouse.schema_name
     by_schema: dict[str, list[ModelConfig]] = {}
     for model in selected_models:
@@ -97,7 +104,7 @@ def build_dbt_sources(
 
     sources: list[dict[str, Any]] = []
     for schema in sorted(by_schema, key=lambda s: (s != target_schema, s)):
-        source = name if schema == target_schema else f"{name}__{schema}"
+        source = dbt_source_for_schema(name, schema=schema, target_schema=target_schema)
         sources.append(
             {
                 "name": source,

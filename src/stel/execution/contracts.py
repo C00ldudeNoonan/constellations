@@ -34,6 +34,53 @@ class RunError(Exception):
         super().__init__(*args)
         self.metrics: dict[str, Any] = metrics or {}
         self.progress: dict[str, int] = progress or {}
+        # Set by the runner on an error a model's own stage raised. Such a
+        # message can quote a transform's exception, so a command's `error`
+        # names the model and leaves the text out (ADR-0096).
+        self.model_name: str | None = None
+
+
+class ApprovalRequiredError(RunError):
+    """A deletion, reprocess or cost guard refused, and only a person may release it.
+
+    `code` is stable and `action` says how to approve. Both, and the message,
+    are stel's own text: they reach a command's JSON result (ADR-0096).
+    """
+
+    def __init__(self, message: str, *, code: str, action: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.action = action
+
+
+class SourceRootUnavailable(RunError):
+    """A source's folder, prefix or table is missing or unreadable, so the run
+    stopped before its first model (issue #1105). `code` is stable, one of
+    `sources.SourceRootProblem`; the message is not. Both reach a command's JSON
+    result (ADR-0096), so the message is stel's own text."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class SourceDeletionRefused(ApprovalRequiredError):
+    """A model would remove more published documents than it may without a
+    person's approval. `approvals` holds one `MODEL=FINGERPRINT` for each model
+    that refused, and `action` is the options that approve them all."""
+
+    def __init__(self, message: str, *, approvals: Sequence[str]) -> None:
+        options = " ".join(f"--approve-source-deletions {approval}" for approval in approvals)
+        super().__init__(
+            message,
+            code="source_deletion_refused",
+            action=(
+                "Check that the missing documents were meant to go. To delete their "
+                "rows, a person runs once, without --full-refresh or a filter, with "
+                f"{options}"
+            ),
+        )
+        self.approvals = tuple(approvals)
 
 
 @dataclass
@@ -67,6 +114,9 @@ class ModelRunResult:
     # having started with the first model of the build (issue #623).
     started_at: str | None = None
     completed_at: str | None = None
+    # Differs from the last one reported when the output may have changed
+    # (ADR-0096). None on a skipped model, or when none could be read.
+    data_version: str | None = None
     errors: list[str] = field(default_factory=list)
     # Warnings are aggregated by safe message and never change the run status.
     warnings: dict[str, int] = field(default_factory=dict)

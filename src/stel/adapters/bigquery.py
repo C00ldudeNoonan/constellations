@@ -119,6 +119,7 @@ from .base import (
 from .base import STATE_TABLE as _STATE_TABLE
 from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
 from .bigquery_writer import BigQueryWriterClaim, release_writer_claim, writer_claim_status
+from .data_version import DATA_VERSION_TABLE
 from .registry import register
 
 log = logging.getLogger(__name__)
@@ -3046,6 +3047,9 @@ class BigQueryAdapter(WarehouseAdapter):
             f"SELECT * FROM {ref} LIMIT 0", use_query_cache=False
         ).to_arrow()
         return cast(pl.DataFrame, pl.from_arrow(arrow))
+
+    def list_tables(self) -> list[str]:
+        return [name for name in super().list_tables() if name != DATA_VERSION_TABLE]
 
     def list_all_tables(self, schema: str | None = None) -> list[str]:
         dataset = schema if schema is not None else self.schema

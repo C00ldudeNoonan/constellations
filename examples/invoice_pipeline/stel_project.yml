@@ -9,3 +9,10 @@ source-paths: ["sources"]
 model-paths: ["models"]
 transform-paths: ["transforms"]
 target-path: "target"
+
+# What outside stel reads these models. `stel build --json` says when each one is
+# ready to refresh; stel never refreshes it. This one is `examples/dbt_consumer`.
+downstream:
+  - name: dbt_consumer
+    type: dbt
+    depends_on: [ref('raw_invoices'), ref('invoice_summary')]

@@ -20,7 +20,15 @@ from ..paths import resolve_module_file
 
 
 class CustomTestError(Exception):
-    pass
+    """A custom test that could not be loaded.
+
+    `artifact_message` stands in for a message that quotes the exception the
+    module raised (ADR-0096).
+    """
+
+    def __init__(self, message: str, *, artifact_message: str | None = None) -> None:
+        super().__init__(message)
+        self.artifact_message = artifact_message
 
 
 def load_python_test(module_path: str, project_dir: Path) -> Callable[..., Any]:
@@ -39,7 +47,11 @@ def load_python_test(module_path: str, project_dir: Path) -> Callable[..., Any]:
     except (Exception, SystemExit) as e:
         raise CustomTestError(
             f"Custom test module '{module_path}' could not be imported: "
-            f"{type(e).__name__}: {e}"
+            f"{type(e).__name__}: {e}",
+            artifact_message=(
+                f"Custom test module '{module_path}' could not be imported "
+                f"[{type(e).__name__}]"
+            ),
         ) from e
 
     run_fn: Any = getattr(module, "run", None)

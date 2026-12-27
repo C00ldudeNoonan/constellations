@@ -2,8 +2,9 @@
 
 Reads the `transcript/v1.x` documents `stel transcripts sync` landed, and
 answers with sessions, the files more than one of them touched and the context
-records more than one of them retrieved. It opens no raw transcript, no
-warehouse and no profile.
+records more than one of them retrieved. Of a file it also says which sessions
+edited it, and whether two were editing it at the same time (issue #1095). It
+opens no raw transcript, no warehouse and no profile.
 
 A landing document holds a whole conversation, so the reply is built from an
 allow-list, field by field, and never by dumping a document. Not sent: `text`,
@@ -26,14 +27,22 @@ import posixpath
 import re
 import stat
 import threading
-from collections import Counter
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 from .paths import entry_is_link, is_link, is_link_stat
-from .transcripts.contract import MODEL_NAME_PATTERN, TranscriptContextCall, TranscriptDocument
+from .transcripts.contract import (
+    MODEL_NAME_PATTERN,
+    TranscriptContextCall,
+    TranscriptDocument,
+    TranscriptUsage,
+)
 
 #: Documents read, newest first; the rest are counted, not opened.
 DOCUMENT_LIMIT = 500
@@ -67,6 +76,15 @@ _SKIP_REASONS: tuple[SkipReason, ...] = (
 )
 
 
+# What one session did to a file it touched:
+#   overlap     edited it while another session was editing it too;
+#   edited      edited it, at no time another session shown is known to have;
+#   untimed     edited it, but not every edit's exchange has a start and an end;
+#   none        did not edit it with a tool the transcript records;
+#   unrecorded  its document does not say.
+Edit = Literal["overlap", "edited", "untimed", "none", "unrecorded"]
+
+
 class SessionMapError(Exception):
     """The landing directory cannot be read. The message never holds its path."""
 
@@ -79,9 +97,18 @@ class _ContextUse:
 
 
 @dataclass(frozen=True)
+class _Edits:
+    """When a session edited one file: the start and end of each exchange that
+    did, and whether an exchange was left out for want of them."""
+
+    spans: tuple[tuple[datetime, datetime], ...]
+    untimed: bool
+
+
+@dataclass(frozen=True)
 class _Session:
     """What is kept of one document. `files` maps a path's identity, which is
-    absolute and never sent, to its label."""
+    absolute and never sent, to its label; `edits` has the same keys."""
 
     harness: str
     session_id: str
@@ -90,7 +117,11 @@ class _Session:
     ended_at: str | None
     exchanges: int
     repository: str | None
+    usage: TranscriptUsage | None
+    models: tuple[str, ...] | None
     files: Mapping[str, str]
+    edits: Mapping[str, _Edits]
+    edits_recorded: bool
     context: Mapping[str, _ContextUse]
 
     @property
@@ -266,9 +297,34 @@ def _reduced(document: TranscriptDocument) -> _Session:
         ended_at=document.ended_at.isoformat() if document.ended_at else None,
         exchanges=len(document.exchanges),
         repository=repository.identity if repository is not None else None,
+        usage=document.usage,
+        models=document.models,
         files=files,
+        edits=_edits(document),
+        edits_recorded=document.files_edited is not None,
         context=_context_uses(document),
     )
+
+
+def _edits(document: TranscriptDocument) -> dict[str, _Edits]:
+    spans: dict[str, set[tuple[datetime, datetime]]] = {}
+    untimed: set[str] = set()
+    for exchange in document.exchanges:
+        start, end = exchange.started_at, exchange.ended_at
+        for raw in exchange.files_edited or ():
+            placed = _file_identity(raw, document.project_path)
+            if placed is None:
+                continue
+            known = spans.setdefault(placed[0], set())
+            # A time without an offset cannot be compared with one that has it.
+            if start is None or end is None or start.tzinfo is None or end.tzinfo is None:
+                untimed.add(placed[0])
+            else:
+                known.add((min(start, end), max(start, end)))
+    return {
+        identity: _Edits(tuple(sorted(found)), identity in untimed)
+        for identity, found in spans.items()
+    }
 
 
 def _context_uses(document: TranscriptDocument) -> dict[str, _ContextUse]:
@@ -379,8 +435,13 @@ def _graph(sessions: Sequence[_Session]) -> dict[str, Any]:
             files.setdefault(identity, []).append(index)
         for context_id in session.context:
             context.setdefault(context_id, []).append(index)
-    shared_files, omitted_files = _most_shared(files, sessions)
-    shared_context, omitted_context = _most_shared(context, sessions)
+    edits = {
+        identity: _edits_of(identity, [sessions[i] for i in users])
+        for identity, users in _shared(files, sessions)
+    }
+    overlapping = {identity for identity, states in edits.items() if "overlap" in states}
+    shared_files, omitted_files = _most_shared(files, sessions, first=overlapping)
+    shared_context, omitted_context = _most_shared(context, sessions, first=frozenset())
     return {
         "sessions": [_session_entry(session) for session in sessions],
         "threads": _threads(sessions),
@@ -388,6 +449,7 @@ def _graph(sessions: Sequence[_Session]) -> dict[str, Any]:
             {
                 "label": _file_label([sessions[i].files[identity] for i in users]),
                 "sessions": users,
+                "edits": edits[identity],
             }
             for identity, users in shared_files
         ],
@@ -406,6 +468,18 @@ def _session_entry(session: _Session) -> dict[str, Any]:
         "ended_at": session.ended_at,
         "exchanges": session.exchanges,
         "repository": session.repository,
+        "usage": _usage_entry(session.usage),
+        "models": None if session.models is None else list(session.models),
+    }
+
+
+def _usage_entry(usage: TranscriptUsage | None) -> dict[str, int | None] | None:
+    if usage is None:
+        return None
+    return {
+        "output_tokens": usage.output_tokens,
+        "new_input_tokens": usage.new_input_tokens,
+        "cache_read_tokens": usage.cache_read_tokens,
     }
 
 
@@ -428,21 +502,71 @@ def _file_label(labels: Sequence[str]) -> str:
     return min(labels, key=lambda label: (label.startswith("…"), len(label), label))
 
 
-def _most_shared(
+@dataclass(frozen=True)
+class _Spans:
+    """Exchanges as sorted starts and ends, to count those that meet a time."""
+
+    starts: Sequence[datetime]
+    ends: Sequence[datetime]
+
+    @classmethod
+    def of(cls, spans: Sequence[tuple[datetime, datetime]]) -> _Spans:
+        return cls(sorted(start for start, _ in spans), sorted(end for _, end in spans))
+
+    def meeting(self, start: datetime, end: datetime) -> int:
+        """How many share a moment with `start`..`end`, leaving out any that
+        began at the same instant. Two sessions do not send a prompt in the same
+        millisecond: that is one exchange, copied into a second document when
+        Claude Code continues a session under a new id."""
+        begun = bisect_right(self.starts, end)
+        over = bisect_left(self.ends, start)
+        same = bisect_right(self.starts, start) - bisect_left(self.starts, start)
+        return begun - over - same
+
+
+def _edits_of(identity: str, users: Sequence[_Session]) -> list[Edit]:
+    """What each of `users` did to one file, in order. Threads of one session
+    do not overlap with each other: a fork repeats its parent's history."""
+    grouped: dict[tuple[str, str], list[tuple[datetime, datetime]]] = defaultdict(list)
+    for session in users:
+        if identity in session.edits:
+            grouped[session.whole_session].extend(session.edits[identity].spans)
+    every = _Spans.of([span for spans in grouped.values() for span in spans])
+    own = {group: _Spans.of(spans) for group, spans in grouped.items()}
+
+    def state(session: _Session) -> Edit:
+        edits = session.edits.get(identity)
+        if edits is None:
+            return "none" if session.edits_recorded else "unrecorded"
+        mine = own[session.whole_session]
+        if any(every.meeting(*span) > mine.meeting(*span) for span in edits.spans):
+            return "overlap"
+        return "untimed" if edits.untimed else "edited"
+
+    return [state(session) for session in users]
+
+
+def _shared(
     users: Mapping[str, list[int]], sessions: Sequence[_Session]
-) -> tuple[list[tuple[str, list[int]]], int]:
-    """What more than one session used, the most shared first and within the
-    limits, and how many were left out."""
+) -> list[tuple[str, list[int]]]:
+    """What more than one session used, the most shared first."""
     counted = [
         (len({sessions[i].whole_session for i in indexes}), key, indexes)
         for key, indexes in users.items()
     ]
-    shared = sorted(
-        (item for item in counted if item[0] > 1), key=lambda item: (-item[0], item[1])
-    )
+    counted.sort(key=lambda item: (-item[0], item[1]))
+    return [(key, indexes) for count, key, indexes in counted if count > 1]
+
+
+def _most_shared(
+    users: Mapping[str, list[int]], sessions: Sequence[_Session], *, first: AbstractSet[str]
+) -> tuple[list[tuple[str, list[int]]], int]:
+    """What more than one session used, within the limits, and how many were
+    left out: `first` before the rest, each the most shared first."""
+    shared = sorted(_shared(users, sessions), key=lambda item: item[0] not in first)
     kept: list[tuple[str, list[int]]] = []
     edges = 0
-    for _, key, indexes in shared[:SHARED_LIMIT]:
+    for key, indexes in shared[:SHARED_LIMIT]:
         edges += len(indexes)
         if edges > EDGE_LIMIT:
             break

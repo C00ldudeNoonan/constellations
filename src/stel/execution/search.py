@@ -84,6 +84,7 @@ from ..state_reconciliation import BoundedReconciler, UpstreamRecord
 from ..timing import PhaseTimings
 from ..versioning import compute_model_code_version
 from .contracts import ModelRunResult, RunError
+from .data_version import before_output_change
 from .mirror import sync_mirror_after_publish
 
 log = logging.getLogger(__name__)
@@ -765,6 +766,7 @@ def _run_search_model(
                     if not pending:
                         continue
                     _drop_indices_before_first_write()
+                    before_output_change(adapter)
                     coordinator.verify_publish(publish_lease)
                     if not collection_exists:
                         store.create_collection(spec)
@@ -909,6 +911,7 @@ def _run_search_model(
                         if not record_ids:
                             continue
                         _drop_indices_before_first_write()
+                        before_output_change(adapter)
                         coordinator.verify_publish(publish_lease)
                         digest = canonical_fingerprint(
                             {
@@ -943,6 +946,7 @@ def _run_search_model(
                     stale_pages.close()
 
                 if not collection_exists:
+                    before_output_change(adapter)
                     coordinator.verify_publish(publish_lease)
                     store.create_collection(spec)
                 if (
@@ -1021,6 +1025,9 @@ def _run_search_model(
             # publish would skip rows the old collection never received.
             # `state_swapped` lets the failure path clear that state, so the
             # next run reconciles against nothing and republishes in full.
+            # A resumed generation can reach here having written no row, and what
+            # readers see changes all the same.
+            before_output_change(adapter)
             with timings.phase("state"):
                 coordinator.begin_state_swap(publish_lease)
                 _activate_generation(

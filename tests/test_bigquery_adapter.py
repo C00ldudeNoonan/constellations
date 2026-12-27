@@ -70,6 +70,7 @@ from stel.adapters.bigquery import (
 )
 from stel.adapters.bigquery_writer import BigQueryWriterClaim
 from stel.adapters.duckdb import DuckDBAdapter
+from stel.adapters.errors import WarehouseBusyError, WriterClaimRetainedError
 from stel.adapters.serialized import SerializedAdapter
 from stel.cli import cli
 from stel.config.identifiers import LEGACY_SCHEMA_NAME
@@ -1254,8 +1255,10 @@ def test_writer_claim_retains_uncertain_jobs_and_requires_quiescent_recovery(fai
     assert error.value.__suppress_context__
     assert len(client.claims) == 1
     contender = _adapter(client)
-    with pytest.raises(AdapterError, match="claim unavailable"):
+    # A held claim is typed, so a command can report `busy` (issue #1104).
+    with pytest.raises(WarehouseBusyError, match="claim unavailable") as busy:
         contender.append_rows("docs", frame)
+    assert busy.value.code == "bigquery_writer_claimed"
     assert len(client.loads) == 1
     # An operator must stop the owner AND establish terminal jobs before
     # manually removing the claim. There is deliberately no timed steal API.
@@ -1279,6 +1282,8 @@ def test_writer_claim_never_deletes_another_owner_or_accepts_a_lost_acquisition(
         with _adapter(client).writer_claim():
             pytest.fail("an ambiguous acquisition authorized work")
     assert "sensitive-acquisition-response" not in str(error.value)
+    # A request that failed is not another writer: waiting would not help.
+    assert not isinstance(error.value, WarehouseBusyError)
     assert len(client.claims) == 1
     client = _FakeClient()
     owner = _adapter(client)
@@ -1507,7 +1512,7 @@ def test_interrupt_keeps_claim_when_job_never_finishes(monkeypatch: pytest.Monke
     client = _FakeClient()
     client.query_results.append(job)
     adapter = _adapter(client)
-    with interrupt_on_termination(), pytest.raises(AdapterError) as error:
+    with interrupt_on_termination(), pytest.raises(WriterClaimRetainedError) as error:
         with adapter.writer_claim():
             adapter.scalar("SELECT 1")
     assert job.cancel_calls == 1
@@ -5381,6 +5386,7 @@ def test_integration_sync_watermark_round_trips_and_overwrites() -> None:
     the exact gap `state_generation` alone cannot close.
     """
     from stel.adapters import StateRecord, StateScope, SyncWatermark
+    from stel.adapters.data_version import mint_data_version, read_data_version
 
     dataset = "stel_it_" + os.urandom(3).hex()
     cfg = parse_warehouse_config(
@@ -5406,6 +5412,15 @@ def test_integration_sync_watermark_round_trips_and_overwrites() -> None:
             adapter.execute(f"INSERT INTO {adapter.table_ref('parent_model')} VALUES ('x', 1)")
             content = adapter.table_content_fingerprint("parent_model")
             assert content is not None and content.rows == 1
+
+            # Data versions (ADR-0096): one row a model, replaced each time.
+            assert read_data_version(adapter, "parent_model") is None
+            minted = [mint_data_version(adapter, "parent_model") for _ in range(2)]
+            assert minted[0] != minted[1]
+            assert read_data_version(adapter, "parent_model") == minted[1]
+            assert adapter.rows(
+                f"SELECT COUNT(*) FROM {adapter.table_ref('stel_data_version')}"
+            ) == [(1,)]
 
             # WHEN NOT MATCHED: first write for this (child, parent) pair.
             watermark = SyncWatermark(state=state, content=content)

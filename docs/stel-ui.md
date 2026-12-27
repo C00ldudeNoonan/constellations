@@ -113,7 +113,8 @@ stel ui --sessions landing
 Open **sessions**. The map draws each session, the files more than one session
 touched, and the context more than one session retrieved from a stel MCP server.
 A solid purple line means the session cited the context in a reply; a dotted one
-means it was only returned. Select a shape to see its details. To pick up new
+means it was only returned. A larger circle wrote more tokens. A red triangle is
+a file two sessions were editing at the same time. Select a shape to see its details. To pick up new
 sessions, run `sync` again and reload the page.
 
 What it shows, and what it leaves out:
@@ -128,8 +129,13 @@ What it shows, and what it leaves out:
   its session and counts toward the 500 below.
 - **The newest 500 sessions and threads.** The page says how many it left out,
   and how many documents it could not read.
-- **The same file in two worktrees counts as two files.** Codex sessions show
-  few files, because their transcripts record edits in another form.
+- **The same file in two worktrees counts as two files.**
+- **"At the same time" is approximate.** It means the two exchanges overlapped,
+  from prompt to last step, not that the edits collided. An edit made by a shell
+  command is not seen.
+- **"Not recorded" is not zero.** Sessions landed by an older stel have no token
+  counts or edits until you run `sync` again, and one whose transcript is gone
+  stays that way.
 
 ## Who can see it
 

@@ -139,7 +139,12 @@ def code_version_payload(
             dict(effective_extraction)
             if effective_extraction is not None
             else extraction.model_dump(
-                exclude={"flush_every", "publish_every", "on_source_deletion"}
+                exclude={
+                    "flush_every",
+                    "publish_every",
+                    "on_source_deletion",
+                    "source_deletion_limit",
+                }
             )
             if extraction
             else None

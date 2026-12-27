@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,19 +13,24 @@ from ._distribution import distribution_version
 from .adapters import StateScope, create_adapter
 from .adapters.base import RETRIEVAL_PUBLISH_STAGE
 from .agent_context import contract_descriptor
+from .atomic_file import replace_text
+from .command_result import Outcome, Verdict, run_verdict, with_envelope
 from .compiler import validate_project_contract, validate_retrieval_capabilities
-from .config import load_project
+from .config import ConfigError, load_project, load_project_file
 from .config.class_hierarchy import ClassDef
 from .config.model import LLMTransformConfig, ModelConfig
 from .config.project import ProjectConfig
 from .config.source import SourceConfig
 from .dag import NodeKind, ProjectDAG, parse_ref
+from .dbt_export import dbt_source_for_schema, default_dbt_source_name
+from .downstream import downstream_inputs, validate_downstream
 from .embedding import (
     effective_search_config,
     resolve_search_embedding_options,
 )
 from .execution.contracts import ModelRunResult
 from .hashing import canonical_fingerprint
+from .paths import is_link, resolve_within_project
 from .profile import (
     ProfileError,
     ResolvedProfile,
@@ -48,7 +53,11 @@ from .versioning import (
 )
 from .vocabulary_sources import has_warehouse_vocabularies, resolve_warehouse_vocabularies
 
-MANIFEST_VERSION = 1
+# The manifest of a project with no search or agent-context model. 7 names the
+# graph by unique id, as the serving manifest does; 1 named it by node name
+# (issue #1111). The two manifests share one run of numbers, so a number always
+# means one shape: 2 to 5 were serving manifests.
+MANIFEST_VERSION = 7
 # The serving manifest: written for a project with a search or agent-context
 # model, and the artifact the MCP server reads. v3 adds `declarations`, the
 # project's `classes:` and `vocabularies:` as compiled (issue #669), so the
@@ -104,9 +113,8 @@ class ManifestSnapshot:
 
 def _write_manifest_files(shared: Path, per_target: Path, content: str) -> None:
     """Write the per-target manifest first, so the shared copy never leads it."""
-    per_target.parent.mkdir(parents=True, exist_ok=True)
-    per_target.write_text(content, encoding="utf-8")
-    shared.write_text(content, encoding="utf-8")
+    replace_text(per_target, content)
+    replace_text(shared, content)
 
 
 def capture_manifest(
@@ -169,6 +177,11 @@ def _build_manifest_from_project(
         if has_search
         else ProjectDAG(sources, models)
     )
+    validate_downstream(
+        project,
+        source_names={source.name for source in sources},
+        model_names={model.name for model in models},
+    )
     if has_search:
         validate_retrieval_capabilities(models, project, resolved)
     if has_search or has_agent_context:
@@ -200,18 +213,8 @@ def _build_manifest_from_project(
         "models": [
             _model_dict(m, project, project_dir, resolved) for m in models
         ],
-        "dag": {
-            "execution_order": dag.execution_order(),
-            "nodes": [
-                {"name": n, "kind": dag.nodes[n].kind.value}
-                for n in dag.nodes
-            ],
-            "edges": [
-                [pred, succ]
-                for succ, preds in dag.predecessors.items()
-                for pred in preds
-            ],
-        },
+        "downstream": _downstream_entries(project, dag),
+        "dag": _graph(project, dag),
     }
 
 
@@ -223,7 +226,6 @@ def write_manifest(
 ) -> Path:
     project, _, _ = load_project(project_dir)
     target_dir = (project_dir / project.target_path).resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
     out = target_dir / MANIFEST_FILENAME
     payload, resolved = _build_with_profile(
         project_dir, target=target, profiles_dir=profiles_dir
@@ -242,6 +244,36 @@ def write_manifest(
 RUN_RESULTS_VERSION_KEY = "dbt_ml_version"
 
 
+# 2: `outcome` and `error` in the metadata, and `tests`, `dbt_source` and
+# `data_version` on each row (ADR-0096). A file without the key is version 1.
+RUN_RESULTS_SCHEMA_VERSION = 2
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """The configuration a run used, so that reporting it does not read it again."""
+
+    project: ProjectConfig
+    sources: list[SourceConfig]
+    models: list[ModelConfig]
+    # None when the profile could not be resolved: a completed run never fails
+    # just to describe its target.
+    resolved: ResolvedProfile | None
+
+
+def load_run_context(
+    project_dir: Path, *, target: str | None, profiles_dir: Path | None
+) -> RunContext:
+    project, sources, models = load_project(project_dir)
+    try:
+        resolved = resolve_profile(
+            project, project_dir, target=target, profiles_dir=profiles_dir
+        )
+    except ProfileError:
+        resolved = None
+    return RunContext(project, sources, models, resolved)
+
+
 def build_run_results(
     project_dir: Path,
     results: list[ModelRunResult],
@@ -254,73 +286,99 @@ def build_run_results(
     test_failures: dict[str, list[str]] | None = None,
     invocation_id: str | None = None,
 ) -> dict[str, Any]:
+    """The run_results.json payload of a run that reached its end, for a caller
+    that holds only its results. See `run_results_payload`."""
+    failed_tests = [name for name, labels in (test_failures or {}).items() for _ in labels]
+    return run_results_payload(
+        load_run_context(project_dir, target=target, profiles_dir=profiles_dir),
+        results,
+        invocation=invocation,
+        invocation_id=invocation_id,
+        verdict=run_verdict(
+            results, skipped=skipped or [], failed_tests=failed_tests, failures={}
+        ),
+        skipped=skipped or [],
+        test_failures=test_failures or {},
+        tests={},
+        downstream=None,
+        elapsed_seconds=elapsed_seconds,
+    )
+
+
+def run_results_payload(
+    context: RunContext | None,
+    results: Sequence[ModelRunResult],
+    *,
+    invocation: str,
+    invocation_id: str | None,
+    verdict: Verdict,
+    skipped: Sequence[str],
+    test_failures: Mapping[str, list[str]],
+    tests: Mapping[str, list[dict[str, Any]]],
+    downstream: list[dict[str, Any]] | None,
+    elapsed_seconds: float | None,
+) -> dict[str, Any]:
     """Assemble the run_results.json payload: run-level metadata (target,
-    counts, status) plus per-model status and the fully-qualified relation each
-    model materialized into. This is the contract Dagster reads to attach
-    materialization metadata (issue #87).
+    counts, status, outcome) plus per-model status and the fully-qualified
+    relation each model materialized into. This is the contract an orchestrator
+    reads (issue #87, ADR-0096).
+
+    `context` is None for a command that failed before it had a project.
 
     `test_failures` maps model_name → hard-failed test labels (from `build`). A
     model that materialized fine but failed a test has empty `errors`, so its
     status must be derived here too — otherwise a failing test on a leaf model
-    (no skipped descendants) would report `success` while the command exits 1."""
-    skipped = skipped or []
-    test_failures = test_failures or {}
-    target_block = _target_block(project_dir, target=target, profiles_dir=profiles_dir)
-    catalog = target_block["catalog"] if target_block else None
-    schema = target_block["schema"] if target_block else None
-    _, sources, models = load_project(project_dir)
-    dag = ProjectDAG(sources, models)
-    model_names = {model.name for model in models}
-    considered_models = [
-        name
-        for name in [*(r.model_name for r in results), *skipped]
-        if name in model_names
-    ]
-    sources_considered = dag.required_sources(considered_models)
+    (no skipped descendants) would report `success` while the command exits 1.
+
+    `tests` maps model_name → its tests, for each model whose tests ran.
+
+    `downstream` is `downstream_report`'s, or None from a command that tests
+    nothing or ended before its first model."""
+    resolved = None if context is None else context.resolved
+    models = {} if context is None else {model.name: model for model in context.models}
+    sources_considered: list[str] = []
+    if context is not None:
+        considered = [
+            name for name in [*(r.model_name for r in results), *skipped] if name in models
+        ]
+        dag = ProjectDAG(context.sources, context.models)
+        sources_considered = dag.required_sources(considered)
+
+    def finish_row(row: dict[str, Any], status: str) -> dict[str, Any]:
+        name = row["model_name"]
+        model = models.get(name)
+        # A search model publishes to an index, which is not a relation.
+        has_relation = model is None or model.search is None
+        row["status"] = status
+        row["test_failures"] = test_failures.get(name, [])
+        row["tests"] = tests.get(name)
+        row["relation"] = _relation(resolved, name) if has_relation else None
+        row["dbt_source"] = _dbt_source(context, name) if has_relation else None
+        return row
 
     result_rows: list[dict[str, Any]] = []
     n_error = 0
     for r in results:
-        failed = test_failures.get(r.model_name, [])
+        failed = bool(r.errors or test_failures.get(r.model_name))
         # Distinct terminal outcomes (budget_exceeded, cancelled) win over
         # the derived error/success so operators can tell a stopped run
-        # from a broken one; both still count as errors.
-        status = r.status or ("error" if (r.errors or failed) else "success")
-        n_error += status != "success"
-        row = asdict(r)
-        row["status"] = status
-        row["test_failures"] = failed
-        model = next((item for item in models if item.name == r.model_name), None)
-        row["relation"] = (
-            None
-            if model is not None and model.search is not None
-            else _relation(catalog, schema, r.model_name)
-        )
-        result_rows.append(row)
-
+        # from a broken one; both carry errors, so they count as errors.
+        # `unchanged` carries none: that model is up to date.
+        n_error += failed
+        status = "error" if failed and r.status in (None, "unchanged") else r.status
+        result_rows.append(finish_row(asdict(r), status or "success"))
     for name in skipped:
         row = asdict(ModelRunResult(model_name=name, materialization="", kind="skipped"))
-        row["status"] = "skipped"
-        row["test_failures"] = []
-        model = next((item for item in models if item.name == name), None)
-        row["relation"] = (
-            None
-            if model is not None and model.search is not None
-            else _relation(catalog, schema, name)
-        )
-        result_rows.append(row)
+        result_rows.append(finish_row(row, "skipped"))
 
-    overall = "error" if (n_error or skipped) else "success"
     metadata: dict[str, Any] = {
+        "schema_version": RUN_RESULTS_SCHEMA_VERSION,
         RUN_RESULTS_VERSION_KEY: distribution_version(),
         "generated_at": _now(),
         "invocation": invocation,
-        # Joins this payload to the run-event file and the warehouse run log
-        # (ALE-1007). None when a caller did not mint one.
-        "invocation_id": invocation_id,
-        "status": overall,
+        "status": "success" if verdict.outcome is Outcome.SUCCESS else "error",
         "elapsed_seconds": elapsed_seconds,
-        "target": target_block,
+        "target": _target_block(context),
         "sources_considered": sources_considered,
         "counts": {
             "total": len(results) + len(skipped),
@@ -330,7 +388,13 @@ def build_run_results(
             "warnings": sum(sum(r.warnings.values()) for r in results),
         },
     }
-    return {"metadata": metadata, "results": result_rows}
+    # `invocation_id` joins this payload to the run-event file and the warehouse
+    # run log (ALE-1007). None when a caller did not mint one.
+    return with_envelope(
+        {"metadata": metadata, "results": result_rows, "downstream": downstream},
+        invocation_id=invocation_id,
+        verdict=verdict,
+    )
 
 
 def write_run_results(
@@ -345,9 +409,6 @@ def write_run_results(
     test_failures: dict[str, list[str]] | None = None,
     invocation_id: str | None = None,
 ) -> Path:
-    project, _, _ = load_project(project_dir)
-    target_dir = (project_dir / project.target_path).resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
     payload = build_run_results(
         project_dir,
         results,
@@ -359,30 +420,53 @@ def write_run_results(
         test_failures=test_failures,
         invocation_id=invocation_id,
     )
-    out = target_dir / RUN_RESULTS_FILENAME
-    out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    out = _project_run_results_path(project_dir, load_project_file(project_dir))
+    replace_text(out, json.dumps(payload, indent=2))
     return out
 
 
-def _target_block(
-    project_dir: Path,
-    *,
-    target: str | None,
-    profiles_dir: Path | None,
-) -> dict[str, Any] | None:
-    """Warehouse target descriptor for run_results. Returns None if the profile
-    can't be resolved (never fail a completed run just to describe its target)."""
-    project, _, _ = load_project(project_dir)
+def run_results_path(project_dir: Path) -> Path | None:
+    """Where this project's run_results.json is, or None if stel has none here.
+
+    Reads the project file alone, so a broken model file does not hide the path.
+    When the project file itself cannot be read, only a file at the default path
+    that stel wrote is named: a directory that is not a stel project can hold
+    dbt's own `target/run_results.json`.
+    """
     try:
-        resolved = resolve_profile(
-            project, project_dir, target=target, profiles_dir=profiles_dir
-        )
-    except ProfileError:
+        return _project_run_results_path(project_dir, load_project_file(project_dir))
+    except ConfigError:
+        default = project_dir / ProjectConfig.model_fields["target_path"].default
+        path = default / RUN_RESULTS_FILENAME
+        return path if _is_stel_run_results(path) else None
+
+
+def _project_run_results_path(project_dir: Path, project: ProjectConfig) -> Path:
+    target_dir = resolve_within_project(
+        project.target_path, project_dir, surface="`target-path`"
+    )
+    return target_dir / RUN_RESULTS_FILENAME
+
+
+def _is_stel_run_results(path: Path) -> bool:
+    if is_link(path) or not path.is_file():
+        return False
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    metadata = payload.get("metadata") if isinstance(payload, dict) else None
+    return isinstance(metadata, dict) and RUN_RESULTS_VERSION_KEY in metadata
+
+
+def _target_block(context: RunContext | None) -> dict[str, Any] | None:
+    """Warehouse target descriptor for run_results, or None if it is not known."""
+    if context is None or context.resolved is None:
         return None
-    w = resolved.warehouse
+    w = context.resolved.warehouse
     return {
-        "profile": resolved.profile_name,
-        "name": resolved.target_name,
+        "profile": context.resolved.profile_name,
+        "name": context.resolved.target_name,
         "adapter_type": w.type,
         "schema": w.schema_name,
         "catalog": w.catalog_name(),
@@ -390,9 +474,10 @@ def _target_block(
     }
 
 
-def _relation(
-    catalog: str | None, schema: str | None, name: str
-) -> dict[str, Any]:
+def _relation(resolved: ResolvedProfile | None, name: str) -> dict[str, Any]:
+    catalog = resolved.warehouse.catalog_name() if resolved is not None else None
+    # A relation can be placed in another schema than the target's (ADR-0078).
+    schema = resolved.warehouse.schema_of(name) if resolved is not None else None
     parts = [p for p in (catalog, schema, name) if p]
     return {
         "catalog": catalog,
@@ -400,6 +485,19 @@ def _relation(
         "name": name,
         "fully_qualified": ".".join(parts),
     }
+
+
+def _dbt_source(context: RunContext | None, name: str) -> dict[str, str] | None:
+    """The names `stel emit-dbt-sources` gives this table by default."""
+    if context is None or context.resolved is None:
+        return None
+    warehouse = context.resolved.warehouse
+    source = dbt_source_for_schema(
+        default_dbt_source_name(context.project.name),
+        schema=warehouse.schema_of(name),
+        target_schema=warehouse.schema_name,
+    )
+    return {"source": source, "table": name}
 
 
 def _llm_dict(config: LLMTransformConfig | None) -> dict[str, Any] | None:
@@ -480,11 +578,7 @@ def _model_dict(
     if model.agent_context is not None:
         model_dict["agent_context"] = {
             **contract_descriptor(model.agent_context.grain),
-            "relation": _relation(
-                resolved.warehouse.catalog_name(),
-                resolved.warehouse.schema_of(model.name),
-                model.name,
-            ),
+            "relation": _relation(resolved, model.name),
             "unique_id": f"model.{project.name}.{model.name}",
         }
     return model_dict
@@ -576,28 +670,8 @@ def _build_manifest_v2(
         "search_groups": group_manifest_entries(
             project, models, published=_published_members(model_nodes)
         ),
-        "dag": {
-            "execution_order": [
-                _unique_id(dag.nodes[name].kind, project.name, name)
-                for name in dag.execution_order()
-            ],
-            "nodes": [
-                {
-                    "name": node.name,
-                    "kind": node.kind.value,
-                    "unique_id": _unique_id(node.kind, project.name, node.name),
-                }
-                for node in dag.all_nodes_in_order()
-            ],
-            "edges": [
-                [
-                    _unique_id(dag.nodes[pred].kind, project.name, pred),
-                    _unique_id(dag.nodes[succ].kind, project.name, succ),
-                ]
-                for succ, predecessors in dag.predecessors.items()
-                for pred in predecessors
-            ],
-        },
+        "downstream": _downstream_entries(project, dag),
+        "dag": _graph(project, dag),
     }
 
 
@@ -614,11 +688,7 @@ def _model_dict_v2(
         row["resource_type"] = "model"
         row["output"] = {
             "type": "warehouse_relation",
-            "relation": _relation(
-                resolved.warehouse.catalog_name(),
-                resolved.warehouse.schema_of(model.name),
-                model.name,
-            ),
+            "relation": _relation(resolved, model.name),
         }
         return row
 
@@ -750,6 +820,42 @@ def _model_dict_v2(
                 ),
             },
         },
+    }
+
+
+def _downstream_entries(project: ProjectConfig, dag: ProjectDAG) -> list[dict[str, Any]]:
+    """The `downstream:` block, its inputs named as the graph names them."""
+    return [
+        {
+            "name": downstream.name,
+            "type": downstream.type,
+            "depends_on": [
+                _unique_id(dag.nodes[name].kind, project.name, name)
+                for name in downstream_inputs(downstream)
+            ],
+        }
+        for downstream in project.downstream
+    ]
+
+
+def _graph(project: ProjectConfig, dag: ProjectDAG) -> dict[str, Any]:
+    """The graph, the same in both manifests."""
+
+    def unique_id(name: str) -> str:
+        return _unique_id(dag.nodes[name].kind, project.name, name)
+
+    return {
+        "execution_order": [unique_id(name) for name in dag.execution_order()],
+        "nodes": [
+            {"name": node.name, "kind": node.kind.value, "unique_id": unique_id(node.name)}
+            for node in dag.all_nodes_in_order()
+        ],
+        # Sorted, because predecessors are a set and would move between runs.
+        "edges": [
+            [unique_id(pred), unique_id(succ)]
+            for succ, predecessors in dag.predecessors.items()
+            for pred in sorted(predecessors)
+        ],
     }
 
 

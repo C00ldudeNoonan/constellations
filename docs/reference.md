@@ -8494,8 +8494,7 @@ time to notice.
 
 A session is shared as **findings**: a note you write about it, checked against
 the session's [landed transcript](#agent-transcripts). `stel share` calls no
-model for this. The design is
-[ADR-0093](adr/0093-a-session-is-shared-as-one-findings-file-and-its-sources-are-the-whole-sessions.md).
+model for this. The design is ADR-0093.
 
 > A group's `stel intake` cannot land a session share yet. It refuses the file
 > and changes nothing.

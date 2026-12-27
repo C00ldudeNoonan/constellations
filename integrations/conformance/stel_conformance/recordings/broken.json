@@ -1,0 +1,37 @@
+{
+  "steps": [
+    {
+      "exit_code": 2,
+      "name": "config_error",
+      "payload": {
+        "downstream": null,
+        "metadata": {
+          "counts": {
+            "error": 0,
+            "skipped": 0,
+            "success": 0,
+            "total": 0,
+            "warnings": 0
+          },
+          "dbt_ml_version": "0.0.0",
+          "elapsed_seconds": 0.0,
+          "error": {
+            "action": "Fix the project, then run the command again.",
+            "code": "invalid_project",
+            "message": "Invalid YAML at /project/models/notes.yml:\n  /project/models/notes.yml:3:5 [models.0.name] Field required [type=missing]\n  /project/models/notes.yml:3:5 [models.0.nme] Extra inputs are not permitted [type=extra_forbidden]",
+            "retryable": false
+          },
+          "generated_at": "2026-01-01T00:00:00+00:00",
+          "invocation": "build",
+          "invocation_id": "00000000000000000000000000000001",
+          "outcome": "config_error",
+          "schema_version": 2,
+          "sources_considered": [],
+          "status": "error",
+          "target": null
+        },
+        "results": []
+      }
+    }
+  ]
+}

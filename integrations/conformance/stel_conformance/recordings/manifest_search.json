@@ -1,0 +1,112 @@
+{
+  "dag": {
+    "edges": [
+      [
+        "model.shop.totals",
+        "model.shop.digest"
+      ],
+      [
+        "source.shop.docs",
+        "model.shop.notes"
+      ],
+      [
+        "model.shop.notes",
+        "search_index.shop.notes_search"
+      ],
+      [
+        "model.shop.notes",
+        "model.shop.totals"
+      ]
+    ],
+    "execution_order": [
+      "model.shop.notes",
+      "search_index.shop.notes_search",
+      "model.shop.totals",
+      "model.shop.digest"
+    ],
+    "nodes": [
+      {
+        "kind": "source",
+        "name": "docs",
+        "unique_id": "source.shop.docs"
+      },
+      {
+        "kind": "model",
+        "name": "notes",
+        "unique_id": "model.shop.notes"
+      },
+      {
+        "kind": "search_index",
+        "name": "notes_search",
+        "unique_id": "search_index.shop.notes_search"
+      },
+      {
+        "kind": "model",
+        "name": "totals",
+        "unique_id": "model.shop.totals"
+      },
+      {
+        "kind": "model",
+        "name": "digest",
+        "unique_id": "model.shop.digest"
+      }
+    ]
+  },
+  "downstream": [
+    {
+      "depends_on": [
+        "model.shop.notes"
+      ],
+      "name": "notes_board",
+      "type": "other"
+    },
+    {
+      "depends_on": [
+        "model.shop.totals"
+      ],
+      "name": "totals_mart",
+      "type": "other"
+    },
+    {
+      "depends_on": [
+        "model.shop.digest"
+      ],
+      "name": "digest_mail",
+      "type": "other"
+    }
+  ],
+  "manifest_version": 6,
+  "models": [
+    {
+      "description": null,
+      "name": "digest",
+      "tags": [],
+      "tests": []
+    },
+    {
+      "description": null,
+      "name": "notes",
+      "tags": [],
+      "tests": [
+        {
+          "not_null": "note_id"
+        }
+      ]
+    },
+    {
+      "description": null,
+      "name": "notes_search",
+      "tags": [],
+      "tests": []
+    },
+    {
+      "description": null,
+      "name": "totals",
+      "tags": [],
+      "tests": []
+    }
+  ],
+  "project": {
+    "name": "shop"
+  }
+}

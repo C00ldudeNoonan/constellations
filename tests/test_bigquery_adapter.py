@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import polars as pl
 import pyarrow as pa
@@ -2681,7 +2681,7 @@ def test_iceberg_column_ddl_maps_polars_dtypes() -> None:
     )
     assert adapter._iceberg_column_ddl(df) == (
         "`s` STRING, `i` INT64, `f` FLOAT64, `b` BOOL, `d` DATE, "
-        "`ts` TIMESTAMP, `dt` DATETIME, `vec` ARRAY<FLOAT64>, "
+        "`ts` TIMESTAMP, `dt` TIMESTAMP, `vec` ARRAY<FLOAT64>, "
         "`obj` STRUCT<`a` INT64, `c` STRING>, `n` NUMERIC"
     )
 
@@ -7156,6 +7156,97 @@ def test_dataframe_drift_does_not_swallow_an_unexpected_conversion_error(
 
     with pytest.raises(ValueError, match="unexpected"):
         adapter._dataframe_type_drift(adapter._existing_table("docs"), batch)
+
+
+def _every_scalar() -> dict[str, tuple[pl.Series, str]]:
+    """One value of every polars dtype `_bq_scalar_type` names, with the type a
+    BigQuery table reports after a Parquet load created the column."""
+    at = datetime(2026, 1, 1, 5)
+    integers = (
+        pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64,
+    )
+    return {
+        "bool": (pl.Series([True]), "BOOLEAN"),
+        **{f"i_{t}".lower(): (pl.Series([1], dtype=t), "INTEGER") for t in integers},
+        "f32": (pl.Series([1.5], dtype=pl.Float32), "FLOAT"),
+        "f64": (pl.Series([1.5], dtype=pl.Float64), "FLOAT"),
+        "string": (pl.Series(["x"]), "STRING"),
+        "categorical": (pl.Series(["x"], dtype=pl.Categorical), "STRING"),
+        "enum": (pl.Series(["x"], dtype=pl.Enum(["x"])), "STRING"),
+        "binary": (pl.Series([b"x"]), "BYTES"),
+        "decimal": (pl.Series(["1.25"]).cast(pl.Decimal(38, 9)), "NUMERIC"),
+        "date": (pl.Series([at.date()]), "DATE"),
+        "time": (pl.Series([at.time()]), "INTEGER"),
+        "naive_ms": (pl.Series([at], dtype=pl.Datetime("ms")), "TIMESTAMP"),
+        "naive_us": (pl.Series([at], dtype=pl.Datetime("us")), "TIMESTAMP"),
+        "naive_ns": (pl.Series([at], dtype=pl.Datetime("ns")), "INTEGER"),
+        "utc_ms": (_utc_series(at, "ms"), "TIMESTAMP"),
+        "utc_us": (_utc_series(at, "us"), "TIMESTAMP"),
+        "utc_ns": (_utc_series(at, "ns"), "INTEGER"),
+    }
+
+
+def _utc_series(at: datetime, unit: Literal["ms", "us", "ns"]) -> pl.Series:
+    return pl.Series([at.replace(tzinfo=UTC)], dtype=pl.Datetime(unit, "UTC"))
+
+
+def test_a_batch_matches_the_table_its_own_first_load_created() -> None:
+    """Issue #1121: the type map said DATETIME and TIME where a load creates
+    TIMESTAMP and INTEGER, so the second load of the same data was refused. The
+    live test below is what keeps these expected types true."""
+    scalars = _every_scalar()
+    client = _FakeClient()
+    _drift_target(client, **{name: created for name, (_, created) in scalars.items()})
+    adapter = _adapter(client)
+    batch = pl.DataFrame({name: series for name, (series, _) in scalars.items()})
+
+    assert adapter._dataframe_type_drift(adapter._existing_table("docs"), batch) == []
+
+
+def test_a_datetime_batch_is_refused_by_a_datetime_column() -> None:
+    """The load stages a TIMESTAMP, which BigQuery will not write to a DATETIME
+    column, so say so before the staging load rather than after it (#1121)."""
+    client = _FakeClient()
+    _drift_target(client, at="DATETIME")
+    adapter = _adapter(client)
+    batch = pl.DataFrame({"at": [datetime(2026, 1, 1)]})
+
+    [drift] = adapter._dataframe_type_drift(adapter._existing_table("docs"), batch)
+    assert drift.column == "at"
+
+
+@pytest.mark.skipif(
+    not _BQ_PROJECT, reason="set STEL_BQ_TEST_PROJECT to run BigQuery integration"
+)
+def test_integration_every_scalar_type_loads_twice() -> None:
+    """Issue #1121, against real BigQuery: each type is the one the map names,
+    and the second load of the same columns merges."""
+    scalars = _every_scalar()
+    cfg = parse_warehouse_config(
+        {
+            "type": "bigquery",
+            "project": _BQ_PROJECT,
+            "dataset": "stel_it_" + os.urandom(3).hex(),
+        }
+    )
+    adapter = create_adapter(cfg)
+    assert isinstance(adapter, BigQueryAdapter)
+    columns = {name: series for name, (series, _) in scalars.items()}
+    try:
+        with adapter:
+            for key in ("a", "b"):
+                adapter.materialize_incremental(
+                    "docs", pl.DataFrame({"id": [key], **columns}), key_col="id"
+                )
+            table = adapter._existing_table("docs")
+            assert table is not None
+            created = {f.name: f.field_type for f in table.schema if f.name != "id"}
+            assert created == {name: kind for name, (_, kind) in scalars.items()}
+            assert adapter.rows(
+                f"SELECT COUNT(*) FROM {adapter.table_ref('docs')}"
+            ) == [(2,)]
+    finally:
+        adapter._reset_storage_for_test()
 
 
 @pytest.mark.skipif(

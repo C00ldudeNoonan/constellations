@@ -1,0 +1,7 @@
+# The integrations run in an orchestrator's environment, which can be older
+# than stel's own: same rules as the repository, for Python 3.10.
+extend = "../pyproject.toml"
+target-version = "py310"
+
+[lint.per-file-ignores]
+"**/tests/**/*.py" = ["ANN", "PYI"]

@@ -40,6 +40,14 @@ Use these maintained references rather than copying volatile feature lists:
   behind `src/stel/backends/`, and vendor inference behavior behind a provider
   registry/contract. Establish that seam before adding another vendor; avoid
   integration-specific branches in `runner.py`.
+- Orchestrator integrations live under `integrations/`, each its own
+  distribution with its own lock file (ADR-0096). They start `stel` as a
+  command and read its JSON result; they never import stel, and stel never
+  imports an orchestrator. `integrations/conformance/` is the suite every one
+  of them runs. Its recordings are what real stel prints, kept true by
+  `tests/test_conformance_recordings.py`: a change to a result or manifest
+  field an integration reads is a contract change, made with the recordings
+  and the integrations in the same pull request.
 - Configuration uses strict Pydantic v2 models. Compiler/preflight validation
   should reject bad configuration before source discovery, credentials, remote
   calls, or warehouse mutation.

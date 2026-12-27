@@ -19,6 +19,7 @@ from stel.cli import cli
 from stel.progress import OutputLevel, _format_duration, _TerminalReporter
 from stel.synth import generate_invoices
 from stel.table_layout import column_width
+from tests.support_examples import drop_downstream
 
 # Straddle the old ledger width (24) and the old summary width (22): below,
 # exactly at, one past, and far past each.
@@ -84,6 +85,7 @@ def long_named_project(tmp_path: Path, example_project_dir: Path) -> Path:
         dst,
         ignore=shutil.ignore_patterns("data", "target", "__pycache__"),
     )
+    drop_downstream(dst)
     generate_invoices(2, dst / "data" / "invoices", seed=1)
     return dst
 

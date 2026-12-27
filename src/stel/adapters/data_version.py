@@ -53,5 +53,13 @@ def read_data_version(adapter: WarehouseAdapter, model_name: str) -> str | None:
     return str(found[0][0]) if found else None
 
 
+def read_data_versions(adapter: WarehouseAdapter) -> dict[str, str]:
+    """The version of every model that has one, by model name."""
+    if adapter.table_column_names(DATA_VERSION_TABLE) is None:
+        return {}
+    found = adapter.rows(f"SELECT model_name, data_version FROM {_table(adapter)}")
+    return {str(name): str(version) for name, version in found}
+
+
 def _table(adapter: WarehouseAdapter) -> str:
     return f"{adapter.schema_ref}.{adapter.quote_ident(DATA_VERSION_TABLE)}"

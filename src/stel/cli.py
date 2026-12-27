@@ -1544,6 +1544,7 @@ def _empty_run_results(invocation: str) -> Callable[[frozenset[str]], dict[str, 
             skipped=[],
             test_failures={},
             tests={},
+            downstream=None,
             elapsed_seconds=None,
         )
 

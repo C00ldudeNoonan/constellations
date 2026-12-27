@@ -19,6 +19,7 @@ from stel.cli import cli
 from stel.orphans import find_orphans, format_orphans
 from stel.runner import run_project
 from stel.synth import generate_invoices
+from tests.support_examples import drop_downstream
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
@@ -36,6 +37,7 @@ def invoice_project(tmp_path: Path) -> Path:
         dst,
         ignore=shutil.ignore_patterns("data", "target", "__pycache__"),
     )
+    drop_downstream(dst)
     generate_invoices(5, dst / "data" / "invoices", seed=1)
     return dst
 
@@ -132,6 +134,7 @@ def test_dropping_a_for_each_axis_value_orphans_that_variant(tmp_path: Path) -> 
         project,
         ignore=shutil.ignore_patterns("data", "target", "__pycache__"),
     )
+    drop_downstream(project)
     generate_invoices(3, project / "data" / "invoices", seed=1)
     # The downstream models reference the template name, which a for_each
     # expansion removes; the experiment is on the extraction step alone.

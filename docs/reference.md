@@ -8841,7 +8841,56 @@ shows the change.
 The versions are in `stel_data_version`, one row a model, beside `stel_state`. If
 that table is dropped, every model reports one change.
 
-**What a result can contain.** `error` holds only text stel wrote. It names models
+### Downstream assets
+
+A dbt project, a dashboard or a mailer that reads stel's tables goes stale when they
+change. Declare it in `stel_project.yml`, and `build` says when it is ready to
+refresh (ADR-0096):
+
+```yaml
+downstream:
+  - name: support_marts
+    type: dbt              # dbt | dashboard | other
+    depends_on: [ref('tickets'), ref('ticket_summary')]
+  - name: support_dashboard
+    type: dashboard
+    depends_on: [ref('ticket_summary')]
+```
+
+All three keys are required. `depends_on` names models, search indexes included. A
+name that is not a model, a source, a model named twice, or a `name` that a model,
+a source or another entry has, is refused by `stel compile` and every command that
+runs models. A dbt project is one entry, because dbt knows which of its own models
+read which source. stel never refreshes anything itself.
+
+`stel build --json` has a top-level `downstream` list, with an entry for each
+declared downstream that reads a model this build selected:
+
+```json
+{"name": "support_dashboard", "type": "dashboard", "ready": true,
+ "inputs": {"ticket_summary": "<data_version>"}}
+```
+
+**Refresh it when `ready` is true and `inputs` differs from what you last delivered,
+and record `inputs` after the refresh succeeds.** A retry, a fixed test and a build
+of one model then each lead to the right refresh, and a refresh that failed is tried
+again.
+
+- `ready` is false when a model it reads failed, failed a test, was skipped, or was
+  not reached before the build stopped. A test with `severity: warn` does not count.
+- A model it reads that this build did not select is judged by its recorded version
+  alone. stel does not look back at whether an earlier build of that model passed.
+- An input is null, and `ready` false, when the model has no recorded version: it was
+  never built, was last built by a stel release without `data_version`, or the
+  versions could not be read. Building the model once fixes the first two.
+- `downstream` is null from `stel run`, which tests nothing, and from a build that
+  ended before its first model.
+
+A downstream nobody declared is never reported.
+
+### What a result can contain
+
+`error` holds only text stel wrote. It names models
 and settings, never a credential, the name of an environment variable, document
 text or a provider's response. An error stel cannot vouch for is given by its type
 and the detail stays on stderr. Test messages leave out sample values and the text
@@ -8869,7 +8918,12 @@ keeps one open blocks that; stel retries for about two seconds, then fails with
 run results under `target-path`:
 
 - **`manifest.json`** — project, sources, models, refs, tags, `code_version` per
-  model, DAG nodes+edges+execution order. The shared copy reflects the most
+  model, the declared [`downstream`](#downstream-assets) assets, and DAG
+  nodes+edges+execution order. `dag` has one shape in every project: each node has
+  `name`, `kind` and `unique_id`, and `edges`, `execution_order` and a downstream's
+  `depends_on` hold unique ids such as `model.shop.tickets`. A project with no
+  search or agent-context model writes `manifest_version: 7`; it was 1 while its
+  graph used plain names (issue #1111). The shared copy reflects the most
   recent compile, run, or build across all targets. A project
   with a search or agent-context model writes the serving manifest
   (`manifest_version: 6`), which also carries `declarations`: the project's
@@ -8894,7 +8948,7 @@ run results under `target-path`:
   the release that produced it; new row keys such as these two are added
   without a new `schema_version` (now 2), so a consumer
   reads the keys it knows. `outcome` and `error` in the metadata, and `tests`,
-  `dbt_source` and `data_version` on each row, are described under [JSON results](#json-results). LLM extraction models also carry
+  `dbt_source` and `data_version` on each row, and the `downstream` list, are described under [JSON results](#json-results). LLM extraction models also carry
   token accounting in `metrics` (API calls, cache hits, input/output/cache
   tokens, and `estimated_cost_usd` when the profile sets `pricing:`).
   `run`/`build` also accept `--json` to print this payload to stdout. The file

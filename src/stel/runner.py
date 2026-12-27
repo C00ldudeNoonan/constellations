@@ -47,6 +47,7 @@ from .cost_guard import (
     project_cost,
 )
 from .dag import NodeKind, ProjectDAG, is_dbt_ref, parse_ref
+from .downstream import versions_before_run
 from .exception_chain import release_frames
 from .execution import ApprovalRequiredError
 from .execution import ModelRunResult as ModelRunResult
@@ -189,6 +190,11 @@ class BuildResult:
     failures: dict[str, RunError] = field(default_factory=dict)
     #: None until the project and profile have loaded.
     context: RunContext | None = None
+    #: What a build is about to run, in order. None until it starts on the first
+    #: model, and on a plain run, which tests nothing and so reports no downstream.
+    selected: list[str] | None = None
+    #: The recorded `data_version` of each model before this build.
+    versions_before: dict[str, str] = field(default_factory=dict)
 
 
 def _validate_deletion_approvals(
@@ -788,6 +794,8 @@ def build_project(
             accept_cost=accept_cost,
             confirm_cost=confirm_cost,
         )
+        out.versions_before = versions_before_run(adapter, project, selected)
+        out.selected = list(selected)
         for name in selected:
             model = models_by_name[name]
             if name in blocked:

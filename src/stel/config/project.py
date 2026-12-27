@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from .class_hierarchy import ClassDeclaration, class_names, validate_classes
+from .downstream import DownstreamConfig
 from .identifiers import DEFAULT_DUCKDB_FILENAME, DEFAULT_SCHEMA_NAME
 from .ontology import OntologyImport
 from .relation_characteristics import check_relation_characteristics
@@ -87,6 +88,9 @@ class ProjectConfig(BaseModel):
     # upstream. Checked as a whole at compile time (`search_groups.py`), since
     # coverage is a property of the members together, not of any one of them.
     search_groups: tuple[SearchGroupConfig, ...] = Field(default_factory=tuple)
+    # What outside stel reads this project's models (ADR-0096). Checked against
+    # the models at compile time (`stel.downstream`).
+    downstream: tuple[DownstreamConfig, ...] = Field(default_factory=tuple)
 
     # A project that imports an ontology may refer to an imported class from
     # a hand-written relation, term or `subclass_of:`, so every cross-reference

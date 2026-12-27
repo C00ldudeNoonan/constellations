@@ -23,6 +23,7 @@ from .config.project import ProjectConfig
 from .config.source import SourceConfig
 from .dag import NodeKind, ProjectDAG, parse_ref
 from .dbt_export import dbt_source_for_schema, default_dbt_source_name
+from .downstream import downstream_inputs, validate_downstream
 from .embedding import (
     effective_search_config,
     resolve_search_embedding_options,
@@ -52,7 +53,11 @@ from .versioning import (
 )
 from .vocabulary_sources import has_warehouse_vocabularies, resolve_warehouse_vocabularies
 
-MANIFEST_VERSION = 1
+# The manifest of a project with no search or agent-context model. 7 names the
+# graph by unique id, as the serving manifest does; 1 named it by node name
+# (issue #1111). The two manifests share one run of numbers, so a number always
+# means one shape: 2 to 5 were serving manifests.
+MANIFEST_VERSION = 7
 # The serving manifest: written for a project with a search or agent-context
 # model, and the artifact the MCP server reads. v3 adds `declarations`, the
 # project's `classes:` and `vocabularies:` as compiled (issue #669), so the
@@ -172,6 +177,11 @@ def _build_manifest_from_project(
         if has_search
         else ProjectDAG(sources, models)
     )
+    validate_downstream(
+        project,
+        source_names={source.name for source in sources},
+        model_names={model.name for model in models},
+    )
     if has_search:
         validate_retrieval_capabilities(models, project, resolved)
     if has_search or has_agent_context:
@@ -203,18 +213,8 @@ def _build_manifest_from_project(
         "models": [
             _model_dict(m, project, project_dir, resolved) for m in models
         ],
-        "dag": {
-            "execution_order": dag.execution_order(),
-            "nodes": [
-                {"name": n, "kind": dag.nodes[n].kind.value}
-                for n in dag.nodes
-            ],
-            "edges": [
-                [pred, succ]
-                for succ, preds in dag.predecessors.items()
-                for pred in preds
-            ],
-        },
+        "downstream": _downstream_entries(project, dag),
+        "dag": _graph(project, dag),
     }
 
 
@@ -300,6 +300,7 @@ def build_run_results(
         skipped=skipped or [],
         test_failures=test_failures or {},
         tests={},
+        downstream=None,
         elapsed_seconds=elapsed_seconds,
     )
 
@@ -314,6 +315,7 @@ def run_results_payload(
     skipped: Sequence[str],
     test_failures: Mapping[str, list[str]],
     tests: Mapping[str, list[dict[str, Any]]],
+    downstream: list[dict[str, Any]] | None,
     elapsed_seconds: float | None,
 ) -> dict[str, Any]:
     """Assemble the run_results.json payload: run-level metadata (target,
@@ -328,7 +330,10 @@ def run_results_payload(
     status must be derived here too — otherwise a failing test on a leaf model
     (no skipped descendants) would report `success` while the command exits 1.
 
-    `tests` maps model_name → its tests, for each model whose tests ran."""
+    `tests` maps model_name → its tests, for each model whose tests ran.
+
+    `downstream` is `downstream_report`'s, or None from a command that tests
+    nothing or ended before its first model."""
     resolved = None if context is None else context.resolved
     models = {} if context is None else {model.name: model for model in context.models}
     sources_considered: list[str] = []
@@ -386,7 +391,7 @@ def run_results_payload(
     # `invocation_id` joins this payload to the run-event file and the warehouse
     # run log (ALE-1007). None when a caller did not mint one.
     return with_envelope(
-        {"metadata": metadata, "results": result_rows},
+        {"metadata": metadata, "results": result_rows, "downstream": downstream},
         invocation_id=invocation_id,
         verdict=verdict,
     )
@@ -665,28 +670,8 @@ def _build_manifest_v2(
         "search_groups": group_manifest_entries(
             project, models, published=_published_members(model_nodes)
         ),
-        "dag": {
-            "execution_order": [
-                _unique_id(dag.nodes[name].kind, project.name, name)
-                for name in dag.execution_order()
-            ],
-            "nodes": [
-                {
-                    "name": node.name,
-                    "kind": node.kind.value,
-                    "unique_id": _unique_id(node.kind, project.name, node.name),
-                }
-                for node in dag.all_nodes_in_order()
-            ],
-            "edges": [
-                [
-                    _unique_id(dag.nodes[pred].kind, project.name, pred),
-                    _unique_id(dag.nodes[succ].kind, project.name, succ),
-                ]
-                for succ, predecessors in dag.predecessors.items()
-                for pred in predecessors
-            ],
-        },
+        "downstream": _downstream_entries(project, dag),
+        "dag": _graph(project, dag),
     }
 
 
@@ -835,6 +820,42 @@ def _model_dict_v2(
                 ),
             },
         },
+    }
+
+
+def _downstream_entries(project: ProjectConfig, dag: ProjectDAG) -> list[dict[str, Any]]:
+    """The `downstream:` block, its inputs named as the graph names them."""
+    return [
+        {
+            "name": downstream.name,
+            "type": downstream.type,
+            "depends_on": [
+                _unique_id(dag.nodes[name].kind, project.name, name)
+                for name in downstream_inputs(downstream)
+            ],
+        }
+        for downstream in project.downstream
+    ]
+
+
+def _graph(project: ProjectConfig, dag: ProjectDAG) -> dict[str, Any]:
+    """The graph, the same in both manifests."""
+
+    def unique_id(name: str) -> str:
+        return _unique_id(dag.nodes[name].kind, project.name, name)
+
+    return {
+        "execution_order": [unique_id(name) for name in dag.execution_order()],
+        "nodes": [
+            {"name": node.name, "kind": node.kind.value, "unique_id": unique_id(node.name)}
+            for node in dag.all_nodes_in_order()
+        ],
+        # Sorted, because predecessors are a set and would move between runs.
+        "edges": [
+            [unique_id(pred), unique_id(succ)]
+            for succ, predecessors in dag.predecessors.items()
+            for pred in sorted(predecessors)
+        ],
     }
 
 

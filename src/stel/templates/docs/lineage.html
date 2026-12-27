@@ -19,7 +19,7 @@
 
 <h2>Edges</h2>
 <pre><code>graph LR
-{% for edge in dag.edges %}    {{ edge[0] }} --> {{ edge[1] }}
+{% for edge in dag.edges %}    {{ edge[0].split('.')[-1] }} --> {{ edge[1].split('.')[-1] }}
 {% endfor %}</code></pre>
 
 <p class="muted">

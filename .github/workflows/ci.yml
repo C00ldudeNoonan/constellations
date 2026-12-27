@@ -82,9 +82,9 @@ jobs:
       - name: Pytest on the floor (Python 3.10, Dagster 1.11.0)
         working-directory: integrations/dagster-stel
         run: |
-          uv venv --python 3.10 .venv-floor
-          uv pip install --python .venv-floor/bin/python -e . "dagster==1.11.0" pytest
-          .venv-floor/bin/python -m pytest -q
+          uv venv --python 3.10 "$RUNNER_TEMP/floor"
+          uv pip install --python "$RUNNER_TEMP/floor/bin/python" -e . "dagster==1.11.0" pytest
+          "$RUNNER_TEMP/floor/bin/python" -m pytest -q
       - name: Build
         working-directory: integrations/dagster-stel
         run: uv build

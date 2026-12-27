@@ -2930,8 +2930,12 @@ would leave duplicates or delete a row the batch did not name. Run with
 BigQuery compare DataFrame and SQL incremental batches alike, before any write.
 
 On BigQuery a DataFrame batch's type comes from its polars dtype (integers are
-`INT64`, floats `FLOAT64`, a naive datetime `DATETIME`, a timezone-aware one
-`TIMESTAMP`, a decimal `NUMERIC`), compared with the target's column type under
+`INT64`, floats `FLOAT64`, a decimal `NUMERIC`). It is the type a load creates:
+a datetime is `TIMESTAMP` with or without a time zone, one without a zone being
+read as UTC, and a time of day or a nanosecond datetime is stored as `INT64`.
+Cast a nanosecond datetime to microseconds to store it as `TIMESTAMP`. A datetime
+batch into an existing `DATETIME` column is a type change, because BigQuery
+rejects that write. The batch's type is compared with the target's column type under
 the same rules as above, with one difference from DuckDB: a scalar batch column
 into a `STRING` column is a type change, not stored as text. What the
 comparison leaves out is left to BigQuery: a nested (`STRUCT`) or repeated

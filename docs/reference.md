@@ -329,7 +329,8 @@ using an operator-managed symlink.
 `stel clean` removes only known local artifacts under `target-path`
 (`manifest.json`, `run_results.json`, generated `sources.yml`, `docs/`, the
 `runs/*.jsonl` event files, the `star_map/` HTML and bundle pairs, and classic-ML
-`artifacts/`). It preserves configured warehouse/cache files and
+`artifacts/`), and the temporary copies of them that a killed command can leave.
+It preserves configured warehouse/cache files and
 unknown files, never calls an adapter-level database/schema/dataset reset,
 rejects project-root or source/model/transform overlap, and refuses symlinked
 paths. There is no `--force` option.
@@ -601,8 +602,9 @@ declaration. Configuration failures exit 2.
   model. Most useful for PDF / LLM / HTML (I/O- or API-bound). The LLM cache
   is lock-serialized so threading is safe.
 - `--approve-source-deletions MODEL=FINGERPRINT` approves one reviewed source
-  snapshot for a guarded incremental extraction model. It can be repeated for
-  distinct models; see [guarding source deletions](#guarding-source-deletions).
+  snapshot for an incremental extraction model with a guard or a deletion limit.
+  It can be repeated for distinct models; see [when source documents
+  disappear](#when-source-documents-disappear).
 - `--select` / `--exclude` limit source discovery as well as model execution;
   an unrelated GCS branch is never listed or authenticated.
 - `--source-filter GLOB` (repeatable) on `run`/`build` scopes a run to the
@@ -641,11 +643,101 @@ declaration. Configuration failures exit 2.
   on the warehouse's comparison semantics for string literals against that
   type, so prefer string partition keys.
 
+## When source documents disappear
+
+An unfiltered `stel run` or `stel build` removes the published documents its
+source no longer lists. Their chunks, embeddings and index entries go with them.
+Three settings decide how much can go without a person saying so:
+
+| On the extraction model | A run that would remove documents |
+| --- | --- |
+| nothing (the default, `on_source_deletion: delete`) | removes them, however many |
+| `source_deletion_limit:` | removes them up to the limit, and is refused over it |
+| `on_source_deletion: guard` | is refused until each removal is approved |
+
+**A missing source is an error under all three.** If the folder is not there
+(its drive is not mounted, or it was renamed), the run stops before its first
+model, changes nothing and exits 1. A folder that is really a file, or that
+cannot be read, is refused the same way. This includes a first run, so create
+the folder, or run `stel seed`, before the first `stel run`. Only sources that a
+selected model extracts from are required.
+
+**An empty folder is not a missing one.** A folder that is there and holds
+nothing matching `file_pattern` lists no documents, so everything published from
+it is removed, with a warning. That is how to remove a whole source on purpose:
+empty the folder, keep it, and run. git does not keep an empty folder; commit a
+file that `file_pattern` does not match, such as `.gitkeep`. It is also a
+remaining risk: on Linux and macOS an unmounted drive often leaves an empty
+folder behind. A `source_deletion_limit` covers that case, and a renamed
+subfolder or a changed `file_pattern`, which also look like deletions.
+
+What counts as missing, by source:
+
+| Source | Refused as missing or unreadable | Read as empty |
+| --- | --- | --- |
+| Local folder | not there, a file, or unreadable, in whole or in part | there, with nothing that matches |
+| `gs://bucket/prefix` | no such bucket, no access, or **no object at all under the prefix** | the prefix holds an object, even just its own `prefix/` folder object, and none match |
+| `gs://bucket` | no such bucket, or no access | the bucket is empty, or nothing matches |
+| `gdrive://` | the folder is gone, not shared, in the trash, or not a folder | there, with nothing that matches |
+| `warehouse://` (tables, views, object tables) | no such relation, or it cannot be read | the relation has no rows |
+
+GCS has no folders, so it cannot say whether a prefix is empty or was never
+there. stel takes it as missing, because the other answer deletes. For a prefix
+that is empty on purpose, create the folder object ("Create folder" in the
+console). A `--source-filter` run deletes nothing, so one that lists no object
+is not refused.
+
+`stel plan` reports the same refusals, without changing its exit code; with
+`--json` they go to stderr. `stel plan --pending` reads no source, and reports an
+extraction model as `unsupported`. Under `run --watch`, a refused re-run prints
+the error, changes nothing and keeps watching. An embedded dbt build raises.
+
+### Limiting source deletions
+
+```yaml
+source: ref('my_documents')
+extraction:
+  backend: json
+  source_deletion_limit:
+    max_documents: 50   # and/or
+    max_share: 0.1      # of the model's published documents
+materialization: incremental
+```
+
+Off unless you set it. It counts **documents**, not rows or chunks: the ones
+this model has published that its source no longer lists. A run that removes
+exactly the limit goes ahead, and one more is refused. With both set, going over
+either refuses. `max_documents` is a whole number from 1, and `max_share` is
+between 0 and 1.
+
+The limit is per model and per run. All selected models are checked before the
+first one runs, so a refusal leaves every table and index as it was. The error
+names each model over its limit, with the counts and an approval. If the source
+is incomplete, restore it and run again. If the removal is right, review it and
+approve it:
+
+```bash
+stel build --approve-source-deletions my_model=FINGERPRINT
+```
+
+This is the approval described under [guarding source
+deletions](#guarding-source-deletions), with the same binding: it covers one
+exact listing against one exact published state, and the deletion checks that
+state again in its own transaction, which needs DuckDB, MotherDuck or BigQuery.
+An approval that does not match is refused even when the removal is under the
+limit.
+
+`--full-refresh` is checked too, and cannot be approved: approve on an ordinary
+run first, then refresh. Runs with `--source-filter`, `--read-filter` or
+`--new-only` delete nothing and are not checked. The limit does not see slow
+loss: ten runs that each remove 9% all pass a `max_share` of 0.1. It requires
+`materialization: incremental`; a `full` model is still protected from a missing
+source. Embedded dbt builds refuse a model that sets it, because stel keeps no
+record there of what was published. Changing the limit reprocesses nothing.
+
 ## Guarding source deletions
 
-Incremental extraction normally removes previously published documents absent
-from the next source listing. An incomplete listing can therefore remove valid
-data. To require an explicit review before those removals, opt in on the model:
+To require an explicit review before any removal, opt in on the model:
 
 ```yaml
 source: ref('my_documents')
@@ -655,7 +747,7 @@ extraction:
 materialization: incremental
 ```
 
-The default is `delete`, preserving existing behavior. With `guard`, an
+The default is `delete`. With `guard`, an
 unfiltered run refuses when previously published documents are absent, before
 deleting or extracting any documents for that model. The error gives the count
 and a fingerprint, not the document identifiers. Compare the source listing
@@ -889,10 +981,11 @@ that costs: for every selected model, whether its `code_version` still matches
 the rows its published state records, how many rows the next run would
 reprocess, which downstream models the change reaches, roughly how many
 provider requests that implies, and — when the target keeps a run log — what
-those rows cost. It reads stel's own state table and run log, lists the
-warehouse's tables, and nothing else — no source discovery, no provider call,
-no model table's rows — so it is safe to run against production before a
-change is.
+those rows cost. It reads stel's own state table and run log, and lists the
+warehouse's tables. It checks that each selected source is there, and lists a
+source only for a model with a [deletion limit or
+guard](#when-source-documents-disappear). It makes no provider call and reads no
+model table's rows, so it is safe to run against production before a change is.
 
 ```
 $ stel plan --select 'document_registry+'   # the rag_chunks_pipeline example, after changing chunk_size
@@ -1062,7 +1155,8 @@ reports `upstream_missing`. The exit code is **3** when any model has pending
 rows and **0** when none do (1 is an error), so a sensor can branch without
 parsing. `--dry-run` reads nothing, so it exits 0 whatever is waiting, and
 `upstream_missing` and `unsupported` models are not pending; read the `status`
-in the JSON when that distinction matters. `--json` prints `target/pending.json` (`schema_version: 1`).
+in the JSON when that distinction matters. `--json` prints the payload of `target/pending.json`
+(`schema_version: 1`), and prints one on a failure too: see [JSON results](#json-results).
 `--dry-run` reads nothing and, on BigQuery, prints the warehouse's byte estimate for the pending report queries. DuckDB
 does not bill by bytes, so it reports null.
 
@@ -1326,7 +1420,9 @@ long streaming stage does not block other models (issue #923).
 
 `--json` is the machine path and goes quiet: the payload on stdout is the whole
 output, with no ledger on stderr. Add `-v` alongside it to get the log channel
-back while keeping stdout a single parseable payload.
+back while keeping stdout a single parseable payload. Anything a transform, or a
+program it starts, writes to stdout goes to stderr instead. [JSON results](#json-results)
+describes the payload, which is printed on a failure too.
 
 With `--source-filter`, the reported per-source count is the post-filter
 selected count, so it always reflects what is actually processed. For runs
@@ -2676,6 +2772,9 @@ prefix and then discarding the rest. Only whole segments qualify: `AMAT*` does
 not narrow (it would exclude `AMATX/…`, which the glob matches), and a glob
 beginning with a wildcard narrows nothing. Document identity is unaffected —
 the source-relative path still carries the segment the listing prefix absorbed.
+
+**A prefix with no object at all is an error**, not an empty source; see [when
+source documents disappear](#when-source-documents-disappear).
 
 Incremental identity comes from the object listing (md5 → crc32c →
 generation), so unchanged objects are skipped **without downloading
@@ -7742,10 +7841,10 @@ Reduction is the contract, not a tuning knob: user prompts (truncated beyond
 prose are kept; thinking blocks, tool result bodies, and tool argument values
 are dropped. Each tool call contributes one line — name, argument
 fingerprint, ok/error, and the byte count of the output that was dropped —
-and the file paths named by file-bearing arguments become per-exchange
-`files_touched`, the corpus's best search filter. Sidechain (subagent) records
-never land in the session's document, and meta records and Codex
-instruction/environment messages never land at all.
+and the file paths named by file-bearing arguments, or by Codex's own report of
+a patch, become per-exchange `files_touched`, the corpus's best search filter.
+Sidechain (subagent) records never land in the session's document, and meta
+records and Codex instruction/environment messages never land at all.
 
 Claude Code also writes some output as an ordinary user turn, and that is
 dropped too (issue #972): a `!` shell command and its output
@@ -7930,6 +8029,47 @@ every session still on disk, so models built from them, embeddings included,
 process those documents again. A session no longer on disk keeps its older
 document and the rows it had.
 
+**Token usage and models** (issue #1094). A document's `usage` has the tokens of
+the replies in it, and `models` the language models that wrote them:
+
+| Field | Value |
+|---|---|
+| `usage.output_tokens` | Tokens written, reasoning included |
+| `usage.new_input_tokens` | Input not read from the prompt cache, including what was written to it |
+| `usage.cache_read_tokens` | Input read from the prompt cache |
+| `models` | Names as the harness recorded them, sorted |
+
+- **Null means not recorded, never zero.** If one reply is missing a count, that
+  total is null, because the sum of the others would be too low.
+- **A reply is counted once.** Claude Code repeats its usage on every record the
+  reply spans, and Codex reports running totals; neither is added up.
+- **A document counts its own transcript.** A Claude Code session's `usage` leaves
+  out its subagents, and each Codex thread has its own, so adding them together
+  counts nothing twice. A session continued under a new id, or a fork, can open
+  with a copy of earlier replies, and those are in both documents.
+
+**Files edited** (issue #1095). `files_edited`, on each exchange and on the
+document, lists the files of `files_touched` that the harness's own editing tool
+changed: `Edit`, `MultiEdit`, `Write` or `NotebookEdit` in Claude Code, and
+`apply_patch` in Codex. Paths are as the harness wrote them, as in
+`files_touched`.
+
+- An edit that failed, was refused, or has no result in the transcript is not
+  listed.
+- An edit made by a shell command or an MCP server's tool is not seen.
+- **Null means not recorded.** Some Codex subagent rollouts hold a patch without
+  saying which files it changed. That exchange's `files_edited` is null, and so
+  is the document's. An empty list means no edit was seen.
+
+These fields make the document `transcript/v1.7`, the version of every document
+`sync` writes now, subagents included. `v1` to `v1.6` documents remain valid,
+with all of them null. **The next `sync` rewrites the document of every session
+still on disk**, so models built from them, embeddings included, process those
+documents again; set `embedding.cache_path` to avoid paying again for text that
+did not change. Only Codex documents with patches change in `text` and
+`files_touched`, which now name the patched files. No `--full-refresh` is needed
+unless you add the new fields to a model's `fields`.
+
 **Upgrading Codex documents landed before v1.4.** They were named by the shared
 id, so threads of one session overwrote each other and only the last one
 converted was kept.
@@ -7969,6 +8109,30 @@ converted was kept.
    files and do not change; one drafted from Codex sessions may cite a shared id
    under `evidence.sessions`.
 
+**Continued Claude Code sessions** (issue #1099). When Claude Code continues a
+session under a new id, the new transcript can open with a copy of the first
+one's records. Each lands under its own id, taken from the transcript's file
+name, so the copied exchanges are in both documents. A file you renamed gets the
+id its last records carry.
+
+stel 0.35.0 and earlier named such a document after the first session, and
+whichever of the two was converted last replaced the other. The next `sync` lands
+both, for every transcript still on disk. If the first session's transcript is
+gone, its document may hold the continued session instead, and `sync` leaves it
+there as a second copy. This lists those, to delete:
+
+```python
+import json
+from pathlib import Path
+
+landing = Path("<landing-dir>")
+for path in landing.glob("claude-code-*.json"):
+    document = json.loads(path.read_text(encoding="utf-8"))
+    source = Path(document["source_path"]).stem
+    if source != document["session_id"] and (landing / f"claude-code-{source}.json").exists():
+        print(path)
+```
+
 `sync` skips any transcript modified within `--min-idle-seconds`
 (default 300): that file is a live session, and its sealed exchanges land on
 a later pass. Landing writes are atomic and named `{harness}-{session_id}.json`,
@@ -8000,7 +8164,7 @@ stel transcripts convert <subagent.jsonl> --out <landing-dir> --include-subagent
 
 **The flag is per landing directory, and every model reading that directory gains
 the new documents**: search, retrieval judgments, correction inputs and any count
-of sessions. Without it nothing changes. With it, the sessions' own documents
+of sessions or sum of tokens. Without it nothing changes. With it, the sessions' own documents
 still do not change, so only the subagents are processed. To keep them out of
 one corpus, use a second `--out` directory outside the first (a source reads
 subdirectories by default), or give its source a `file_pattern`
@@ -8015,7 +8179,7 @@ and reads are recorded in the same fields. Its document has:
 | `session_id` | `<session id>-agent-<agent id>`, the same on every sync |
 | `session_group_id` | The id of the session it ran in, however deeply nested. That session's own document has null here, so group by `coalesce(session_group_id, session_id)` |
 | `parent_session_id` | The `session_id` of the document that started it: the session's, or another subagent's. Null when it is not known |
-| `schema_version` | `transcript/v1.6`. Only these documents use it; every other one stays `transcript/v1.5`, without `parent_session_id` |
+| `schema_version` | `transcript/v1.7`, as for every document; one landed before v1.7 is `transcript/v1.6` |
 
 The parent comes from the `agent-<id>.meta.json` Claude Code writes beside the
 transcript. Without that file, or when it does not say, `parent_session_id` is
@@ -8589,13 +8753,177 @@ once, at startup, and hands it out through the read-only
 [`get_sharing_policy`](mcp-reference.md#the-sharing-policy) tool. Restart the
 server to publish a change.
 
+## JSON results
+
+`stel build --json`, `stel run --json`, `stel plan --json` and `stel plan --pending
+--json` print exactly one JSON document to stdout however they end, unless the
+process is killed (ADR-0096). A bad option, a project that does not load, a locked
+warehouse and a signal all give one. Without `--json` nothing changes: the same
+text on stderr and the same exit codes. `run --watch` has no end to report and
+prints no result.
+
+An orchestrator should call `build`, which also tests, and read `metadata.outcome`
+rather than match text:
+
+| `outcome` | Exit | Meaning | Retry |
+|---|---|---|---|
+| `success` | 0 | Everything requested was built and passed. For `plan --pending`, no work | No |
+| `success` | 3 | `plan --pending` only: there is work | No |
+| `failed` | 1 | A model or test failed. Other rows may have published | Only if `error.retryable` |
+| `busy` | 1 | Another process holds the warehouse | Yes, a few times |
+| `needs_approval` | 1 | A deletion, reprocess or cost guard refused | Never; a person decides |
+| `interrupted` | 1 | Stopped by SIGINT or SIGTERM | When you want the work done |
+| `config_error` | 2 | The command line, project or profile is wrong | Never |
+
+No document, or one that does not parse, means the process was killed.
+
+Every payload's `metadata` has:
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | An integer per payload: `run_results` 2, `plan` 5, `pending` 1. Adding a field keeps it; removing or redefining one raises it |
+| `invocation_id` | For `run` and `build`, also on the run-event file and the warehouse run log |
+| `outcome` | One of the values above |
+| `error` | Null on success, otherwise `code`, `message`, `retryable` and `action` |
+
+`target` is null when the command ended before it read the profile.
+
+`error.code` is stable, and new codes can be added:
+
+| `outcome` | Codes |
+|---|---|
+| `failed` | `model_failed`, `test_failed`, `model_skipped`, `command_refused`, `source_root_missing`, `source_root_not_a_folder`, `source_root_unreadable`, `warehouse_error`, `duckdb_connect_failed`, `motherduck_connect_failed`, `bigquery_writer_claim_retained`, `credential_not_set`, `artifact_write_failed`, `internal_error` |
+| `busy` | `duckdb_warehouse_locked`, `bigquery_writer_claimed` |
+| `needs_approval` | `source_deletion_refused`, `guarded_full_refresh`, `reprocess_refused`, `cost_refused` |
+| `interrupted` | `interrupted`, or `bigquery_writer_claim_retained` when the signal left the writer claim in place |
+| `config_error` | `invalid_usage`, `invalid_project`, `invalid_profile`, `invalid_selection`, `missing_dependency`, `invalid_configuration` |
+
+`error.retryable` is true only when the kind of failure says that waiting helps: a
+provider error marked retryable, a search index another process holds, or `busy`.
+When several models failed it is true only if that holds for all of them. stel says
+false when it does not know. `error.action` says what a person should do; for a
+refused source deletion it holds the approval option and its token, one for each
+model that refused.
+
+`plan` reports `success` when it could make a plan, also when a run of it would be
+refused. What a run would refuse over a source is printed to stderr and is not in
+the payload; `build` gives it as `source_deletion_refused` or a `source_root_…` code.
+
+Each row of a `run` or `build` result also has:
+
+| Field | Meaning |
+|---|---|
+| `tests` | Every test with `name`, `column`, `status`, `severity` and `message`. `[]` when the model declares none, null when its tests did not run: `run` never runs them, and a skipped or failed model has none |
+| `dbt_source` | The `source` and `table` names `stel emit-dbt-sources` gives the model by default. Null for a search model |
+| `relation` | Where the table is, including a schema set by `relation_schemas`. Null for a search model |
+| `data_version` | An opaque string that differs from the last one you saw when stel may have changed the model's table or search index |
+
+**Refresh from `data_version`, not from `rows_written`.** Keep the value you last
+delivered and refresh when it differs. If one model publishes and a later one
+fails, the retry reports 0 rows for the first model, and its `data_version` still
+shows the change.
+
+- stel records a new version in the warehouse before a model's first write, and
+  never uses one twice. A run that is killed can report a change that did not
+  happen, and never hides one that did. If the version cannot be recorded, the
+  model fails and nothing is written.
+- It stays the same when a run finds nothing to do. It is new on every run for a
+  `full` model, an incremental SQL model and an `eval` model, which write each time,
+  even when the rows come out the same.
+- `stel serving activate` moves it too: the next build reports the change.
+- Null means unknown, so treat it as changed. A skipped model has none, nor does a
+  model that failed before it ever had a version.
+- A failed model can have a new version, because part of it may be published. Refresh
+  only from models that passed.
+- It covers what stel writes. An edit made to the table by hand does not move it, nor
+  does a run of a stel release that has no `data_version`.
+
+The versions are in `stel_data_version`, one row a model, beside `stel_state`. If
+that table is dropped, every model reports one change.
+
+### Downstream assets
+
+A dbt project, a dashboard or a mailer that reads stel's tables goes stale when they
+change. Declare it in `stel_project.yml`, and `build` says when it is ready to
+refresh (ADR-0096):
+
+```yaml
+downstream:
+  - name: support_marts
+    type: dbt              # dbt | dashboard | other
+    depends_on: [ref('tickets'), ref('ticket_summary')]
+  - name: support_dashboard
+    type: dashboard
+    depends_on: [ref('ticket_summary')]
+```
+
+All three keys are required. `depends_on` names models, search indexes included. A
+name that is not a model, a source, a model named twice, or a `name` that a model,
+a source or another entry has, is refused by `stel compile` and every command that
+runs models. A dbt project is one entry, because dbt knows which of its own models
+read which source. stel never refreshes anything itself.
+
+`stel build --json` has a top-level `downstream` list, with an entry for each
+declared downstream that reads a model this build selected:
+
+```json
+{"name": "support_dashboard", "type": "dashboard", "ready": true,
+ "inputs": {"ticket_summary": "<data_version>"}}
+```
+
+**Refresh it when `ready` is true and `inputs` differs from what you last delivered,
+and record `inputs` after the refresh succeeds.** A retry, a fixed test and a build
+of one model then each lead to the right refresh, and a refresh that failed is tried
+again.
+
+- `ready` is false when a model it reads failed, failed a test, was skipped, or was
+  not reached before the build stopped. A test with `severity: warn` does not count.
+- A model it reads that this build did not select is judged by its recorded version
+  alone. stel does not look back at whether an earlier build of that model passed.
+- An input is null, and `ready` false, when the model has no recorded version: it was
+  never built, was last built by a stel release without `data_version`, or the
+  versions could not be read. Building the model once fixes the first two.
+- `downstream` is null from `stel run`, which tests nothing, and from a build that
+  ended before its first model.
+
+A downstream nobody declared is never reported.
+
+### What a result can contain
+
+`error` holds only text stel wrote. It names models
+and settings, never a credential, the name of an environment variable, document
+text or a provider's response. An error stel cannot vouch for is given by its type
+and the detail stays on stderr. Test messages leave out sample values and the text
+of exceptions; the terminal still shows them. Two things do carry project text:
+
+- **A row's `errors` pass on the text of an exception that your Python transform
+  raised.** Do not put document text or secrets in one, and do not copy `errors`
+  into a system that more people can read.
+- A custom Python test's returned message is that test's `message`.
+
+`target/run_results.json` holds the same payload as `run` and `build` print,
+including after a failure. Two cases leave the file as it was, because no run
+started: an option Click refuses, and a `stel_project.yml` that cannot be read in a
+project with its own `target-path`. Read stdout, not the file, when you started the
+command yourself.
+
 ## Artifacts
+
+`manifest.json`, `run_results.json`, `plan.json` and `pending.json` are replaced in
+one step, so a reader sees the old file or the new one. On Windows a program that
+keeps one open blocks that; stel retries for about two seconds, then fails with
+`artifact_write_failed`.
 
 `stel compile` writes the manifest; `run` and `build` write the manifest and
 run results under `target-path`:
 
 - **`manifest.json`** — project, sources, models, refs, tags, `code_version` per
-  model, DAG nodes+edges+execution order. The shared copy reflects the most
+  model, the declared [`downstream`](#downstream-assets) assets, and DAG
+  nodes+edges+execution order. `dag` has one shape in every project: each node has
+  `name`, `kind` and `unique_id`, and `edges`, `execution_order` and a downstream's
+  `depends_on` hold unique ids such as `model.shop.tickets`. A project with no
+  search or agent-context model writes `manifest_version: 7`; it was 1 while its
+  graph used plain names (issue #1111). The shared copy reflects the most
   recent compile, run, or build across all targets. A project
   with a search or agent-context model writes the serving manifest
   (`manifest_version: 6`), which also carries `declarations`: the project's
@@ -8618,11 +8946,15 @@ run results under `target-path`:
   failed keeps its configured `kind`, its real duration and the counters it
   reached before failing (issue #623). The payload's `dbt_ml_version` names
   the release that produced it; new row keys such as these two are added
-  under that version, as `prompt_name`/`prompt_version` were, so a consumer
-  reads the keys it knows. LLM extraction models also carry
+  without a new `schema_version` (now 2), so a consumer
+  reads the keys it knows. `outcome` and `error` in the metadata, and `tests`,
+  `dbt_source` and `data_version` on each row, and the `downstream` list, are described under [JSON results](#json-results). LLM extraction models also carry
   token accounting in `metrics` (API calls, cache hits, input/output/cache
   tokens, and `estimated_cost_usd` when the profile sets `pricing:`).
-  `run`/`build` also accept `--json` to print this payload to stdout.
+  `run`/`build` also accept `--json` to print this payload to stdout. The file
+  is removed when a `run` or `build` starts and written when it ends, also when
+  it fails, so it never holds an older result than the last command's. After a
+  killed command there is no file.
   `metadata.invocation_id` (additive, ALE-1007) is the id of the invocation
   that wrote it: the same id is on the run-event file's lines and in the
   warehouse run log's `invocation_id`, so the three can be joined. It is
@@ -8692,12 +9024,14 @@ run results under `target-path`:
   state rows it holds and how many carry a stale code version, the rows the
   next run would reprocess (with `reprocess_is_upper_bound` when an upstream
   change makes that a ceiling), the upstream models that caused it, and the
-  estimated provider calls. `schema_version: 5`. `--json` prints it.
+  estimated provider calls. `schema_version: 5`. `--json` prints it. A plan that
+  fails leaves the last successful one in place.
 - **`pending.json`** — written by `stel plan --pending`: per selected model,
   status (`pending`, `none`, `unsupported`, `upstream_missing`, `dry_run`),
   `new_rows`, `deleted_rows`, the partition span and oldest pending value,
   the first cluster column's distinct count, and the bytes estimate.
   `changed_rows` is null unless `--include-changed`. `schema_version: 1`. `--json` prints it.
+  A report that fails leaves the last successful one in place.
 - **`sources.yml`** — only when you call `emit-dbt-sources`, in dbt's `sources.yml` format.
 - **`docs/`** — static HTML site (`stel docs generate`) with project overview,
   Mermaid DAG, per-model pages. Serve locally with `stel docs serve`, which binds
@@ -8824,17 +9158,30 @@ run results under `target-path`:
     same way, not to the subagent that started it. If the main thread or session
     is not in the directory, the map shows that it was not found.
   - **What the browser gets.** Each session's harness, id, start and end time,
-    exchange count and repository; each shared file's path inside the session's
-    project, or its folder and name when it is outside; and each shared
-    record's id, models and scopes. Never the `text`, headings (the first line
+    exchange count, repository, token counts and language models; each shared
+    file's path inside the session's project, or its folder and name when it is
+    outside, with what each session did to it; and each shared record's id, models and scopes. Never the `text`, headings (the first line
     of each prompt), search text, branch, tool or workflow names, or an
     absolute path, so sessions have no titles. `/api/sessions` requires
     `Sec-Fetch-Site: same-origin` and reads nothing for any other request.
+  - **Tokens.** A session's circle grows with its output tokens. The details give
+    all three counts and the models, for that document only: a subagent or
+    thread has its own. What was not recorded is said to be, and the page counts
+    the sessions without an output count, which are drawn at the smallest size.
+  - **Edits at the same time.** A file is marked when two sessions each edited it
+    in an exchange, and the two exchanges overlap. That is as precise as it gets:
+    an exchange runs from its prompt to its last recorded step, so the edits
+    themselves can be some time apart. Threads of one session are not compared
+    with each other, nor are two exchanges that began at the same instant, which
+    are one exchange copied into a continued session. Where a document does not
+    record its edits, or an edit has no times, the page says "not known" instead
+    of "no". [What counts as an edit](#agent-transcripts) leaves out shell
+    commands. Marked files are drawn first when there are too many to draw.
   - **Which files match.** Two sessions share a file when its absolute path is
     the same, ignoring case for Windows paths. The same file in two worktrees is
     two files. A relative path is placed under the session's project, and left
-    out if the document records none. Codex documents list few files, because
-    its patch tool names them in a form the converter does not record.
+    out if the document records none. A Codex document landed before
+    `transcript/v1.7` lists few files, because its patches were not recorded.
   - **Links and bad documents.** A landing directory that is a symlink or Windows
     junction is refused. A linked `*.json` is skipped, as is one over 16 MiB, one
     that cannot be opened, one that is not a `transcript/v1.x` document this
@@ -8926,6 +9273,8 @@ src/stel/
 ├── adapters/              # warehouse adapters + adapter-owned incremental state
 ├── runner.py              # extract → materialize orchestration
 ├── manifest.py            # target/manifest.json + run_results.json
+├── command_result.py      # the one JSON result a command prints on every exit
+├── atomic_file.py         # replaces an artifact in one step
 ├── dbt_export.py          # target/sources.yml, for a dbt project
 ├── freshness.py           # source mtime check
 ├── backends/              # json, markdown, pdf, html, email, llm

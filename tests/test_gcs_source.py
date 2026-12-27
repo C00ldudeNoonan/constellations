@@ -25,6 +25,7 @@ from stel.sources import (
     GCSDocumentSource,
     LocalDocumentSource,
     SourceError,
+    SourceRootError,
     get_document_source,
 )
 from stel.sources.gcs import content_hash_for_blob, parse_gcs_path
@@ -678,3 +679,60 @@ def test_object_matching_is_case_sensitive_on_every_platform(
     refs = src.discover(_cfg(), tmp_path, source_filter=("AMAT/*",))
 
     assert [ref.relative_path for ref in refs] == ["AMAT/1.html"]
+
+
+# ─── a missing prefix or bucket (issue #1105) ───────────────────────────────
+
+
+@pytest.mark.parametrize("read", ["discover", "check_root"])
+def test_a_prefix_with_no_object_at_all_is_refused_as_missing(read: str) -> None:
+    """GCS cannot tell a renamed prefix from an empty one, and reading it as
+    empty deleted everything published from it."""
+    source = _gcs_source(_FakeStorageClient([_FakeBlob("raw/docs-renamed/a.html")]))
+    with pytest.raises(SourceRootError, match="cannot tell from a prefix") as error:
+        getattr(source, read)(_cfg(), Path("."))
+    assert error.value.code == "source_root_missing"
+
+
+@pytest.mark.parametrize("name", ["raw/docs/", "raw/docs/notes.txt"])
+def test_a_prefix_that_holds_a_placeholder_or_other_files_is_empty_not_missing(
+    name: str,
+) -> None:
+    source = _gcs_source(_FakeStorageClient([_FakeBlob(name)]))
+    source.check_root(_cfg(), Path("."))
+    assert source.discover(_cfg(), Path(".")) == []
+
+
+def test_an_empty_bucket_read_at_its_top_is_empty_not_missing() -> None:
+    """The bucket itself answered, so there is nothing to confuse it with."""
+    source = _gcs_source(_FakeStorageClient([]))
+    config = _cfg(path="gs://bkt")
+    source.check_root(config, Path("."))
+    assert source.discover(config, Path(".")) == []
+
+
+def test_a_filter_that_lists_nothing_is_not_a_missing_prefix() -> None:
+    source = _gcs_source(_FakeStorageClient([_FakeBlob("raw/docs/AMAT/a.html")]))
+    assert source.discover(_cfg(), Path("."), source_filter=["MSFT/*"]) == []
+
+
+@pytest.mark.parametrize("read", ["discover", "check_root"])
+@pytest.mark.parametrize(
+    ("status", "code"), [(404, "source_root_missing"), (403, "source_root_unreadable")]
+)
+def test_a_missing_or_forbidden_bucket_has_a_stable_code(
+    read: str, status: int, code: str
+) -> None:
+    class _ErrClient(_FakeStorageClient):
+        def list_blobs(self, *a: Any, **k: Any) -> Any:
+            raise _ApiErr(status)
+
+    with pytest.raises(SourceRootError, match=str(status)) as error:
+        getattr(_gcs_source(_ErrClient([])), read)(_cfg(), Path("."))
+    assert error.value.code == code
+
+
+def test_checking_a_prefix_asks_for_one_object() -> None:
+    client = _FakeStorageClient([_FakeBlob("raw/docs/a.html"), _FakeBlob("raw/docs/b.html")])
+    _gcs_source(client).check_root(_cfg(), Path("."))
+    assert [limit for _, _, limit in client.list_calls] == [1]

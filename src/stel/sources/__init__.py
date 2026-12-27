@@ -2,7 +2,14 @@ from pathlib import Path
 
 from ..config.profile import WarehouseConfig
 from ..config.source import WAREHOUSE_SOURCE_SCHEME
-from .base import DocumentRef, DocumentSource, SourceError, SourceScan
+from .base import (
+    DocumentRef,
+    DocumentSource,
+    SourceError,
+    SourceRootError,
+    SourceRootProblem,
+    SourceScan,
+)
 from .gcs import GCSDocumentSource
 from .gdrive import GDRIVE_SCHEME, GoogleDriveDocumentSource
 from .local import LocalDocumentSource
@@ -15,6 +22,8 @@ __all__ = [
     "GoogleDriveDocumentSource",
     "LocalDocumentSource",
     "SourceError",
+    "SourceRootError",
+    "SourceRootProblem",
     "SourceScan",
     "WarehouseDocumentSource",
     "get_document_source",

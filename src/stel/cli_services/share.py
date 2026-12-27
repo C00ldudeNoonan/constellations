@@ -53,7 +53,7 @@ from ..sharing.submission import (
     share_content_hash,
     text_problem,
 )
-from ..sources import DocumentRef, SourceError
+from ..sources import DocumentRef, SourceError, SourceRootError
 from .context import ConfigClickError
 
 # ADR-0083's starting point, not a measurement.
@@ -472,7 +472,10 @@ def _require_shareable_text(note_id: NoteId, title: str, body: str) -> None:
 
 
 def _discover(project: _Project) -> dict[NoteId, DocumentRef]:
-    return discover_notes(project.sources, project.project_dir)
+    try:
+        return discover_notes(project.sources, project.project_dir)
+    except SourceRootError as error:
+        raise ShareRefused(str(error)) from error
 
 
 def _note_id(project: _Project, note: Path) -> NoteId:

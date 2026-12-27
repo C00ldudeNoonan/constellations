@@ -54,6 +54,7 @@ from .base import (
     IndexedRow,
     MutationOutcome,
     MutationReceipt,
+    RetrievalBusyError,
     RetrievalCapabilities,
     RetrievalError,
     RetrievalFeature,
@@ -317,7 +318,7 @@ class DuckDBStore(RetrievalStore):
                 str(error), path
             )
         if locked:
-            raise RetrievalError(
+            raise RetrievalBusyError(
                 "DuckDB database is already open by another process "
                 "(code=duckdb_database_locked). DuckDB allows one writer per "
                 "file; wait for the other publisher to finish, or stop the "

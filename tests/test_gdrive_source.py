@@ -20,6 +20,7 @@ from stel.runner import run_project
 from stel.sources import (
     GoogleDriveDocumentSource,
     SourceError,
+    SourceRootError,
     get_document_source,
 )
 from stel.sources.gdrive import (
@@ -56,6 +57,8 @@ class FakeDrive:
         self.page_size = page_size
         self.listed_folders: list[str] = []
         self.closed = False
+        # The root's own metadata: `get_file` answers for it, no listing does.
+        self.root: dict[str, Any] | None = {"id": ROOT, "mimeType": FOLDER_MIME, "trashed": False}
 
     def add_folder(self, parent: str, file_id: str, name: str) -> str:
         self.children.setdefault(parent, []).append(
@@ -138,6 +141,10 @@ class FakeDrive:
         return result
 
     def get_file(self, file_id: str) -> Mapping[str, Any]:
+        if file_id == ROOT:
+            if self.root is None:
+                raise DriveApiError("metadata read", 404)
+            return dict(self.root)
         return dict(self.entry(file_id))
 
     def export(self, file_id: str, mime_type: str) -> bytes:
@@ -661,3 +668,33 @@ def test_integration_discover_and_fetch(tmp_path: Path) -> None:
         assert local.read_text(encoding="utf-8").strip()
     finally:
         source.close()
+
+
+# ─── a missing folder (issue #1105) ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("read", ["discover", "check_root"])
+@pytest.mark.parametrize(
+    ("root", "code"),
+    [
+        (None, "source_root_missing"),
+        ({"id": ROOT, "mimeType": FOLDER_MIME, "trashed": True}, "source_root_missing"),
+        ({"id": ROOT, "mimeType": DOC_MIME}, "source_root_not_a_folder"),
+    ],
+)
+def test_a_folder_that_is_gone_or_in_the_trash_is_refused(
+    read: str, root: dict[str, Any] | None, code: str, tmp_path: Path
+) -> None:
+    """Drive lists the children of a folder in the trash as none, which read as
+    every document having been deleted."""
+    drive = FakeDrive()
+    drive.root = root
+    with pytest.raises(SourceRootError) as error:
+        getattr(_source(drive), read)(_cfg(), tmp_path)
+    assert error.value.code == code
+
+
+def test_a_folder_that_is_there_and_empty_is_empty(tmp_path: Path) -> None:
+    source = _source(FakeDrive())
+    source.check_root(_cfg(), tmp_path)
+    assert source.discover(_cfg(), tmp_path) == []

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -33,14 +33,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # and `.requested_group_model_status` (issue #1056): which index a hit came
 # from, and which were searched, depends on what the call asked. Additive, null
 # when not recorded; an argument the call left out is `omitted`, not null.
-TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.5"
-# v1.6 adds `TranscriptDocument.parent_session_id` (issue #1088), and only a
-# Claude Code subagent's document, which is landed on request, is written as
-# v1.6. Every other document has nothing to put in the field and stays v1.5
-# without it: a new version would change the bytes of every landed session, and
-# with them every corpus built from it, for people who never asked for
-# subagents (ADR-0094).
-SUBAGENT_SCHEMA_VERSION = "transcript/v1.6"
+# v1.6 adds `TranscriptDocument.parent_session_id` (issue #1088). Only a Claude
+# Code subagent's document was ever written as v1.6 (ADR-0094).
+# v1.7 adds `TranscriptDocument.usage` and `.models` (issue #1094), and
+# `files_edited` on a document and its exchanges (issue #1095). Additive, null
+# when not recorded. Every document is written as v1.7, subagents included
+# (ADR-0097).
+TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.7"
+
+_PARENT_VERSIONS = ("transcript/v1.6", "transcript/v1.7")
 
 Harness = Literal["claude-code", "codex"]
 
@@ -61,6 +62,10 @@ RequestedGroupModelStatus = Literal["named", "omitted", "unrecognized"]
 # A stel model name (`config.identifiers`) within the request contract's 128
 # characters. Model names come from the agent's own arguments.
 MODEL_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+
+# The name of a language model as a harness records it, such as
+# `claude-sonnet-5-6`, or a cloud's path or ARN for one.
+LANGUAGE_MODEL_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,199}$"
 
 # Whether a record lists every id its response returned:
 #   complete    it does (a failed call that returned no ids included);
@@ -267,6 +272,22 @@ class TranscriptWorkflow(BaseModel):
     exchange_ordinal: int
 
 
+class TranscriptUsage(BaseModel):
+    """The tokens of the replies in one document's transcript (issue #1094).
+
+    Each reply is counted once, however many records it spans. `output_tokens`
+    includes reasoning. `new_input_tokens` is input the model read afresh, what
+    it wrote to the prompt cache included; `cache_read_tokens` is the rest. A
+    field is null when any reply did not record it, never a partial sum.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    output_tokens: int | None = Field(ge=0)
+    new_input_tokens: int | None = Field(ge=0)
+    cache_read_tokens: int | None = Field(ge=0)
+
+
 class TranscriptExchange(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -284,6 +305,10 @@ class TranscriptExchange(BaseModel):
     tool_errors: int
     tools_used: tuple[str, ...]
     files_touched: tuple[str, ...]
+    # The files of `files_touched` that one of the harness's own editing tools
+    # changed. Null means not recorded: a document older than v1.7, or a Codex
+    # patch whose files the rollout does not name. Empty means none was.
+    files_edited: tuple[str, ...] | None = None
     context_calls: tuple[TranscriptContextCall, ...] = ()
     # Null in a document older than v1.2, which could not record these; an
     # empty tuple means the exchange made no such call.
@@ -301,6 +326,7 @@ class TranscriptDocument(BaseModel):
         "transcript/v1.4",
         "transcript/v1.5",
         "transcript/v1.6",
+        "transcript/v1.7",
     ] = TRANSCRIPT_SCHEMA_VERSION
     harness: Harness
     # Unique per document: the session's id for Claude Code, the thread's for
@@ -314,8 +340,8 @@ class TranscriptDocument(BaseModel):
     # session's own document.
     session_group_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
     # The `session_id` of the document that started this one: the session's, or
-    # another subagent's. In a v1.6 document null means the harness's files did
-    # not say. No older document has the field, and none may set it.
+    # another subagent's. On a Claude Code subagent null means the harness's
+    # files did not say. No other document sets it, and none older than v1.6 may.
     parent_session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
     source_path: str
     project_path: str | None
@@ -330,11 +356,18 @@ class TranscriptDocument(BaseModel):
     exchange_count: int
     tools_used: tuple[str, ...]
     files_touched: tuple[str, ...]
+    # Every exchange's together, and null when any exchange's is.
+    files_edited: tuple[str, ...] | None = None
+    # This document's own replies. A subagent's or another thread's are in its
+    # own document; a session continued under a new id, or a fork, can repeat
+    # replies of the one it came from. Null, like `models`, when not recorded.
+    usage: TranscriptUsage | None = None
+    models: tuple[Annotated[str, Field(pattern=LANGUAGE_MODEL_PATTERN)], ...] | None = None
     text: str
     exchanges: tuple[TranscriptExchange, ...]
 
     @model_validator(mode="after")
     def _parent_needs_its_version(self) -> Self:
-        if self.parent_session_id is not None and self.schema_version != SUBAGENT_SCHEMA_VERSION:
-            raise ValueError(f"parent_session_id needs {SUBAGENT_SCHEMA_VERSION}")
+        if self.parent_session_id is not None and self.schema_version not in _PARENT_VERSIONS:
+            raise ValueError("parent_session_id needs transcript/v1.6 or later")
         return self

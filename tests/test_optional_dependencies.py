@@ -495,7 +495,9 @@ def test_compile_missing_anthropic_fails_before_source_access(
         result = CliRunner().invoke(cli, ["--project-dir", str(tmp_path), command])
         assert result.exit_code == 2, result.output
         assert "pip install 'stel[anthropic]'" in result.output
-        assert not (tmp_path / "target").exists()
+        # A failed `run` says so in its result file, and touches nothing else.
+        written = [path.name for path in (tmp_path / "target").glob("*")]
+        assert written == (["run_results.json"] if command == "run" else [])
 
 
 def test_pdf_only_profile_does_not_require_anthropic(

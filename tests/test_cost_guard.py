@@ -399,6 +399,9 @@ def test_cli_json_never_prompts_and_accept_cost_proceeds(
     piped = runner.invoke(cli, ["--project-dir", str(project), "run", "--json"])
     assert piped.exit_code != 0
     assert "Proceed?" not in piped.output
+    metadata = json.loads(piped.stdout)["metadata"]  # issue #1104
+    assert metadata["outcome"] == "needs_approval"
+    assert metadata["error"]["code"] == "cost_refused"
 
     accepted = runner.invoke(
         cli, ["--project-dir", str(project), "build", "--accept-cost"]

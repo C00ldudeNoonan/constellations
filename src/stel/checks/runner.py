@@ -169,6 +169,7 @@ def run_model_tests(
                     column=None,
                     status="fail",
                     message=str(e),
+                    artifact_message=e.artifact_message,
                 )
             )
     return out

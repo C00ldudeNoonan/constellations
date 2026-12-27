@@ -17,6 +17,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,34 @@ from ..config.source import SourceConfig
 
 class SourceError(Exception):
     pass
+
+
+class SourceRootProblem(StrEnum):
+    """What is wrong with a source's root. Stable: orchestrators read these."""
+
+    MISSING = "source_root_missing"
+    NOT_A_FOLDER = "source_root_not_a_folder"
+    UNREADABLE = "source_root_unreadable"
+
+
+class SourceRootError(SourceError):
+    """The folder, bucket prefix or Drive folder a source names is not usable.
+
+    Never reported as an empty listing: a run removes the published documents
+    a listing leaves out, so "not there" read as "empty" deleted everything
+    built from the source (issue #1105).
+
+    The message reaches a command's JSON result (ADR-0096): it names the source,
+    its path and an error's type or status, never a provider's own text.
+    """
+
+    def __init__(self, message: str, *, problem: SourceRootProblem) -> None:
+        super().__init__(message)
+        self.problem = problem
+
+    @property
+    def code(self) -> str:
+        return self.problem.value
 
 
 @dataclass
@@ -66,7 +95,16 @@ class DocumentSource(ABC):
         caller over the returned refs, so a backend that narrows incorrectly
         cannot silently drop documents from a run — it can only fail to make
         the listing cheaper (issue #348).
+
+        Raises `SourceRootError` when the source's root is missing or cannot
+        be read. An empty list means the root is there and nothing in it
+        matches, which a run treats as every document having been removed.
         """
+
+    @abstractmethod
+    def check_root(self, source: SourceConfig, project_dir: Path) -> None:
+        """Raise what `discover` would raise for an unusable root, without
+        listing the documents. At most one remote request."""
 
     @abstractmethod
     def fetch(self, ref: DocumentRef, work_dir: Path) -> Path:

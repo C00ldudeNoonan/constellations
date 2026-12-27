@@ -109,4 +109,5 @@ be a contract change.
 - A field added to the transcript contract does not reach the page until someone
   adds it here, and a test fails until its free text is accounted for.
 - Codex documents list few files: the converter records `file_path` and
-  `notebook_path` arguments only, which Codex's patch tool does not use.
+  `notebook_path` arguments only, which Codex's patch tool does not use. (Fixed in
+  `transcript/v1.7`; see [ADR-0097](0097-tokens-and-edits-move-every-transcript-document-to-v1-7.md).)

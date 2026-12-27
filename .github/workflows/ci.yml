@@ -43,6 +43,52 @@ jobs:
           path: target/ci/junit.xml
           retention-days: 30
 
+  # The orchestrator integrations (ADR-0096). Each is its own distribution with
+  # its own lock file, and none depends on stel: stel is synced here only so
+  # that the conformance cases marked R have a real one to run.
+  integrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: latest
+      - name: Set up Python
+        run: uv python install 3.12 3.10
+      - name: Sync stel
+        run: uv sync --locked --no-dev
+      - name: Sync dagster-stel
+        working-directory: integrations/dagster-stel
+        run: uv sync --locked
+      - name: Dependency audit
+        working-directory: integrations/dagster-stel
+        run: uv run pip-audit --skip-editable
+      - name: Ruff
+        working-directory: integrations/dagster-stel
+        run: uv run ruff check
+      - name: Ty
+        working-directory: integrations/dagster-stel
+        run: uv run ty check
+      # Through `uv run`, as a deployment would start it: a wrapper is what
+      # makes stopping one process different from stopping the build.
+      - name: Pytest, with real stel for the cases marked R
+        working-directory: integrations/dagster-stel
+        env:
+          STEL_CONFORMANCE_STEL: uv run --project ../.. --no-sync stel
+        run: uv run pytest -q -rs
+      # The oldest Python and Dagster the package says it supports.
+      - name: Pytest on the floor (Python 3.10, Dagster 1.11.0)
+        working-directory: integrations/dagster-stel
+        run: |
+          uv venv --python 3.10 "$RUNNER_TEMP/floor"
+          uv pip install --python "$RUNNER_TEMP/floor/bin/python" -e . "dagster==1.11.0" pytest
+          "$RUNNER_TEMP/floor/bin/python" -m pytest -q
+      - name: Build
+        working-directory: integrations/dagster-stel
+        run: uv build
+
   latest-anthropic:
     runs-on: ubuntu-latest
     timeout-minutes: 10

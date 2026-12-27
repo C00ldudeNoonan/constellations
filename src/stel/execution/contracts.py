@@ -114,6 +114,9 @@ class ModelRunResult:
     # having started with the first model of the build (issue #623).
     started_at: str | None = None
     completed_at: str | None = None
+    # Differs from the last one reported when the output may have changed
+    # (ADR-0096). None on a skipped model, or when none could be read.
+    data_version: str | None = None
     errors: list[str] = field(default_factory=list)
     # Warnings are aggregated by safe message and never change the run status.
     warnings: dict[str, int] = field(default_factory=dict)

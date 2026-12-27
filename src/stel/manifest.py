@@ -244,8 +244,8 @@ def write_manifest(
 RUN_RESULTS_VERSION_KEY = "dbt_ml_version"
 
 
-# 2: `outcome` and `error` in the metadata, and `tests` and `dbt_source` on each
-# row (ADR-0096). A file without the key is version 1.
+# 2: `outcome` and `error` in the metadata, and `tests`, `dbt_source` and
+# `data_version` on each row (ADR-0096). A file without the key is version 1.
 RUN_RESULTS_SCHEMA_VERSION = 2
 
 

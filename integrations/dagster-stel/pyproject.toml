@@ -1,0 +1,53 @@
+[project]
+name = "dagster-stel"
+version = "0.1.0"
+description = "Run a stel project from Dagster, over stel's documented command contract."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Alex Noonan" }]
+keywords = ["dagster", "stel", "orchestration"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+]
+# No dependency on stel, on purpose (ADR-0096): stel is started as a command
+# and may live in another environment.
+dependencies = [
+    "dagster>=1.11,<2",
+    "pydantic>=2",
+]
+
+[project.urls]
+Homepage = "https://github.com/C00ldudeNoonan/constellations"
+Documentation = "https://github.com/C00ldudeNoonan/constellations/blob/master/docs/orchestration-dagster.md"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dagster_stel"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "ty>=0.0.1a1",
+    "pip-audit>=2.7",
+]
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.environment]
+extra-paths = ["../conformance", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The shared suite lives beside the packages, not in either of them.
+pythonpath = ["../conformance"]

@@ -8763,7 +8763,8 @@ text on stderr and the same exit codes. `run --watch` has no end to report and
 prints no result.
 
 An orchestrator should call `build`, which also tests, and read `metadata.outcome`
-rather than match text:
+rather than match text. [`dagster-stel`](orchestration-dagster.md) does this for
+Dagster:
 
 | `outcome` | Exit | Meaning | Retry |
 |---|---|---|---|
@@ -9235,11 +9236,11 @@ run results under `target-path`:
 
 External tools (lineage viewers, CI dashboards, the dbt-consumer above)
 consume these. `run`/`build` exit `0` on success, `1` on run failure, and `2` on
-a configuration error, so an orchestrator can branch on the cause. Because
-stel tables are dbt sources, they wire natively into the `dagster-dbt`
-integration — see
-[`docs/orchestration-dagster.md`](orchestration-dagster.md) (use
-`emit-dbt-sources --dagster-meta` to pin the Dagster asset keys).
+a configuration error, so an orchestrator can branch on the cause; with `--json`
+the result says more than the code ([JSON results](#json-results)). For Dagster,
+the `dagster-stel` package runs a project over that contract and keys its assets
+like the dbt sources, so they line up with `dagster-dbt`: see
+[`docs/orchestration-dagster.md`](orchestration-dagster.md).
 
 ## Benchmarks
 

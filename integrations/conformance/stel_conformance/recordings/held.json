@@ -1,0 +1,44 @@
+{
+  "steps": [
+    {
+      "exit_code": 1,
+      "name": "busy",
+      "payload": {
+        "downstream": null,
+        "metadata": {
+          "counts": {
+            "error": 0,
+            "skipped": 0,
+            "success": 0,
+            "total": 0,
+            "warnings": 0
+          },
+          "dbt_ml_version": "0.0.0",
+          "elapsed_seconds": 0.0,
+          "error": {
+            "action": "Stop the process that has the warehouse file open, or wait for it to finish, then run the same command again.",
+            "code": "duckdb_warehouse_locked",
+            "message": "The DuckDB warehouse file is already open in another process (code=duckdb_warehouse_locked). DuckDB lets one process write to a file at a time, and `stel mcp serve` keeps the file open when a search index is stored in it. Stop the process that has it open (an MCP server, another stel command or a DuckDB client), then run this command again.",
+            "retryable": true
+          },
+          "generated_at": "2026-01-01T00:00:00+00:00",
+          "invocation": "build",
+          "invocation_id": "00000000000000000000000000000001",
+          "outcome": "busy",
+          "schema_version": 2,
+          "sources_considered": [],
+          "status": "error",
+          "target": {
+            "adapter_type": "duckdb",
+            "catalog": "db",
+            "location": "/project/target/db.duckdb",
+            "name": "dev",
+            "profile": "shop",
+            "schema": "main"
+          }
+        },
+        "results": []
+      }
+    }
+  ]
+}

@@ -553,8 +553,11 @@ stel grants identity clear <subject> --target T               # remove it; denie
 stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:` for under-documented dbt models
 stel share propose NOTE --access-group G [--org-policy PATH] [--source ID] [--title T] [--accept HASH]  # dry run of sharing a personal note; --accept starts the 24-hour hold
 stel share send NOTE --output FILE [--org-policy PATH] [--release-hold]  # after the hold: check again, write the submission file
+stel share propose FINDINGS --session LANDED --access-group G [--accept HASH]  # dry run of sharing an agent session's findings, with every group record the session used
+stel share propose --session LANDED --transcript --title T --access-group G [--accept HASH]  # the same for the conversation itself
+stel share send --session LANDED [--transcript] --output FILE  # after the hold: work the session's sources out again, write the file
 stel share status                                        # what you proposed and shared, and whether each note changed
-stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared
+stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared; NOTE can be a session id
 stel intake FILE --from SUBJECT --target T [--accept HASH] [--not-a-credential HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness                                    # mtime vs warn_after/error_after
@@ -8486,6 +8489,96 @@ the first can no longer be withdrawn.
 `stel share` is a command and not an MCP tool, so an agent connected to a stel
 server cannot share for you. An agent with a shell can run it. The hold is your
 time to notice.
+
+### Share an agent session
+
+A session is shared as **findings**: a note you write about it, checked against
+the session's [landed transcript](#agent-transcripts). `stel share` calls no
+model for this. The design is
+[ADR-0093](adr/0093-a-session-is-shared-as-one-findings-file-and-its-sources-are-the-whole-sessions.md).
+
+> A group's `stel intake` cannot land a session share yet. It refuses the file
+> and changes nothing.
+
+The findings file is a note in one of the project's local sources: a title, then
+one `## ` section per finding. The first line of each section names the
+exchanges it rests on, by the numbers in the transcript's `## [n]` headings:
+
+```markdown
+# Why the nightly build stalled
+
+## The lock is held for the whole run, not per model
+Exchanges: 4, 7
+
+What we saw, what fixed it, and what we ruled out.
+```
+
+```bash
+# The landed transcript is a JSON file that `stel transcripts sync` wrote into
+# one of this project's sources.
+stel share propose notes/build-stall.md \
+  --session transcripts/claude-code-0f5a2c1e-….json --access-group platform
+
+stel share propose notes/build-stall.md \
+  --session transcripts/claude-code-0f5a2c1e-….json --access-group platform --accept HASH
+
+stel share send --session transcripts/claude-code-0f5a2c1e-….json --output build-stall.json
+```
+
+A section that names no exchange, or one the transcript does not have, is
+refused. So is text above the first section, apart from the title. stel checks
+that the exchange exists, not that the finding is true.
+
+**All of a session's findings are one share.** They travel in one file under the
+session's id, so sharing again replaces what the group has, and a finding you
+removed is gone. The file is a `share_submission/v3`. It holds the redacted
+findings, the audience, the session's id and its `session_group_id`, and the
+sources. It holds nothing of the transcript and no path.
+
+**The sources are the whole session's**, and you do not declare them. They are
+every group record that any exchange searched for or read, in the session and
+in every subagent or thread it [involved](#agent-transcripts). A record your
+personal project returned is left out. One whose origin the transcript could
+not tell is included, and the group refuses the share if it cannot find it.
+`--source` is refused with `--session`. What an agent read early in a session is
+still in its context later, so one narrow-audience record narrows who may read
+every finding.
+
+**A gap refuses the share, and nothing overrides it.** The dry run says
+`Sources: not known` and why:
+
+| The gap | What closes it |
+| --- | --- |
+| A document converted before `transcript/v1.8`, which cannot say which subagents it started, or before `v1.2`, which records no reads | `stel transcripts sync` again, if the transcript is still on disk |
+| A subagent or thread whose document is not landed, or cannot be read | `stel transcripts sync --include-subagents` |
+| A search or read whose result could not be read in full (`ids_status` is not `complete`) | nothing |
+| A launch that names no thread, such as a failed `Agent` call | nothing |
+| A Codex session with the automatic approval reviewer on, or one that does not say | nothing: each review runs in a thread the session does not name |
+| More than 1,000 sources | nothing |
+
+When nothing closes it, write what you learned as a note and
+[share that](#share-a-note-with-a-group). A note tells the reviewer that nothing
+checked its sources.
+
+**`send` works the sources out again.** They are part of the hash, so a session
+that has used another record since the dry run has to be proposed again. A
+subagent's own document, or one thread of a Codex session, cannot be shared on
+its own: share the session.
+
+**`--transcript`** shares the conversation itself, as it was landed and then
+redacted, under `--title`. It takes no findings file. Sharing findings is not
+consent to it: it is proposed, held and sent on its own, and the org needs a
+rule with `content: transcript`. A transcript over 256 KiB is refused, not cut.
+Transcripts are where credentials get pasted, and the
+[credential check](#credentials-in-a-share) applies.
+
+**`stel share withdraw SESSION_ID`**, with the id that `status` shows, cancels
+what is on hold. With `--output` it writes one `share_withdrawal/v2` that takes
+back the findings and the transcript, whichever were sent.
+
+Once a session is proposed, `.stel/shares.json` is a `share_ledger/v2`, which
+stel 0.35.0 and earlier refuse to read. It goes back to `v1` when it holds notes
+only.
 
 ### Credentials in a share
 

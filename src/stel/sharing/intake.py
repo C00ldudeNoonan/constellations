@@ -48,8 +48,11 @@ from .landing import (
 )
 from .redaction import RedactedText, ShareRedactionError, redact_share
 from .submission import (
+    MAX_SOURCES,
     ClearedFindings,
     ClearedShareSubmission,
+    SessionShareSubmission,
+    SessionWithdrawal,
     ShareFileError,
     ShareWithdrawal,
     Submission,
@@ -70,9 +73,6 @@ _REVIEW_HASH_DOMAIN = "stel-share-review"
 # How far ahead a sender's clock may be. A file dated further on would make
 # every later one from the same person, a withdrawal included, look older.
 CLOCK_SKEW = timedelta(hours=1)
-
-# Each one is looked up in every index.
-MAX_SOURCES = 1000
 
 # A subject is compared exactly, as a group name is, so the same shape applies:
 # not blank, no space at either end, nothing invisible.
@@ -166,6 +166,13 @@ def receive_share(
         document = parse_share_file(data)
     except ShareFileError as error:
         raise IntakeError(f"this is not a usable share file: {error}") from None
+    if isinstance(document, SessionShareSubmission | SessionWithdrawal):
+        # Refused whole, never landed as a note: a session's sources and its
+        # org rules are checked differently, and that check is not built yet.
+        raise IntakeError(
+            "this file shares or withdraws an agent session, which this version of stel "
+            "cannot land yet. Nothing was changed"
+        )
     if isinstance(document, ShareWithdrawal):
         return _receive_withdrawal(document, sender=sender, group=group, accept=accept, now=now)
     return _receive_submission(

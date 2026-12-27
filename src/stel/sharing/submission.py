@@ -1,5 +1,9 @@
-"""The files a share travels in: `share_submission/v1` or `v2`, and
-`share_withdrawal/v1` (issue #1064, ADR-0087, ADR-0095).
+"""The files a share travels in: `share_submission/v1`, `v2` or `v3`, and
+`share_withdrawal/v1` or `v2` (issue #1064, ADR-0087, ADR-0095; issue #1115,
+ADR-0093).
+
+A note travels as v1 or v2. A session travels as v3, and is taken back with a
+`share_withdrawal/v2`.
 
 `stel share` writes them on the person's machine and the group's side reads
 them, so the shape, the content hash and the size limit are defined once, here.
@@ -22,14 +26,20 @@ from pydantic import (
     model_validator,
 )
 
-from ..config.sharing import AccessGroup
+from ..config.sharing import AccessGroup, SessionContent, SessionId
 from ..hashing import canonical_fingerprint
+from .findings import FindingsError, parse_findings
 
 SUBMISSION_VERSION = "share_submission/v1"
 # Written only for a share whose sender cleared a credential finding. A stel that
 # cannot show the reviewer that claim cannot read the file either.
 CLEARED_SUBMISSION_VERSION = "share_submission/v2"
+# A session: its findings or its transcript. A new version, so a stel that
+# knows only notes says it cannot read the file and does not call it malformed.
+SESSION_SUBMISSION_VERSION = "share_submission/v3"
 WITHDRAWAL_VERSION = "share_withdrawal/v1"
+# Takes back every kind that was shared of one session.
+SESSION_WITHDRAWAL_VERSION = "share_withdrawal/v2"
 
 # Title and body together, as UTF-8. ADR-0087's starting point, not a
 # measurement. Text over it is refused, never cut.
@@ -38,6 +48,8 @@ MAX_TEXT_BYTES = 256 * 1024
 # as six bytes, so a file `stel share` wrote can be six times its text.
 MAX_FILE_BYTES = 2 * 1024 * 1024
 _MAX_PROBLEMS_SHOWN = 10
+# The sources one share may carry. The group looks each one up on arrival.
+MAX_SOURCES = 1000
 
 # Frozen: a person accepts this hash and the group compares it, so a changed
 # domain orphans every share in flight. Pinned in tests/test_frozen_names.py.
@@ -74,6 +86,37 @@ def share_content_hash(
     )
 
 
+def session_share_content_hash(
+    *,
+    content: SessionContent,
+    session_id: str,
+    session_group_id: str | None,
+    title: str,
+    body: str,
+    access_groups: tuple[str, ...],
+    source_context_ids: tuple[str, ...],
+) -> str:
+    """What a person accepts when they share a session.
+
+    It covers which session and which form of it, so the hash of a session's
+    findings cannot be used to send its transcript, or another session's. The
+    sources are always a set here: a session whose sources are not known is
+    not shared.
+    """
+    return canonical_fingerprint(
+        {
+            "kind": content,
+            "session_id": session_id,
+            "session_group_id": session_group_id,
+            "title": title,
+            "body": body,
+            "access_groups": sorted(set(access_groups)),
+            "source_context_ids": sorted(set(source_context_ids)),
+        },
+        domain=_CONTENT_HASH_DOMAIN,
+    )
+
+
 def text_problem(title: str, body: str) -> str | None:
     """Why this text cannot be shared, or None. Never quotes it."""
     if not title.strip() or len(title.splitlines()) != 1:
@@ -89,15 +132,18 @@ def text_problem(title: str, body: str) -> str | None:
     return None
 
 
-class _ShareFile(BaseModel):
+class _File(BaseModel):
     # `hide_input_in_errors`: a validation error must not print the content.
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
 
-    kind: Literal["document"]
-    origin_id: HexId
     # The group refuses a file older than the one it has, so a replay cannot
     # roll a share back.
     prepared_at: AwareDatetime
+
+
+class _ShareFile(_File):
+    kind: Literal["document"]
+    origin_id: HexId
 
 
 class _Submission(_ShareFile):
@@ -154,8 +200,71 @@ class ClearedShareSubmission(_Submission):
 Submission = ShareSubmission | ClearedShareSubmission
 
 
+class SessionShareSubmission(_File):
+    """A session's findings, or its transcript (ADR-0093)."""
+
+    version: Literal["share_submission/v3"] = SESSION_SUBMISSION_VERSION
+    kind: SessionContent
+    # The session's id, which is why this is not a `HexId`.
+    origin_id: SessionId
+    # The id a Codex session's threads share, so that an org `deny` on it holds
+    # on arrival. None for a session with one thread.
+    session_group_id: SessionId | None
+    title: str
+    body: str
+    access_groups: Annotated[tuple[AccessGroup, ...], Field(min_length=1)]
+    # Every group record the whole session used. Never None: a session whose
+    # sources are not known is not shared. Empty means it used none.
+    source_context_ids: Annotated[tuple[HexId, ...], Field(max_length=MAX_SOURCES)]
+    content_hash: str
+    # The sender's claim, or None. It clears nothing on the group's side.
+    not_a_credential: ClearedFindings | None
+
+    @model_validator(mode="after")
+    def _content_is_whole(self) -> Self:
+        problem = text_problem(self.title, self.body)
+        if problem is not None:
+            raise ValueError(problem)
+        if self.kind == "findings":
+            try:
+                parse_findings(self.body)
+            except FindingsError as error:
+                raise ValueError(str(error)) from None
+        expected = session_share_content_hash(
+            content=self.kind,
+            session_id=self.origin_id,
+            session_group_id=self.session_group_id,
+            title=self.title,
+            body=self.body,
+            access_groups=self.access_groups,
+            source_context_ids=self.source_context_ids,
+        )
+        if self.content_hash != expected:
+            raise ValueError("content_hash does not match the content")
+        return self
+
+
 class ShareWithdrawal(_ShareFile):
     version: Literal["share_withdrawal/v1"] = WITHDRAWAL_VERSION
+
+
+class SessionWithdrawal(_File):
+    """Takes back everything shared of one session, findings and transcript."""
+
+    version: Literal["share_withdrawal/v2"] = SESSION_WITHDRAWAL_VERSION
+    kind: Literal["session"]
+    origin_id: SessionId
+
+
+ShareFile = Submission | SessionShareSubmission | ShareWithdrawal | SessionWithdrawal
+
+_MODELS: dict[str, type[ShareFile]] = {
+    SUBMISSION_VERSION: ShareSubmission,
+    CLEARED_SUBMISSION_VERSION: ClearedShareSubmission,
+    SESSION_SUBMISSION_VERSION: SessionShareSubmission,
+    WITHDRAWAL_VERSION: ShareWithdrawal,
+    SESSION_WITHDRAWAL_VERSION: SessionWithdrawal,
+}
 
 
 class ShareFileError(Exception):
@@ -166,7 +275,7 @@ class _RepeatedKey(ValueError):
     pass
 
 
-def parse_share_file(data: bytes) -> Submission | ShareWithdrawal:
+def parse_share_file(data: bytes) -> ShareFile:
     """Read either kind of file, from someone who is not trusted."""
     if len(data) > MAX_FILE_BYTES:
         raise ShareFileError(f"the file is larger than {MAX_FILE_BYTES:,} bytes")
@@ -177,20 +286,12 @@ def parse_share_file(data: bytes) -> Submission | ShareWithdrawal:
     except (ValueError, RecursionError):
         raise ShareFileError("it is not valid JSON") from None
     version = document.get("version") if isinstance(document, dict) else None
-    model: type[Submission | ShareWithdrawal]
-    if version == SUBMISSION_VERSION:
-        model = ShareSubmission
-    elif version == CLEARED_SUBMISSION_VERSION:
-        model = ClearedShareSubmission
-    elif version == WITHDRAWAL_VERSION:
-        model = ShareWithdrawal
-    else:
+    if not isinstance(version, str) or version not in _MODELS:
         raise ShareFileError(
-            f"its `version` must be {SUBMISSION_VERSION}, {CLEARED_SUBMISSION_VERSION} or "
-            f"{WITHDRAWAL_VERSION}, the only ones this stel reads"
+            f"its `version` must be one of {', '.join(_MODELS)}, the only ones this stel reads"
         )
     try:
-        return model.model_validate_json(data)
+        return _MODELS[version].model_validate_json(data)
     except ValidationError as error:
         problems = dict.fromkeys(_file_problem(detail) for detail in error.errors(
             include_url=False, include_context=False, include_input=False

@@ -38,7 +38,7 @@ def fresh_project(tmp_path: Path, example_project_dir: Path) -> Path:
 
 def test_manifest_shape(fresh_project: Path) -> None:
     m = build_manifest(fresh_project)
-    assert m["manifest_version"] == 1
+    assert m["manifest_version"] == 7
     assert m["project"]["name"] == "invoice_pipeline"
     assert {s["name"] for s in m["sources"]} == {"vendor_invoices"}
     assert {x["name"] for x in m["models"]} == {
@@ -46,8 +46,11 @@ def test_manifest_shape(fresh_project: Path) -> None:
         "invoice_summary",
         "monthly_totals",
     }
-    assert m["dag"]["execution_order"][0] == "raw_invoices"
-    assert ["vendor_invoices", "raw_invoices"] in m["dag"]["edges"]
+    assert m["dag"]["execution_order"][0] == "model.invoice_pipeline.raw_invoices"
+    assert [
+        "source.invoice_pipeline.vendor_invoices",
+        "model.invoice_pipeline.raw_invoices",
+    ] in m["dag"]["edges"]
 
 
 def test_manifest_has_code_versions(fresh_project: Path) -> None:

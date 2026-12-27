@@ -51,11 +51,11 @@
 
 <h2>Execution order</h2>
 <ol>
-  {% for name in dag.execution_order %}<li><a href="model_{{ name.split('.')[-1] }}.html">{{ name }}</a></li>{% endfor %}
+  {% for name in dag.execution_order %}<li><a href="model_{{ name.split('.')[-1] }}.html">{{ name.split('.')[-1] }}</a></li>{% endfor %}
 </ol>
 
 <h2>DAG (Mermaid)</h2>
 <pre><code>graph LR
-{% for edge in dag.edges %}    {{ edge[0] }} --> {{ edge[1] }}
+{% for edge in dag.edges %}    {{ edge[0].split('.')[-1] }} --> {{ edge[1].split('.')[-1] }}
 {% endfor %}</code></pre>
 {% endblock %}

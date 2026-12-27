@@ -13,12 +13,14 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from ..atomic_file import ArtifactWriteError, discard, replace_text
 from ..checks import TestResult
 from ..command_result import Verdict, classify, run_verdict
+from ..downstream import downstream_report
 from ..interrupts import interruption_requested
 from ..manifest import run_results_path, run_results_payload
 from ..runner import BuildResult
@@ -90,7 +92,21 @@ class RunRecorder:
             skipped=record.skipped,
             test_failures=test_failures,
             tests=tests,
+            downstream=self._downstream(failed_tests=test_failures),
             elapsed_seconds=round(time.monotonic() - self._started, 3),
+        )
+
+    def _downstream(self, *, failed_tests: Collection[str]) -> list[dict[str, Any]] | None:
+        record = self.record
+        if record.context is None or record.selected is None:
+            return None
+        return downstream_report(
+            record.context.project,
+            selected=record.selected,
+            results=record.run_results,
+            tested=record.tested,
+            failed_tests=failed_tests,
+            versions_before=record.versions_before,
         )
 
 

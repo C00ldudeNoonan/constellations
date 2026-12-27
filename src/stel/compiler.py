@@ -27,6 +27,7 @@ from .config.project import ProjectConfig
 from .config.source import SourceConfig
 from .config.yaml_diagnostics import ConfigPath
 from .dag import DAGError, ProjectDAG, is_dbt_ref, parse_dbt_ref, parse_ref
+from .downstream import validate_downstream
 from .embedding import resolve_search_embedding_identity
 from .link_contracts import LinkContractError, validate_link_project_contracts
 from .ml_contracts import MLContractError, validate_ml_project_contracts
@@ -280,6 +281,8 @@ def validate_project_contract(
                 project.format_yaml_diagnostic(str(e), relative_path=e.path)
             ) from e
         raise _model_error(implicated, str(e), e.path) from e
+
+    validate_downstream(project, source_names=source_names, model_names=model_names)
 
     try:
         dag = ProjectDAG(sources, models)

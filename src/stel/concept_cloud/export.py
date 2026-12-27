@@ -940,7 +940,7 @@ def dag_plane_from_stel_manifest(manifest: dict[str, Any]) -> tuple[DagPlane, di
     edges = []
     for edge in dag.get("edges", []):
         a, b = edge[0], edge[1]
-        # v1 edges are name pairs; v2 are unique_id pairs. Normalize to ids.
+        # v1 edges are name pairs; every later version has unique_id pairs. Normalize to ids.
         edges.append(DagEdge.model_validate(
             {"from": id_by_name.get(a, a), "to": id_by_name.get(b, b)}
         ))

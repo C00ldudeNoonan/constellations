@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import polars as pl
 import pyarrow as pa
@@ -70,6 +70,7 @@ from stel.adapters.bigquery import (
 )
 from stel.adapters.bigquery_writer import BigQueryWriterClaim
 from stel.adapters.duckdb import DuckDBAdapter
+from stel.adapters.errors import WarehouseBusyError, WriterClaimRetainedError
 from stel.adapters.serialized import SerializedAdapter
 from stel.cli import cli
 from stel.config.identifiers import LEGACY_SCHEMA_NAME
@@ -1254,8 +1255,10 @@ def test_writer_claim_retains_uncertain_jobs_and_requires_quiescent_recovery(fai
     assert error.value.__suppress_context__
     assert len(client.claims) == 1
     contender = _adapter(client)
-    with pytest.raises(AdapterError, match="claim unavailable"):
+    # A held claim is typed, so a command can report `busy` (issue #1104).
+    with pytest.raises(WarehouseBusyError, match="claim unavailable") as busy:
         contender.append_rows("docs", frame)
+    assert busy.value.code == "bigquery_writer_claimed"
     assert len(client.loads) == 1
     # An operator must stop the owner AND establish terminal jobs before
     # manually removing the claim. There is deliberately no timed steal API.
@@ -1279,6 +1282,8 @@ def test_writer_claim_never_deletes_another_owner_or_accepts_a_lost_acquisition(
         with _adapter(client).writer_claim():
             pytest.fail("an ambiguous acquisition authorized work")
     assert "sensitive-acquisition-response" not in str(error.value)
+    # A request that failed is not another writer: waiting would not help.
+    assert not isinstance(error.value, WarehouseBusyError)
     assert len(client.claims) == 1
     client = _FakeClient()
     owner = _adapter(client)
@@ -1507,7 +1512,7 @@ def test_interrupt_keeps_claim_when_job_never_finishes(monkeypatch: pytest.Monke
     client = _FakeClient()
     client.query_results.append(job)
     adapter = _adapter(client)
-    with interrupt_on_termination(), pytest.raises(AdapterError) as error:
+    with interrupt_on_termination(), pytest.raises(WriterClaimRetainedError) as error:
         with adapter.writer_claim():
             adapter.scalar("SELECT 1")
     assert job.cancel_calls == 1
@@ -2676,7 +2681,7 @@ def test_iceberg_column_ddl_maps_polars_dtypes() -> None:
     )
     assert adapter._iceberg_column_ddl(df) == (
         "`s` STRING, `i` INT64, `f` FLOAT64, `b` BOOL, `d` DATE, "
-        "`ts` TIMESTAMP, `dt` DATETIME, `vec` ARRAY<FLOAT64>, "
+        "`ts` TIMESTAMP, `dt` TIMESTAMP, `vec` ARRAY<FLOAT64>, "
         "`obj` STRUCT<`a` INT64, `c` STRING>, `n` NUMERIC"
     )
 
@@ -5381,6 +5386,7 @@ def test_integration_sync_watermark_round_trips_and_overwrites() -> None:
     the exact gap `state_generation` alone cannot close.
     """
     from stel.adapters import StateRecord, StateScope, SyncWatermark
+    from stel.adapters.data_version import mint_data_version, read_data_version
 
     dataset = "stel_it_" + os.urandom(3).hex()
     cfg = parse_warehouse_config(
@@ -5406,6 +5412,15 @@ def test_integration_sync_watermark_round_trips_and_overwrites() -> None:
             adapter.execute(f"INSERT INTO {adapter.table_ref('parent_model')} VALUES ('x', 1)")
             content = adapter.table_content_fingerprint("parent_model")
             assert content is not None and content.rows == 1
+
+            # Data versions (ADR-0096): one row a model, replaced each time.
+            assert read_data_version(adapter, "parent_model") is None
+            minted = [mint_data_version(adapter, "parent_model") for _ in range(2)]
+            assert minted[0] != minted[1]
+            assert read_data_version(adapter, "parent_model") == minted[1]
+            assert adapter.rows(
+                f"SELECT COUNT(*) FROM {adapter.table_ref('stel_data_version')}"
+            ) == [(1,)]
 
             # WHEN NOT MATCHED: first write for this (child, parent) pair.
             watermark = SyncWatermark(state=state, content=content)
@@ -7141,6 +7156,97 @@ def test_dataframe_drift_does_not_swallow_an_unexpected_conversion_error(
 
     with pytest.raises(ValueError, match="unexpected"):
         adapter._dataframe_type_drift(adapter._existing_table("docs"), batch)
+
+
+def _every_scalar() -> dict[str, tuple[pl.Series, str]]:
+    """One value of every polars dtype `_bq_scalar_type` names, with the type a
+    BigQuery table reports after a Parquet load created the column."""
+    at = datetime(2026, 1, 1, 5)
+    integers = (
+        pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64,
+    )
+    return {
+        "bool": (pl.Series([True]), "BOOLEAN"),
+        **{f"i_{t}".lower(): (pl.Series([1], dtype=t), "INTEGER") for t in integers},
+        "f32": (pl.Series([1.5], dtype=pl.Float32), "FLOAT"),
+        "f64": (pl.Series([1.5], dtype=pl.Float64), "FLOAT"),
+        "string": (pl.Series(["x"]), "STRING"),
+        "categorical": (pl.Series(["x"], dtype=pl.Categorical), "STRING"),
+        "enum": (pl.Series(["x"], dtype=pl.Enum(["x"])), "STRING"),
+        "binary": (pl.Series([b"x"]), "BYTES"),
+        "decimal": (pl.Series(["1.25"]).cast(pl.Decimal(38, 9)), "NUMERIC"),
+        "date": (pl.Series([at.date()]), "DATE"),
+        "time": (pl.Series([at.time()]), "INTEGER"),
+        "naive_ms": (pl.Series([at], dtype=pl.Datetime("ms")), "TIMESTAMP"),
+        "naive_us": (pl.Series([at], dtype=pl.Datetime("us")), "TIMESTAMP"),
+        "naive_ns": (pl.Series([at], dtype=pl.Datetime("ns")), "INTEGER"),
+        "utc_ms": (_utc_series(at, "ms"), "TIMESTAMP"),
+        "utc_us": (_utc_series(at, "us"), "TIMESTAMP"),
+        "utc_ns": (_utc_series(at, "ns"), "INTEGER"),
+    }
+
+
+def _utc_series(at: datetime, unit: Literal["ms", "us", "ns"]) -> pl.Series:
+    return pl.Series([at.replace(tzinfo=UTC)], dtype=pl.Datetime(unit, "UTC"))
+
+
+def test_a_batch_matches_the_table_its_own_first_load_created() -> None:
+    """Issue #1121: the type map said DATETIME and TIME where a load creates
+    TIMESTAMP and INTEGER, so the second load of the same data was refused. The
+    live test below is what keeps these expected types true."""
+    scalars = _every_scalar()
+    client = _FakeClient()
+    _drift_target(client, **{name: created for name, (_, created) in scalars.items()})
+    adapter = _adapter(client)
+    batch = pl.DataFrame({name: series for name, (series, _) in scalars.items()})
+
+    assert adapter._dataframe_type_drift(adapter._existing_table("docs"), batch) == []
+
+
+def test_a_datetime_batch_is_refused_by_a_datetime_column() -> None:
+    """The load stages a TIMESTAMP, which BigQuery will not write to a DATETIME
+    column, so say so before the staging load rather than after it (#1121)."""
+    client = _FakeClient()
+    _drift_target(client, at="DATETIME")
+    adapter = _adapter(client)
+    batch = pl.DataFrame({"at": [datetime(2026, 1, 1)]})
+
+    [drift] = adapter._dataframe_type_drift(adapter._existing_table("docs"), batch)
+    assert drift.column == "at"
+
+
+@pytest.mark.skipif(
+    not _BQ_PROJECT, reason="set STEL_BQ_TEST_PROJECT to run BigQuery integration"
+)
+def test_integration_every_scalar_type_loads_twice() -> None:
+    """Issue #1121, against real BigQuery: each type is the one the map names,
+    and the second load of the same columns merges."""
+    scalars = _every_scalar()
+    cfg = parse_warehouse_config(
+        {
+            "type": "bigquery",
+            "project": _BQ_PROJECT,
+            "dataset": "stel_it_" + os.urandom(3).hex(),
+        }
+    )
+    adapter = create_adapter(cfg)
+    assert isinstance(adapter, BigQueryAdapter)
+    columns = {name: series for name, (series, _) in scalars.items()}
+    try:
+        with adapter:
+            for key in ("a", "b"):
+                adapter.materialize_incremental(
+                    "docs", pl.DataFrame({"id": [key], **columns}), key_col="id"
+                )
+            table = adapter._existing_table("docs")
+            assert table is not None
+            created = {f.name: f.field_type for f in table.schema if f.name != "id"}
+            assert created == {name: kind for name, (_, kind) in scalars.items()}
+            assert adapter.rows(
+                f"SELECT COUNT(*) FROM {adapter.table_ref('docs')}"
+            ) == [(2,)]
+    finally:
+        adapter._reset_storage_for_test()
 
 
 @pytest.mark.skipif(

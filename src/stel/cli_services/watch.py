@@ -14,17 +14,18 @@ from pathlib import Path
 import click
 
 from ..adapters import create_adapter
+from ..command_result import classify
 from ..compiler import validate_project_contract, validate_warehouse_capabilities
 from ..config import ConfigError
 from ..cost_guard import CostConfirmation
 from ..execution import ModelRunResult
-from ..manifest import write_run_results
 from ..paths import is_link, resolve_within_project
 from ..profile import apply_source_path_overrides, resolve_profile
 from ..run_events import new_invocation_id, record_run_events
 from ..runner import RunError, run_project
 from ..table_layout import RERUN_NAME_MINIMUM, column_width
 from .context import CONFIG_ERRORS, ConfigClickError, load_project_or_click
+from .run_record import RunRecorder
 
 # One directory walk per interval: a created, modified or deleted file is
 # noticed within about this long, then the walk repeats until the tree is quiet.
@@ -163,6 +164,8 @@ def run_watch(
     def _do_run() -> None:
         # One invocation, one id, one event file per re-run.
         invocation_id = new_invocation_id()
+        recorder = RunRecorder(project_dir, invocation="run", invocation_id=invocation_id)
+        recorder.start()
         try:
             with record_run_events(
                 project_dir, command="run", invocation_id=invocation_id
@@ -182,17 +185,19 @@ def run_watch(
                     confirm_cost=confirm_cost,
                     persist_manifest=True,
                     invocation_id=invocation_id,
+                    record=recorder.record,
                 )
-        except (*CONFIG_ERRORS, RunError) as e:
+        except CONFIG_ERRORS as e:
             click.echo(f"error: {e}", err=True)
+            refused = ConfigClickError(str(e))
+            refused.__cause__ = e
+            recorder.fail(classify(refused, interrupted=False))
             return
-        write_run_results(
-            project_dir,
-            results,
-            target=target,
-            profiles_dir=profiles_dir,
-            invocation_id=invocation_id,
-        )
+        except RunError as e:
+            click.echo(f"error: {e}", err=True)
+            recorder.fail(classify(e, interrupted=False))
+            return
+        recorder.finish()
         for line in format_rerun_lines(results):
             click.echo(line)
 

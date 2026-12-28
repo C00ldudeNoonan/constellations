@@ -11,3 +11,13 @@ rules:
       kind: [document]
     action: allow
     access_groups: [team]
+  # To accept what people learned in agent sessions, shared with
+  # `stel share propose FINDINGS --session LANDED`, add a rule for sessions.
+  # It allows a session's findings. Its transcript needs `content: transcript`
+  # on a rule of its own.
+  # - id: team-sessions
+  #   direction: out
+  #   match:
+  #     kind: [session]
+  #   action: allow
+  #   access_groups: [team]

@@ -274,6 +274,9 @@ class _BatchSource(DocumentSource):
         del source, project_dir, source_filter
         return []
 
+    def check_root(self, source: SourceConfig, project_dir: Path) -> None:
+        del source, project_dir
+
     def fetch(self, ref: DocumentRef, work_dir: Path) -> Path:
         del ref
         destination = work_dir / "fetched.json"

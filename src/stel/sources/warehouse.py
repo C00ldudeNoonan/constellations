@@ -203,6 +203,11 @@ class WarehouseDocumentSource(DocumentSource):
         log.info("Source '%s': discovered %d row(s)", source.name, len(refs))
         return refs
 
+    def check_root(self, source: SourceConfig, project_dir: Path) -> None:
+        # A relation that is missing or unreadable is an AdapterError on any
+        # read, so the count `source freshness` takes answers this too.
+        self.scan(source, project_dir)
+
     def fetch(self, ref: DocumentRef, work_dir: Path) -> Path:
         payload = self._rows.get(ref.document_id)
         if payload is None:

@@ -32,6 +32,8 @@ notes/*.md
 | `document_chunks` | Citable passages: a passage plus its note's version, date, and path. |
 | `chunk_embeddings` | One vector per passage. |
 | `notes_search` | A vector and full-text index, stored inside the warehouse file. |
+| `raw_transcripts` | One row per agent session in `transcripts/`, which starts empty. Not part of the notes index. |
+| `findings_draft_inputs` | The sessions you chose for a findings draft. None, until you list one. |
 
 A note needs no frontmatter and no headings. Its title is its first `# `
 heading, or its file name when it has none.
@@ -69,7 +71,10 @@ stel test
 `stel run` reads only the notes whose content changed since the last run, and
 re-embeds and republishes only their passages. Edit one note in a folder of a
 thousand and one note is processed. A deleted note's passages leave the index
-on the next run. `stel plan` says what a run would reprocess before it does
+on the next run. If the whole folder is missing, because its drive is not
+mounted or it was renamed, `stel run` stops with an error and deletes nothing.
+To cap how many notes one run may remove, set `source_deletion_limit` on
+`raw_notes`. `stel plan` says what a run would reprocess before it does
 anything, and `stel test` runs the checks each model declares.
 
 Stop the MCP server before you run. Once the server below has answered a
@@ -121,6 +126,47 @@ and out of synced or shared folders unless the notes are there too. stel
 creates its cache files readable by their owner only on macOS and Linux, but
 the warehouse file is created with your account's default permissions. On a
 machine other people log in to, run `chmod 700 target` once.
+
+## Draft findings with a model
+
+To share what an agent session found, you write a findings note and
+`stel share` checks it against the session: see "Share an agent session" in
+the stel reference. `stel share` never calls a model. A model can write the
+first draft of that note for you. **It is off as scaffolded**: this project
+names no language model, and a build calls none and needs no key.
+
+To turn it on:
+
+1. Land the session: `stel transcripts sync --out ./transcripts/ --include-subagents`,
+   or `stel transcripts convert` for one transcript.
+2. In `sql/findings_draft_inputs.sql`, put the session's id in the list. Only
+   the sessions listed there are drafted.
+3. Uncomment the `findings_draft` model in `models/findings_draft.yml`, and one
+   `llm:` block in `profiles.yml`.
+4. `stel run`, then
+   `stel share draft --session transcripts/claude-code-<id>.json --output notes/<name>.md`.
+
+The last command calls no model. It copies the draft out of the warehouse into
+a new note and will not replace a file that is already there. From then on the
+note is yours. Read it against the session and correct it: a model can state
+something the session did not establish, and the exchange numbers it cites
+only show that those exchanges exist. `stel share propose` then shows you
+exactly what would leave.
+
+- **What is sent on `stel run`:** the whole reduced transcript of each listed
+  session, to the provider in `profiles.yml`. That is your prompts and the
+  agent's replies, with anything they quote. Tool output and command output
+  were dropped when the transcript was landed. A session that stays in the
+  list is not sent again on the next run.
+- **Who sees it:** a hosted provider does, under your account with them. A
+  model served on this machine (the `vllm` block, with a local `base_url`)
+  keeps it here.
+- **What is kept:** the draft, in `target/personal.duckdb`, and the provider's
+  answer in `target/llm_cache.duckdb`. Neither the transcript nor the draft is
+  written to a log or to `target/manifest.json`.
+- **What it costs:** the provider bills for the transcript sent and the draft
+  returned. A long session is a large request, and the provider may refuse
+  one that is past the model's limit.
 
 ## What the embedding step sends and costs
 

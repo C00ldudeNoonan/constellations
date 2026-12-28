@@ -503,10 +503,12 @@ def test_an_older_document_validates_with_no_request_recorded(
 ) -> None:
     document = _convert(tmp_path, "codex", _search(_response(results=[]), scope="group"))
     payload = document.model_dump(mode="json")
-    assert payload["schema_version"] == "transcript/v1.5"
+    assert payload["schema_version"] == "transcript/v1.8"
     call = payload["exchanges"][0]["context_calls"][0]
     for name in [name for name in call if name.startswith("requested_")]:
         del call[name]
+    # An older document cannot have these (see the contract).
+    del payload["involved_session_ids"], payload["automatic_review"]
 
     older = TranscriptDocument.model_validate({**payload, "schema_version": version})
     [loaded] = _first(older).context_calls

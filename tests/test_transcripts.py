@@ -217,6 +217,14 @@ def _codex_lines() -> list[dict[str, Any]]:
     ]
 
 
+def _no_sessions(tmp_path: Path) -> str:
+    """A harness folder that is there and holds nothing. One that is missing
+    fails the sync (issue #1114)."""
+    folder = tmp_path / "none"
+    folder.mkdir(exist_ok=True)
+    return str(folder)
+
+
 def _write_jsonl(path: Path, lines: list[dict[str, Any]]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -319,7 +327,7 @@ def test_landing_write_is_stable_and_atomic(tmp_path: Path) -> None:
     assert first.name == f"claude-code-{_SID_CLAUDE}.json"
     assert not list(out.glob("*.tmp"))
     payload = json.loads(first.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == "transcript/v1.5"
+    assert payload["schema_version"] == "transcript/v1.8"
 
 
 def test_sync_skips_the_live_session(tmp_path: Path) -> None:
@@ -511,9 +519,9 @@ def test_cli_reports_a_hostile_session_id(tmp_path: Path) -> None:
     synced = runner.invoke(
         cli,
         ["transcripts", "sync", "--out", str(out), "--claude-dir", str(claude_dir),
-         "--codex-dir", str(tmp_path / "none")],
+         "--codex-dir", _no_sessions(tmp_path)],
     )
-    assert synced.exit_code == 0, synced.output
+    assert synced.exit_code == 1, synced.output
     assert "wrote 0 transcript document(s)" in synced.output
     assert "skipped 1 transcript(s)" in synced.output
     assert str(bad) in synced.output
@@ -648,10 +656,10 @@ def test_a_corrupt_rollout_is_reported_and_the_sync_goes_on(tmp_path: Path) -> N
 
     synced = CliRunner().invoke(
         cli, ["transcripts", "sync", "--out", str(out), "--codex-dir", str(codex_dir),
-              "--claude-dir", str(tmp_path / "none")],
+              "--claude-dir", _no_sessions(tmp_path)],
     )
 
-    assert synced.exit_code == 0, synced.output
+    assert synced.exit_code == 1, synced.output
     assert "wrote 1 transcript document(s)" in synced.output
     assert "could not read 2 transcript(s):" in synced.output
     for path in (garbage, truncated):
@@ -715,10 +723,131 @@ def test_without_zstd_sync_names_the_install_and_converts_the_rest(
 
     synced = CliRunner().invoke(
         cli, ["transcripts", "sync", "--out", str(tmp_path / "landing"),
-              "--codex-dir", str(codex_dir), "--claude-dir", str(tmp_path / "none")],
+              "--codex-dir", str(codex_dir), "--claude-dir", _no_sessions(tmp_path)],
     )
 
-    assert synced.exit_code == 0, synced.output
+    assert synced.exit_code == 1, synced.output
     assert "wrote 1 transcript document(s)" in synced.output
     assert "left 1 compressed Codex rollout(s) (.jsonl.zst) unread" in synced.output
     assert "pip install 'stel[zstd]'" in synced.output
+
+
+# --- `transcripts sync --json` (issue #1114, ADR-0096) -----------------------
+
+
+def _sync_json(tmp_path: Path, *args: str, exit_code: int) -> dict[str, Any]:
+    """The one JSON document on stdout of a sync into `tmp_path / "landing"`."""
+    synced = CliRunner().invoke(
+        cli, ["transcripts", "sync", "--out", str(tmp_path / "landing"), "--json", *args]
+    )
+    assert synced.exit_code == exit_code, synced.output
+    payload = json.loads(synced.stdout)
+    metadata = payload["metadata"]
+    assert metadata["schema_version"] == 1
+    assert metadata["invocation"] == "transcripts sync"
+    assert len(metadata["invocation_id"]) == 32
+    return payload
+
+
+def test_sync_json_counts_what_landed_and_what_was_already_there(tmp_path: Path) -> None:
+    """A repeat sync lands nothing new, and says so. The result holds counts
+    only: no session id, path, prompt or reply."""
+    claude_dir = tmp_path / "projects"
+    _settled(_write_jsonl(claude_dir / "proj-a" / f"{_SID_CLAUDE}.jsonl", _claude_lines()))
+    dirs = ("--claude-dir", str(claude_dir), "--codex-dir", _no_sessions(tmp_path))
+
+    first = CliRunner().invoke(
+        cli, ["transcripts", "sync", "--out", str(tmp_path / "landing"), "--json", *dirs]
+    )
+    second = _sync_json(tmp_path, *dirs, exit_code=0)
+
+    assert first.exit_code == 0, first.output
+    counts = json.loads(first.stdout)["metadata"]["counts"]
+    assert counts == {"landed": 1, "unchanged": 0, "failed": 0}
+    assert second["metadata"]["counts"] == {"landed": 0, "unchanged": 1, "failed": 0}
+    assert second["metadata"]["outcome"] == "success"
+    assert second["metadata"]["error"] is None
+    for leaked in (_SID_CLAUDE, "proj-a", "rounding", "formatter", str(tmp_path)):
+        assert leaked not in first.stdout
+
+
+def test_sync_json_fails_when_a_transcript_does_not_land(tmp_path: Path) -> None:
+    """The good session still lands; the scheduler sees exit 1 and a count."""
+    claude_dir = tmp_path / "projects"
+    good = _write_jsonl(claude_dir / "proj-a" / "good.jsonl", _claude_lines())
+    bad = _write_jsonl(
+        claude_dir / "proj-a" / "bad.jsonl",
+        _with_session_id(_claude_lines(), _SID_CLAUDE, "x/../../victim"),
+    )
+    _settled(good, bad)
+
+    payload = _sync_json(
+        tmp_path, "--claude-dir", str(claude_dir), "--codex-dir", _no_sessions(tmp_path),
+        exit_code=1,
+    )
+
+    assert payload["metadata"]["counts"] == {"landed": 1, "unchanged": 0, "failed": 1}
+    assert payload["failures"] == {"unreadable": 0, "invalid_session_id": 1, "needs_zstd": 0}
+    assert payload["metadata"]["outcome"] == "failed"
+    error = payload["metadata"]["error"]
+    assert error["code"] == "transcript_not_landed"
+    assert error["retryable"] is False
+    assert "victim" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
+def test_sync_fails_when_a_named_folder_is_missing(
+    tmp_path: Path, json_flag: tuple[str, ...]
+) -> None:
+    """A drive that is not mounted must not pass for "no sessions". The exit
+    code is the same with and without --json."""
+    claude_dir = tmp_path / "projects"
+    _settled(_write_jsonl(claude_dir / "proj-a" / "s.jsonl", _claude_lines()))
+    out = tmp_path / "landing"
+
+    synced = CliRunner().invoke(
+        cli,
+        ["transcripts", "sync", "--out", str(out), "--claude-dir", str(claude_dir),
+         "--codex-dir", str(tmp_path / "unmounted"), *json_flag],
+    )
+
+    assert synced.exit_code == 1, synced.output
+    assert "--codex-dir does not exist" in synced.stderr
+    assert not out.exists()  # nothing was read or written
+    if json_flag:
+        metadata = json.loads(synced.stdout)["metadata"]
+        assert metadata["outcome"] == "failed"
+        assert metadata["error"]["code"] == "transcripts_dir_missing"
+        assert metadata["counts"] == {"landed": 0, "unchanged": 0, "failed": 0}
+    else:
+        assert synced.stdout == ""
+
+
+@pytest.mark.parametrize(
+    ("has_claude", "exit_code"), [(True, 0), (False, 1)], ids=["one harness", "none"]
+)
+def test_sync_needs_one_default_folder_not_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_claude: bool, exit_code: int
+) -> None:
+    """Someone who uses one harness has no folder for the other, and that is
+    not a failure. No folder at all is."""
+    import stel.transcripts
+
+    claude_dir = tmp_path / "home" / "projects"
+    if has_claude:
+        claude_dir.mkdir(parents=True)
+    monkeypatch.setattr(stel.transcripts, "default_claude_dir", lambda: claude_dir)
+    monkeypatch.setattr(stel.transcripts, "default_codex_dir", lambda: tmp_path / "home" / "codex")
+
+    metadata = _sync_json(tmp_path, exit_code=exit_code)["metadata"]
+
+    assert metadata["outcome"] == ("success" if has_claude else "failed")
+    if not has_claude:
+        assert metadata["error"]["code"] == "transcripts_dir_missing"
+
+
+def test_sync_json_reports_a_bad_option(tmp_path: Path) -> None:
+    payload = _sync_json(tmp_path, "--no-such-option", exit_code=2)
+
+    assert payload["metadata"]["outcome"] == "config_error"
+    assert payload["metadata"]["error"]["code"] == "invalid_usage"

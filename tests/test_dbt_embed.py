@@ -10,6 +10,7 @@ import yaml
 from stel.config.model import ModelConfig
 from stel.dbt_embed import materialize
 from stel.dbt_embed.codegen import _embeddable_models, generate_dbt_models
+from stel.execution import RunError
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
@@ -369,3 +370,25 @@ def test_dbt_ref_depends_on_target_must_exist(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigError, match="unknown model"):
         validate_project_contract(ProjectConfig(name="p"), [], [model], tmp_path)
+
+
+def test_an_embedded_build_with_a_missing_folder_raises(fresh_project: Path) -> None:
+    """#1105: an empty frame here would replace dbt's table with nothing."""
+    shutil.rmtree(fresh_project / "data" / "invoices", ignore_errors=True)
+    with pytest.raises(RunError, match="folder does not exist"):
+        materialize("raw_invoices", project_dir=fresh_project)
+
+
+def test_an_embedded_build_refuses_a_deletion_limit_it_cannot_check(
+    fresh_project: Path,
+) -> None:
+    models = fresh_project / "models" / "raw_invoices.yml"
+    models.write_text(
+        models.read_text(encoding="utf-8").replace(
+            "    extraction:\n",
+            "    extraction:\n      source_deletion_limit: {max_documents: 5}\n",
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RunError, match="embedded mode cannot check"):
+        materialize("raw_invoices", project_dir=fresh_project)

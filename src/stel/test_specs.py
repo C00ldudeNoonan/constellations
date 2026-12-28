@@ -40,7 +40,15 @@ _REF_PATTERN = re.compile(r"^\s*ref\(\s*['\"]([^'\"]+)['\"]\s*\)\s*$")
 
 
 class TestSpecError(ValueError):
-    pass
+    """A test that cannot run as declared.
+
+    `artifact_message` replaces the text in `run_results.json` when the text
+    quotes a value read from the warehouse (ADR-0096).
+    """
+
+    def __init__(self, message: str, *, artifact_message: str | None = None) -> None:
+        super().__init__(message)
+        self.artifact_message = artifact_message
 
 
 @dataclass(frozen=True)

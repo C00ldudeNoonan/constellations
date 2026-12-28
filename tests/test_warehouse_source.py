@@ -1003,3 +1003,31 @@ def test_a_scheme_changing_override_revalidates_the_knobs(
 
     with pytest.raises(ProfileError, match="override for 'rows' is invalid"):
         apply_source_path_overrides([source], resolved)
+
+
+@pytest.mark.parametrize("command", ["run", "build"])
+def test_a_missing_relation_deletes_nothing_and_an_empty_one_is_empty(
+    tmp_path: Path, command: str
+) -> None:
+    """#1105: a warehouse can tell "no such table" from "no rows", so only the
+    second one removes what was published."""
+    project = _project(tmp_path)
+    run_project(project)
+    before = _registry(project)
+    con = duckdb.connect(str(project / "target" / "db.duckdb"))
+    con.execute("ALTER TABLE rawdata.reddit_posts RENAME TO reddit_posts_old")
+    con.close()
+    args = ["--project-dir", str(project)]
+    refused = CliRunner().invoke(cli, [*args, command])
+    assert refused.exit_code == 1
+    assert "cannot read 'rawdata.reddit_posts'" in refused.output
+    assert _registry(project).equals(before)
+    planned = CliRunner().invoke(cli, [*args, "plan"])
+    assert planned.exit_code == 0, planned.output
+    assert "would refuse" in planned.output and "rawdata.reddit_posts" in planned.output
+
+    con = duckdb.connect(str(project / "target" / "db.duckdb"))
+    con.execute("CREATE TABLE rawdata.reddit_posts AS FROM rawdata.reddit_posts_old LIMIT 0")
+    con.close()
+    assert CliRunner().invoke(cli, [*args, command]).exit_code == 0
+    assert _registry(project).is_empty()

@@ -1,6 +1,6 @@
 # ADR-0065: Graph export for Graphiti is a record format with a loader, behind the `graphiti` extra
 
-- **Status:** accepted; amends 0055, 0061, 0063
+- **Status:** accepted; amends 0055, 0061, 0063; confirmed by 0101
 - **Date:** 2026-11-23
 - **Prompted by:** #815 (ALE-603)
 

@@ -4,11 +4,14 @@
 <h1>Last run</h1>
 {% set meta = run.metadata or {} %}
 <p class="muted">
-  Status: <code>{{ meta.status }}</code> ·
+  Status: <code>{{ meta.outcome or meta.status }}</code> ·
   Invocation: <code>{{ meta.invocation }}</code> ·
   Finished: {{ meta.generated_at }}
   {% if meta.elapsed_seconds is not none %} · {{ meta.elapsed_seconds }}s{% endif %}
 </p>
+{% if meta.error %}
+<p><strong>{{ meta.error.message }}</strong> {{ meta.error.action }}</p>
+{% endif %}
 {% if meta.counts %}
 <p>
   {% for key, value in meta.counts.items() %}<span class="tag">{{ key }}: {{ value }}</span>{% endfor %}

@@ -39,12 +39,17 @@ from .redaction import ShareRedactionError, redact_share
 
 log = logging.getLogger(__name__)
 
+_SESSION_KINDS = ("findings", "transcript")
+_KINDS = ("document", *_SESSION_KINDS)
+
 
 @dataclass(frozen=True)
 class PermittedShare:
     """A landed share the policy allows now, with the text to publish."""
 
     share_id: str
+    # `document`, `findings` or `transcript`.
+    kind: str
     owner_subject: str
     title: str
     body: str
@@ -69,6 +74,12 @@ def permitted_shares(
     the hold. The records a share declared as sources are not looked up again:
     a context id changes when its document is edited, so that would withdraw
     shares nobody meant to withdraw.
+
+    A session's findings or transcript are asked about as that session, by the
+    `origin_id` of its row, so a `deny` on the session added later takes it out
+    of the next build. A rule that names only the id a Codex session's threads
+    share is checked when the share arrives and not here: the row does not
+    keep that id.
     """
     path = project_dir / SHARING_POLICY_FILENAME
     policy: SharingPolicy | PolicyUnavailable
@@ -96,14 +107,25 @@ def _permitted(
     row: Mapping[str, Any], policy: SharingPolicy | PolicyUnavailable
 ) -> PermittedShare | str:
     """The share, or why it is refused."""
-    if row["kind"] != "document":
-        return "this version of stel publishes documents only"
+    kind = row["kind"]
+    if kind not in _KINDS:
+        return "this version of stel does not publish this kind of share"
+    session_id = row.get("origin_id") if kind in _SESSION_KINDS else None
+    if kind in _SESSION_KINDS and not session_id:
+        return (
+            "it is a session's, and its row has no `origin_id` to ask the policy about. Add "
+            "`origin_id` to the fields of the model that reads `stel_shares`"
+        )
     access_groups = _groups(row["access_groups"])
     try:
-        verdict = _evaluate(access_groups, policy)
+        verdict = _evaluate(kind, session_id, access_groups, policy)
     except ValidationError:
         # Not something `stel intake` writes. An error is a refusal.
-        return "its access groups are not valid"
+        return (
+            "its access groups or its session id are not valid"
+            if session_id
+            else "its access groups are not valid"
+        )
     if verdict.refusals:
         return "; ".join(refusal.message for refusal in verdict.refusals)
 
@@ -118,6 +140,7 @@ def _permitted(
         title, body = redacted.title, redacted.body
     return PermittedShare(
         share_id=str(row["share_id"]),
+        kind=kind,
         owner_subject=str(row["owner_subject"]),
         title=title,
         body=body,
@@ -130,19 +153,26 @@ def _permitted(
 
 
 def _evaluate(
-    access_groups: tuple[str, ...], policy: SharingPolicy | PolicyUnavailable
+    kind: str,
+    session_id: Any,
+    access_groups: tuple[str, ...],
+    policy: SharingPolicy | PolicyUnavailable,
 ) -> ShareVerdict:
+    is_session = kind in _SESSION_KINDS
     return evaluate_share(
         ShareFacts(
-            kind="document",
-            content=None,
-            session_id=None,
+            kind="session" if is_session else "document",
+            content=kind if is_session else None,
+            session_id=session_id,
             session_group_id=None,
             # The person's side is not checked here, so this decides nothing.
             explicit_consent=False,
             is_public=False,
             access_groups=access_groups,
-            sources=None,
+            # Checked when the share arrived, and not looked up again. For a
+            # session that is said as "none to check": None would refuse it as
+            # a session whose sources were never recorded.
+            sources=() if is_session else None,
         ),
         person=PersonPolicyNotHeld(),
         org=policy,

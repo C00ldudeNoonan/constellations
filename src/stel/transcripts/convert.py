@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -33,8 +33,6 @@ from .claude_code import (
 from .codex import parse_codex
 from .context_calls import cited_ids
 from .contract import (
-    SUBAGENT_SCHEMA_VERSION,
-    TRANSCRIPT_SCHEMA_VERSION,
     TranscriptContextCall,
     TranscriptContextRead,
     TranscriptDocument,
@@ -46,6 +44,7 @@ from .events import (
     AssistantProse,
     ContextCall,
     ContextRead,
+    FileChange,
     ParsedSession,
     SessionEvent,
     ToolCall,
@@ -113,10 +112,12 @@ class SyncResult:
     bounds, with the error naming each and why. `needs_zstd` holds the
     compressed rollouts left unread because no zstd module is installed.
     `copied` holds the subagent files skipped because they lie under a session
-    other than the one they ran in.
+    other than the one they ran in. `unchanged` holds the documents in
+    `written` whose landing file already had the same text.
     """
 
     written: tuple[Path, ...]
+    unchanged: tuple[Path, ...]
     rejected: tuple[Path, ...]
     unreadable: tuple[TranscriptReadError, ...]
     needs_zstd: tuple[Path, ...]
@@ -181,13 +182,12 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
         e.ended_at for e in exchanges if e.ended_at is not None
     ]
     return TranscriptDocument(
-        schema_version=(
-            SUBAGENT_SCHEMA_VERSION if session.is_subagent else TRANSCRIPT_SCHEMA_VERSION
-        ),
         harness=session.harness,
         session_id=session.session_id,
         session_group_id=session.session_group_id,
         parent_session_id=session.parent_session_id,
+        involved_session_ids=session.involved_session_ids,
+        automatic_review=session.automatic_review,
         source_path=str(session.source_path),
         project_path=session.project_path,
         git_branch=session.git_branch,
@@ -198,6 +198,9 @@ def build_document(session: ParsedSession) -> TranscriptDocument | None:
         exchange_count=len(exchanges),
         tools_used=tuple(tools_used),
         files_touched=tuple(files_touched),
+        files_edited=_together([e.files_edited for e in exchanges]),
+        usage=session.usage,
+        models=session.models,
         # The document opens directly with the first exchange heading: a
         # session-header line above it would leave every session's first
         # chunk attributed to no exchange (heading offsets are positional).
@@ -241,23 +244,29 @@ def convert_file(
 
 
 def write_landing_document(document: TranscriptDocument, out_dir: Path) -> Path:
+    return _land(document, out_dir)[0]
+
+
+def _land(document: TranscriptDocument, out_dir: Path) -> tuple[Path, bool]:
+    """Write the document, and say whether its file already held this text.
+
+    The file is replaced either way, as it always was: a repeat sync writes the
+    same bytes (ADR-0096).
+    """
     # The contract already holds this rule; a document built with
     # `model_construct` skips validation, so the write checks again.
     if not is_plain_session_id(document.session_id):
         raise InvalidSessionIdError(document.source_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{document.harness}-{document.session_id}.json"
-    # Only a v1.6 document has the field: see `contract.SUBAGENT_SCHEMA_VERSION`.
-    has_parent = document.schema_version == SUBAGENT_SCHEMA_VERSION
-    payload = document.model_dump_json(
-        indent=2, exclude=None if has_parent else {"parent_session_id"}
-    )
+    text = document.model_dump_json(indent=2) + "\n"
+    unchanged = target.is_file() and target.read_text(encoding="utf-8") == text
     # Atomic publish: the landing directory is a live source for extraction,
     # which must never observe a half-written document.
     temp = target.with_name(target.name + ".tmp")
-    temp.write_text(payload + "\n", encoding="utf-8")
+    temp.write_text(text, encoding="utf-8")
     temp.replace(target)
-    return target
+    return target, unchanged
 
 
 def sync_transcripts(
@@ -303,6 +312,7 @@ def sync_transcripts(
     unreadable: list[TranscriptReadError] = []
     needs_zstd: list[Path] = []
     copied: list[Path] = []
+    unchanged: list[Path] = []
     for path, parse in candidates:
         if path.stat().st_mtime > cutoff:
             continue
@@ -323,10 +333,15 @@ def sync_transcripts(
             copied.append(path)
             continue
         document = build_document(session)
-        if document is not None:
-            written.append(write_landing_document(document, out_dir))
+        if document is None:
+            continue
+        landed, same = _land(document, out_dir)
+        written.append(landed)
+        if same:
+            unchanged.append(landed)
     return SyncResult(
         written=tuple(written),
+        unchanged=tuple(unchanged),
         rejected=tuple(rejected),
         unreadable=tuple(unreadable),
         needs_zstd=tuple(needs_zstd),
@@ -389,6 +404,16 @@ def _exchange_groups(
     return groups
 
 
+def _together(edits: Iterable[tuple[str, ...] | None]) -> tuple[str, ...] | None:
+    """Every file edited, sorted, or None when any part was not recorded."""
+    files: set[str] = set()
+    for edited in edits:
+        if edited is None:
+            return None
+        files.update(edited)
+    return tuple(sorted(files))
+
+
 def _workflows(groups: list[list[SessionEvent]]) -> tuple[TranscriptWorkflow, ...]:
     """Each kind and name once, at the first exchange it appeared in."""
     seen: dict[tuple[str, str | None], TranscriptWorkflow] = {}
@@ -419,6 +444,7 @@ def _build_exchange(
     tool_lines: list[str] = []
     tools_used: set[str] = set()
     files_touched: set[str] = set()
+    edits: list[tuple[str, ...] | None] = []
     tool_calls = 0
     tool_errors = 0
     timestamps: list[datetime] = []
@@ -444,6 +470,7 @@ def _build_exchange(
             tool_calls += 1
             tools_used.add(event.name)
             files_touched.update(event.files)
+            edits.append(event.files_edited)
             if event.ok is False:
                 tool_errors += 1
             tool_lines.append(_tool_line(event))
@@ -451,6 +478,9 @@ def _build_exchange(
                 context_calls.append((position, event.context))
             elif isinstance(event.context, ContextRead):
                 context_reads.append(event.context)
+        elif isinstance(event, FileChange):
+            files_touched.update(event.files)
+            edits.append(event.files_edited)
     if tool_lines:
         lines.extend(["", *tool_lines])
     if files_touched:
@@ -468,6 +498,7 @@ def _build_exchange(
         tool_errors=tool_errors,
         tools_used=tuple(sorted(tools_used)),
         files_touched=tuple(sorted(files_touched)),
+        files_edited=_together(edits),
         context_calls=_context_calls(context_calls, prose_positions),
         context_reads=tuple(_context_read(read) for read in context_reads),
     )

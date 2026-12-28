@@ -127,8 +127,14 @@ def test_a_command_on_a_held_warehouse_says_what_to_do(
     written = [
         path.read_text(encoding="utf-8")
         for path in (project / "target").rglob("*")
-        if path.is_file() and path != database
+        if path.is_file() and path != database and path.name != "run_results.json"
     ]
+    results = project / "target" / "run_results.json"
+    if results.exists():
+        # Its target block names the warehouse on purpose, on every run.
+        payload = json.loads(results.read_text(encoding="utf-8"))
+        del payload["metadata"]["target"]
+        written.append(json.dumps(payload))
     for fragment in _native_fragments(database, holder):
         assert fragment not in result.output
         assert not any(fragment in text for text in written)

@@ -158,6 +158,27 @@ def test_run_page(serve: _Client) -> None:
     assert "Last run" in page and "boom happened" in page and "/model_raw_docs.html" in page
 
 
+def test_run_page_shows_why_a_command_failed_before_any_model(
+    project: Path, serve: _Client
+) -> None:
+    """Such a result has no rows and no target (issue #1104)."""
+    error = {"code": "invalid_project", "message": "why it failed", "action": "what to do"}
+    _write(
+        project,
+        "run_results.json",
+        {
+            "metadata": {
+                "status": "error", "outcome": "config_error", "error": error, "target": None
+            },
+            "results": [],
+        },
+    )
+    status, page = serve.text("/run.html")
+    assert status == 200
+    assert "config_error" in page and "why it failed" in page and "what to do" in page
+    assert serve.text("/model_raw_docs.html")[0] == 200
+
+
 def test_plan_page(serve: _Client) -> None:
     status, page = serve.text("/plan.html")
     assert status == 200

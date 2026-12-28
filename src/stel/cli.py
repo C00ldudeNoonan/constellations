@@ -29,7 +29,6 @@ import json
 import os
 import shutil
 import sys
-import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -39,6 +38,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 import click
 
 from ._distribution import distribution_version
+from .command_result import SUCCESS, ResultCommand, ResultGroup, result_session, with_envelope
 from .interrupts import interrupt_on_termination
 from .logging_setup import (
     configure_diagnostics_file,
@@ -75,7 +75,7 @@ if TYPE_CHECKING:
     from .runner import BuildResult, ModelRunResult, RunError
     from .search import SearchFilter, SearchResult
     from .sharing.credentials import CredentialFinding
-    from .sharing.intake import SubmissionReview, WithdrawalReview
+    from .sharing.intake import SessionWithdrawalReview, SubmissionReview, WithdrawalReview
     from .sharing.submission import ClearedFindings
 
 # Click declarations run at import, so these constants are literals here rather
@@ -274,7 +274,7 @@ def _project_context_options(command: Callable[..., Any]) -> Callable[..., Any]:
     return command
 
 
-@click.group()
+@click.group(cls=ResultGroup)
 @click.option(
     "--project-dir",
     type=click.Path(exists=True, file_okay=False, path_type=Path),
@@ -1127,7 +1127,18 @@ def _model_kind(model: ModelConfig) -> str:
     return model.kind_label()
 
 
-@cli.command()
+def _empty_plan(flags: frozenset[str]) -> dict[str, Any]:
+    """What `plan --json` prints when it ends before it has a plan."""
+    if "--pending" in flags:
+        from .pending import empty_pending
+
+        return empty_pending(dry_run="--dry-run" in flags).to_dict()
+    from .plan import empty_plan
+
+    return empty_plan().to_dict()
+
+
+@cli.command(cls=ResultCommand, empty_result=_empty_plan)
 @click.option(
     "--select",
     "select",
@@ -1150,7 +1161,7 @@ def _model_kind(model: ModelConfig) -> str:
     "--json",
     "json_output",
     is_flag=True,
-    help="Print target/plan.json to stdout instead of the table.",
+    help="Print one JSON result to stdout on every exit, instead of the table.",
 )
 @click.option(
     "--pending",
@@ -1206,8 +1217,9 @@ def plan(
     Compares each selected model's code_version against the rows its
     published state records, names the downstream models a change reaches,
     and estimates the provider requests those rows imply -- and, when the
-    target keeps a run log, what they cost. Reads only stel's own state table
-    and run log: no source discovery, no provider call, no model table.
+    target keeps a run log, what they cost. Reads stel's own state table and
+    run log, and checks that each source is there; it lists a source only for
+    a model with a deletion limit or guard. No provider call, no model table.
     """
     from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
@@ -1215,8 +1227,15 @@ def plan(
     from .cost_guard import project_cost
     from .dag import SelectionError
     from .pending import format_pending_table, pending_project, write_pending_artifact
-    from .plan import PlanError, format_plan_table, plan_project, write_plan_artifact
+    from .plan import (
+        PlanError,
+        format_plan_table,
+        format_source_refusals,
+        plan_project,
+        write_plan_artifact,
+    )
     from .reprocess_guard import guard_reprocess
+    session = result_session(ctx)
     project_dir: Path = ctx.obj["project_dir"]
     profiles_dir = ctx.obj["profiles_dir"]
     target = ctx.obj["target"]
@@ -1243,10 +1262,14 @@ def plan(
             raise ConfigClickError(str(e)) from e
         except (SelectionError, PlanError, AdapterError) as e:
             raise click.ClickException(str(e)) from e
-        pending_artifact = write_pending_artifact(project_dir, report)
+        payload = with_envelope(
+            report.to_dict(), invocation_id=session.invocation_id, verdict=SUCCESS
+        )
+        write_pending_artifact(report, payload)
+        session.finish(payload, exit_code=report.exit_code)
         if json_output:
-            click.echo(pending_artifact.read_text(encoding="utf-8"))
-        elif not report.models:
+            ctx.exit(report.exit_code)
+        if not report.models:
             click.echo("No models selected.")
         else:
             for line in format_pending_table(report):
@@ -1265,14 +1288,22 @@ def plan(
         raise ConfigClickError(str(e)) from e
     except (SelectionError, PlanError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
-    artifact = write_plan_artifact(project_dir, result)
+    payload = with_envelope(
+        result.to_dict(), invocation_id=session.invocation_id, verdict=SUCCESS
+    )
+    write_plan_artifact(project_dir, payload)
+    session.finish(payload, exit_code=0)
     if json_output:
-        click.echo(artifact.read_text(encoding="utf-8"))
+        # stdout is the payload's; the refusal is still worth seeing.
+        for line in format_source_refusals(result):
+            click.echo(line, err=True)
         return
     if not result.models:
         click.echo("No models selected.")
         return
     for line in format_plan_table(result):
+        click.echo(line)
+    for line in format_source_refusals(result):
         click.echo(line)
     refusals = guard_reprocess(result.models, reprocess_all=reprocess_all)
     if refusals:
@@ -1498,7 +1529,29 @@ def _confirm_cost(projection: CostProjection) -> bool:
     return click.confirm("Proceed?", default=False, err=True)
 
 
-@cli.command()
+def _empty_run_results(invocation: str) -> Callable[[frozenset[str]], dict[str, Any]]:
+    """What `run` or `build --json` prints when it ends before its body starts."""
+
+    def payload(_flags: frozenset[str]) -> dict[str, Any]:
+        from .manifest import run_results_payload
+
+        return run_results_payload(
+            None,
+            [],
+            invocation=invocation,
+            invocation_id=None,
+            verdict=SUCCESS,
+            skipped=[],
+            test_failures={},
+            tests={},
+            downstream=None,
+            elapsed_seconds=None,
+        )
+
+    return payload
+
+
+@cli.command(cls=ResultCommand, empty_result=_empty_run_results("run"))
 @click.option(
     "--full-refresh", is_flag=True, help="Ignore incremental state and reprocess everything."
 )
@@ -1596,12 +1649,11 @@ def _confirm_cost(projection: CostProjection) -> bool:
     "--json",
     "json_output",
     is_flag=True,
-    help="Print the run_results.json payload to stdout instead of the table.",
+    help="Print one JSON result to stdout on every exit, instead of the table.",
 )
 @_verbose_option
 @_project_context_options
 @click.pass_context
-@interrupt_on_termination()
 def run(
     ctx: click.Context,
     full_refresh: bool,
@@ -1625,13 +1677,18 @@ def run(
     from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
+    from .cli_services.run_record import RunRecorder
     from .cli_services.watch import run_watch as _run_watch
-    from .manifest import write_run_results
-    from .run_events import new_invocation_id, record_run_events
+    from .run_events import record_run_events
     from .runner import RunError, run_project
     project_dir: Path = ctx.obj["project_dir"]
     profiles_dir = ctx.obj["profiles_dir"]
     target = ctx.obj["target"]
+    session = result_session(ctx)
+    recorder = RunRecorder(project_dir, invocation="run", invocation_id=session.invocation_id)
+    if not watch:
+        # The watch loop reports each of its runs itself.
+        session.on_failure = recorder.fail
     deletion_approvals = _parse_deletion_approvals(deletion_approval_args)
     if watch and new_only:
         raise click.UsageError("--new-only cannot be combined with --watch.")
@@ -1672,8 +1729,8 @@ def run(
             raise _run_failure(error) from error
         return
 
-    start = time.monotonic()
-    invocation_id = new_invocation_id()
+    recorder.start()
+    invocation_id = session.invocation_id
     try:
         with record_run_events(project_dir, command="run", invocation_id=invocation_id):
             results = run_project(
@@ -1695,26 +1752,16 @@ def run(
                 confirm_cost=_cost_confirmation(json_output),
                 persist_manifest=True,
                 invocation_id=invocation_id,
+                record=recorder.record,
             )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
     except (RunError, AdapterError) as e:
         raise _run_failure(e) from e
-    elapsed = round(time.monotonic() - start, 3)
     _note_diagnostics()
-
-    results_path = write_run_results(
-        project_dir,
-        results,
-        target=target,
-        profiles_dir=profiles_dir,
-        invocation="run",
-        elapsed_seconds=elapsed,
-        invocation_id=invocation_id,
-    )
+    session.finish(recorder.finish(), exit_code=1 if any(r.errors for r in results) else 0)
 
     if json_output:
-        click.echo(results_path.read_text(encoding="utf-8"))
         if any(r.errors for r in results):
             ctx.exit(1)
         return
@@ -1817,7 +1864,7 @@ def _usage_summary(
     return "  ".join(parts)
 
 
-@cli.command()
+@cli.command(cls=ResultCommand, empty_result=_empty_run_results("build"))
 @click.option(
     "--full-refresh", is_flag=True, help="Ignore incremental state and reprocess everything."
 )
@@ -1900,12 +1947,11 @@ def _usage_summary(
     "--json",
     "json_output",
     is_flag=True,
-    help="Print the run_results.json payload to stdout instead of the table.",
+    help="Print one JSON result to stdout on every exit, instead of the table.",
 )
 @_verbose_option
 @_project_context_options
 @click.pass_context
-@interrupt_on_termination()
 def build(
     ctx: click.Context,
     full_refresh: bool,
@@ -1929,16 +1975,19 @@ def build(
     from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
-    from .manifest import write_run_results
-    from .run_events import new_invocation_id, record_run_events
+    from .cli_services.run_record import RunRecorder
+    from .run_events import record_run_events
     from .runner import RunError, build_project
     project_dir: Path = ctx.obj["project_dir"]
     profiles_dir = ctx.obj["profiles_dir"]
     target = ctx.obj["target"]
+    session = result_session(ctx)
+    recorder = RunRecorder(project_dir, invocation="build", invocation_id=session.invocation_id)
+    session.on_failure = recorder.fail
     deletion_approvals = _parse_deletion_approvals(deletion_approval_args)
     _configure_output(verbose, diagnostics_file=diagnostics_file, json_output=json_output)
-    start = time.monotonic()
-    invocation_id = new_invocation_id()
+    recorder.start()
+    invocation_id = session.invocation_id
     try:
         with record_run_events(project_dir, command="build", invocation_id=invocation_id):
             result = build_project(
@@ -1960,43 +2009,24 @@ def build(
                 confirm_cost=_cost_confirmation(json_output),
                 persist_manifest=True,
                 invocation_id=invocation_id,
+                record=recorder.record,
             )
     except _CONFIG_ERRORS as e:
         raise ConfigClickError(str(e)) from e
     except (RunError, AdapterError) as e:
         raise _run_failure(e) from e
-    elapsed = round(time.monotonic() - start, 3)
     _note_diagnostics()
 
-    # Hard test failures don't populate ModelRunResult.errors, so feed them in
-    # explicitly or a failing test on a leaf model would report success.
-    test_failures: dict[str, list[str]] = {}
-    for t in result.test_results:
-        if t.is_hard_failure:
-            test_failures.setdefault(t.model_name, []).append(_test_failure_label(t))
+    failed_tests = any(t.status == "fail" for t in result.test_results)
+    errored_models = any(r.errors for r in result.run_results)
+    exit_code = 1 if failed_tests or errored_models or result.skipped else 0
+    session.finish(recorder.finish(), exit_code=exit_code)
 
-    results_path = write_run_results(
-        project_dir,
-        result.run_results,
-        target=target,
-        profiles_dir=profiles_dir,
-        invocation="build",
-        skipped=result.skipped,
-        elapsed_seconds=elapsed,
-        test_failures=test_failures,
-        invocation_id=invocation_id,
-    )
-
-    failed_tests = sum(1 for t in result.test_results if t.status == "fail")
-    errored_models = sum(1 for r in result.run_results if r.errors)
-
-    if json_output:
-        click.echo(results_path.read_text(encoding="utf-8"))
-    else:
+    if not json_output:
         _echo_build(result)
 
-    if failed_tests or errored_models or result.skipped:
-        ctx.exit(1)
+    if exit_code:
+        ctx.exit(exit_code)
 
 
 def _echo_build(result: BuildResult) -> None:
@@ -2044,13 +2074,16 @@ def _test_message(t: TestResult) -> str:
     return t.message
 
 
-def _test_failure_label(t: TestResult) -> str:
-    """Compact identifier for a failed test, for the run_results payload."""
-    name = f"{t.test_name}({t.column})" if t.column else t.test_name
-    return f"{name}: {t.message}" if t.message else name
+def _empty_tests(_flags: frozenset[str]) -> dict[str, Any]:
+    from .cli_services.check_payloads import tests_payload
+
+    return tests_payload([])
 
 
-@cli.command()
+_JSON_RESULT_HELP = "Print one JSON result to stdout on every exit, instead of the table."
+
+
+@cli.command(cls=ResultCommand, empty_result=_empty_tests)
 @click.option("--select", "select", default=None, help="Selector expression for models to test.")
 @click.option("--exclude", default=None, help="Selector expression for models to skip.")
 @click.option(
@@ -2064,6 +2097,7 @@ def _test_failure_label(t: TestResult) -> str:
     default=None,
     help="Previous manifest.json (or its directory) for state:modified selection.",
 )
+@click.option("--json", "json_output", is_flag=True, help=_JSON_RESULT_HELP)
 @_project_context_options
 @click.pass_context
 def test(
@@ -2072,10 +2106,12 @@ def test(
     exclude: str | None,
     store_failures: bool,
     state: Path | None,
+    json_output: bool,
 ) -> None:
     """Run schema tests against materialized tables."""
     from .adapters import AdapterError
     from .checks import run_project_tests
+    from .cli_services.check_payloads import tests_payload, tests_verdict
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
     project_dir: Path = ctx.obj["project_dir"]
@@ -2096,13 +2132,25 @@ def test(
     except AdapterError as e:
         raise click.ClickException(str(e)) from e
 
+    failed = sum(1 for r in results if r.status == "fail")
+    session = result_session(ctx)
+    session.finish(
+        with_envelope(
+            tests_payload(results),
+            invocation_id=session.invocation_id,
+            verdict=tests_verdict(results),
+        ),
+        exit_code=1 if failed else 0,
+    )
+    if json_output:
+        ctx.exit(1 if failed else 0)
+
     if not results:
         click.echo("No tests defined.")
         return
 
     passed = sum(1 for r in results if r.status == "pass")
     warned = sum(1 for r in results if r.status == "warn")
-    failed = sum(1 for r in results if r.status == "fail")
     nw = column_width((r.model_name for r in results), minimum=22)
     tw = column_width((r.test_name for r in results), minimum=14)
     cw = column_width((r.column or "" for r in results), minimum=22)
@@ -3509,17 +3557,26 @@ def ui(
         raise click.ClickException(str(e)) from e
 
 
-@cli.group()
+@cli.group(cls=ResultGroup)
 @_project_context_options
 def source() -> None:
     """Inspect sources (freshness, etc.)."""
 
 
-@source.command("freshness")
+def _empty_freshness(_flags: frozenset[str]) -> dict[str, Any]:
+    from .cli_services.check_payloads import freshness_payload
+
+    return freshness_payload([])
+
+
+@source.command("freshness", cls=ResultCommand, empty_result=_empty_freshness)
+@click.option("--json", "json_output", is_flag=True, help=_JSON_RESULT_HELP)
 @_project_context_options
 @click.pass_context
-def source_freshness(ctx: click.Context) -> None:
+def source_freshness(ctx: click.Context, json_output: bool) -> None:
     """Check source freshness against configured warn/error thresholds."""
+    from .adapters import AdapterError
+    from .cli_services.check_payloads import freshness_payload, freshness_verdict
     from .cli_services.context import ConfigClickError
     from .config import ConfigError
     from .freshness import check_freshness
@@ -3534,8 +3591,21 @@ def source_freshness(ctx: click.Context) -> None:
         )
     except (ConfigError, ProfileError) as e:
         raise ConfigClickError(str(e)) from e
-    except SourceError as e:
+    except (SourceError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
+
+    stale = any(r.status == "fail" for r in results)
+    session = result_session(ctx)
+    session.finish(
+        with_envelope(
+            freshness_payload(results),
+            invocation_id=session.invocation_id,
+            verdict=freshness_verdict(results),
+        ),
+        exit_code=1 if stale else 0,
+    )
+    if json_output:
+        ctx.exit(1 if stale else 0)
 
     if not results:
         click.echo("No sources defined.")
@@ -4469,12 +4539,34 @@ def promote(
 
 @cli.group()
 def share() -> None:
-    """Propose notes from a personal project to a group.
+    """Propose notes and agent sessions from a personal project to a group.
 
     A share is one file that you hand over. `propose` shows exactly what it
     would hold, `propose --accept` starts a 24-hour hold, and `send` checks
     everything again and writes the file. Nothing is sent by stel itself.
+
+    A session is shared with --session, as its findings (a note you wrote
+    about it) or with --transcript as the conversation itself. stel calls no
+    model for either.
     """
+
+
+_SESSION_OPTION = click.option(
+    "--session",
+    type=click.Path(path_type=Path),
+    default=None,
+    metavar="LANDED",
+    help="Share an agent session: LANDED is its landed transcript, a JSON file that "
+    "`stel transcripts sync` wrote into one of this project's sources. Every group "
+    "record the session used is read from it and travels with the share.",
+)
+
+_TRANSCRIPT_OPTION = click.option(
+    "--transcript",
+    is_flag=True,
+    help="With --session, share the conversation itself and not your findings. "
+    "Sharing findings is not consent to this.",
+)
 
 
 _ORG_POLICY_OPTION = click.option(
@@ -4497,7 +4589,9 @@ _NOT_A_CREDENTIAL_OPTION = click.option(
 
 
 @share.command("propose")
-@click.argument("note", type=click.Path(path_type=Path))
+@click.argument("note", type=click.Path(path_type=Path), required=False)
+@_SESSION_OPTION
+@_TRANSCRIPT_OPTION
 @click.option(
     "--access-group",
     "access_groups",
@@ -4525,7 +4619,9 @@ _NOT_A_CREDENTIAL_OPTION = click.option(
 @click.pass_context
 def share_propose(
     ctx: click.Context,
-    note: Path,
+    note: Path | None,
+    session: Path | None,
+    transcript: bool,
     access_groups: tuple[str, ...],
     source_context_ids: tuple[str, ...],
     title: str | None,
@@ -4536,22 +4632,51 @@ def share_propose(
     """Show what sharing NOTE would send, and start the hold with --accept.
 
     Without --accept this is a dry run: it writes nothing.
-    """
-    from .cli_services.share import HOLD, format_time, preview_share, propose_share
 
+    With --session, NOTE is your findings file about that session: one `## `
+    section per finding, each opening with a line like `Exchanges: 4, 7` that
+    names the exchanges it rests on. With --session --transcript there is no
+    NOTE, and --title names the share.
+    """
+    from .cli_services.share import (
+        HOLD,
+        format_time,
+        preview_session_share,
+        preview_share,
+        propose_share,
+    )
+
+    _check_share_subject(note, session, transcript)
+    if session is not None and source_context_ids:
+        raise click.UsageError(
+            "--source is for a note. A session's sources are read from its landed transcript"
+        )
     project_dir: Path = ctx.obj["project_dir"]
     now = datetime.now(UTC)
     with _share_errors():
-        preview = preview_share(
-            project_dir,
-            note=note,
-            access_groups=access_groups,
-            source_context_ids=source_context_ids,
-            title=title,
-            org_policy=_org_policy_options(ctx, org_policy),
-            not_a_credential=not_a_credential,
-            now=now,
-        )
+        if session is not None:
+            preview = preview_session_share(
+                project_dir,
+                session=session,
+                findings=note,
+                access_groups=access_groups,
+                title=title,
+                org_policy=_org_policy_options(ctx, org_policy),
+                not_a_credential=not_a_credential,
+                now=now,
+            )
+        else:
+            assert note is not None
+            preview = preview_share(
+                project_dir,
+                note=note,
+                access_groups=access_groups,
+                source_context_ids=source_context_ids,
+                title=title,
+                org_policy=_org_policy_options(ctx, org_policy),
+                not_a_credential=not_a_credential,
+                now=now,
+            )
         _echo_share_preview(preview)
         if preview.refusals:
             click.echo("\nThis cannot be shared:", err=True)
@@ -4577,8 +4702,28 @@ def share_propose(
         click.echo(f"`stel share send` will need this again:\n{_cleared_flag(preview)}", nl=False)
 
 
+def _check_share_subject(note: Path | None, session: Path | None, transcript: bool) -> None:
+    """Which of a note, a session's findings or its transcript is meant."""
+    if transcript and session is None:
+        raise click.UsageError("--transcript needs --session")
+    if transcript and note is not None:
+        raise click.UsageError(
+            "--transcript shares the conversation itself, so it takes no NOTE. Leave "
+            "--transcript out to share your findings"
+        )
+    if note is None and not transcript:
+        raise click.UsageError(
+            "Missing argument 'NOTE'."
+            if session is None
+            else "--session needs NOTE, your findings file, or --transcript to share the "
+            "conversation itself"
+        )
+
+
 @share.command("send")
-@click.argument("note", type=click.Path(path_type=Path))
+@click.argument("note", type=click.Path(path_type=Path), required=False)
+@_SESSION_OPTION
+@_TRANSCRIPT_OPTION
 @click.option(
     "--output",
     required=True,
@@ -4596,7 +4741,9 @@ def share_propose(
 @click.pass_context
 def share_send(
     ctx: click.Context,
-    note: Path,
+    note: Path | None,
+    session: Path | None,
+    transcript: bool,
     output: Path,
     org_policy: Path | None,
     release_hold: bool,
@@ -4606,24 +4753,93 @@ def share_send(
 
     The note and both policies are checked again first. If the note was edited
     or deleted, or a policy now refuses it, nothing is written.
-    """
-    from .cli_services.share import send_share
 
-    with _share_errors():
-        sent = send_share(
-            ctx.obj["project_dir"],
-            note=note,
-            org_policy=_org_policy_options(ctx, org_policy),
-            output=output,
-            release_hold=release_hold,
-            not_a_credential=not_a_credential,
-            now=datetime.now(UTC),
+    For a session, pass --session and no NOTE: its findings file is the one
+    you proposed. What the session read is worked out again, and if that
+    changed you have to propose it again.
+    """
+    from .cli_services.share import send_session_share, send_share
+
+    if session is not None and note is not None:
+        raise click.UsageError(
+            "with --session, leave NOTE out: the findings file is the one you proposed"
         )
+    if session is None:
+        _check_share_subject(note, session, transcript)
+    with _share_errors():
+        if session is not None:
+            sent = send_session_share(
+                ctx.obj["project_dir"],
+                session=session,
+                content="transcript" if transcript else "findings",
+                org_policy=_org_policy_options(ctx, org_policy),
+                output=output,
+                release_hold=release_hold,
+                not_a_credential=not_a_credential,
+                now=datetime.now(UTC),
+            )
+        else:
+            assert note is not None
+            sent = send_share(
+                ctx.obj["project_dir"],
+                note=note,
+                org_policy=_org_policy_options(ctx, org_policy),
+                output=output,
+                release_hold=release_hold,
+                not_a_credential=not_a_credential,
+                now=datetime.now(UTC),
+            )
     _echo_share_preview(sent.preview)
     click.echo(
         f"\nWrote {output}. Give it to whoever runs the group's project, then delete it: it is "
         "a copy of the text above, and withdrawing the share cannot reach it."
     )
+
+
+@share.command("draft")
+@click.option(
+    "--session",
+    "session",
+    required=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="The session's landed transcript, a file in one of this project's local sources.",
+)
+@click.option(
+    "--output",
+    required=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="The note to create. A file that is already there is never replaced.",
+)
+@click.option(
+    "--model",
+    default="findings_draft",
+    show_default=True,
+    help="The `llm:` model that wrote the draft.",
+)
+@_project_context_options
+@click.pass_context
+def share_draft(ctx: click.Context, session: Path, output: Path, model: str) -> None:
+    """Write a session's drafted findings to a new note for you to edit.
+
+    Calls no model. The draft was written by this project's own `llm:` model
+    on a `stel run`, if you turned it on; this copies it out of the warehouse.
+    Read and correct it before you propose it: it is a model's guess at what
+    the session found, and from here on it is your note."""
+    from .cli_services.share import write_findings_draft
+
+    with _share_errors():
+        written = write_findings_draft(
+            ctx.obj["project_dir"],
+            session=session,
+            model=model,
+            output=output,
+            target=ctx.obj["target"],
+            profiles_dir=ctx.obj["profiles_dir"],
+        )
+    click.echo(f"Wrote a draft of session {written.session_id} to {output}")
+    click.echo("A model wrote it. Read it against the session and correct it before sharing.")
+    if written.problem is not None:
+        click.echo(f"As written, `stel share propose` would refuse it: {written.problem}")
 
 
 @share.command("status")
@@ -4642,8 +4858,8 @@ def share_status(ctx: click.Context) -> None:
     now = datetime.now(UTC)
     for status in statuses:
         record = status.record
-        name, _ = _visible_on_stdout(str(record.note_id))
-        click.echo(f"{name}  [{record.origin_id}]")
+        name, _ = _visible_on_stdout(status.name)
+        click.echo(f"{name}  [{status.origin_id}]")
         if record.sent is not None:
             audience, _ = _visible_on_stdout(", ".join(record.sent.proposal.access_groups))
             click.echo(f"  file written {format_time(record.sent.sent_at)} for {audience}")
@@ -4683,6 +4899,9 @@ def share_withdraw(ctx: click.Context, note: str, output: Path | None) -> None:
     NOTE is the note's path, or the id `stel share status` shows. During the
     hold nothing has left this machine, and cancelling is all there is to do.
     After that, --output writes a withdrawal file for the group.
+
+    For a session, NOTE is the session id that `stel share status` shows. One
+    withdrawal takes back its findings and its transcript, whichever were sent.
     """
     from .cli_services.share import withdraw_share
 
@@ -4757,12 +4976,7 @@ def _echo_share_preview(preview: SharePreview) -> None:
     verdict = preview.verdict
     click.echo(f"Title:      {title}")
     click.echo(f"Audience:   {audience}")
-    if preview.source_context_ids is None:
-        click.echo("Sources:    none declared, so nothing checks the audience against them")
-    else:
-        click.echo(
-            f"Sources:    {', '.join(preview.source_context_ids)} (checked by the group on arrival)"
-        )
+    _echo_share_sources(preview)
     for label, side in (("You:", verdict.person), ("Org:", verdict.org)):
         refs = f" ({', '.join(side.policy_refs)})" if side.policy_refs else ""
         version = f", policy {side.policy_version}" if side.policy_version else ""
@@ -4772,7 +4986,9 @@ def _echo_share_preview(preview: SharePreview) -> None:
     replaced = ", ".join(f"{count} {kind}" for kind, count in preview.replaced.items())
     click.echo(f"Redacted:   {replaced or 'nothing was found'}")
     _echo_cleared(
-        preview.cleared, body_name="note", lines_before_body=preview.note.lines_before_body
+        preview.cleared,
+        body_name=preview.body_name,
+        lines_before_body=preview.note.lines_before_body,
     )
     if verdict.notify:
         click.echo(f"Tell:       {', '.join(verdict.notify)} (a rule asks for it; stel does not)")
@@ -4783,6 +4999,29 @@ def _echo_share_preview(preview: SharePreview) -> None:
             "backslash escapes; the file holds the characters themselves."
         )
     click.echo(f"Hash:       {preview.content_hash}")
+
+
+def _echo_share_sources(preview: SharePreview) -> None:
+    session = preview.session
+    ids = preview.source_context_ids
+    if session is None:
+        if ids is None:
+            click.echo("Sources:    none declared, so nothing checks the audience against them")
+        else:
+            click.echo(f"Sources:    {', '.join(ids)} (checked by the group on arrival)")
+        return
+    click.echo(f"Session:    {session.session_id} ({session.content})")
+    if session.gap is not None:
+        click.echo("Sources:    not known, so this session cannot be shared")
+        return
+    read_from = f"the session's {session.documents} landed document(s)"
+    if not ids:
+        click.echo(f"Sources:    none: {read_from} used no group record")
+        return
+    click.echo(
+        f"Sources:    {', '.join(ids)} (every group record in {read_from}; checked by the "
+        "group on arrival)"
+    )
 
 
 def _echo_share_body(visible: str) -> None:
@@ -4825,7 +5064,7 @@ def intake(
     exactly what would land. Read that as untrusted text, whoever sent it.
     """
     from .cli_services.intake import intake as run_intake
-    from .sharing.intake import SubmissionReview
+    from .sharing.intake import SessionWithdrawalReview, SubmissionReview
 
     with _share_errors():
         report = run_intake(
@@ -4842,6 +5081,8 @@ def intake(
     click.echo(f"Target:     {report.target} ({report.warehouse})")
     if isinstance(review, SubmissionReview):
         _echo_submission_review(review)
+    elif isinstance(review, SessionWithdrawalReview):
+        _echo_session_withdrawal_review(review)
     else:
         _echo_withdrawal_review(review)
     if review.refusals:
@@ -4879,7 +5120,16 @@ def _echo_submission_review(review: SubmissionReview) -> None:
     click.echo(f"Title:      {title}")
     click.echo(f"Owner:      {owner} (you vouch for this)")
     click.echo(f"Audience:   {audience}")
-    if row.source_context_ids is None:
+    if row.kind in ("findings", "transcript"):
+        click.echo(f"Session:    {row.origin_id} ({row.kind})")
+        # The list is the sender's. Each id on it was checked; that nothing is
+        # missing from it was not, and cannot be from here.
+        listed = ", ".join(row.source_context_ids or ()) or "none"
+        click.echo(
+            f"Sources:    {listed} (as the sender's stel read them from the session's "
+            "transcript)"
+        )
+    elif row.source_context_ids is None:
         click.echo("Sources:    not recorded, so nothing checked the audience against them")
     else:
         click.echo(f"Sources:    {', '.join(row.source_context_ids)}")
@@ -4938,6 +5188,23 @@ def _echo_withdrawal_review(review: WithdrawalReview) -> None:
         click.echo(
             f"Removes:    what landed {format_time(review.previous.accepted_at)}, "
             f"content {review.previous.content_hash}"
+        )
+
+
+def _echo_session_withdrawal_review(review: SessionWithdrawalReview) -> None:
+    from .cli_services.share import format_time
+
+    owner, _ = _visible_on_stdout(review.owner_subject)
+    click.echo(
+        "Withdrawal: removes every share of one agent session, and needs no approval of "
+        "its content"
+    )
+    click.echo(f"Owner:      {owner} (you vouch for this)")
+    click.echo(f"Session:    {review.origin_id}")
+    for form in review.forms:
+        click.echo(
+            f"Removes:    its {form.kind}, share {form.share_id}, landed "
+            f"{format_time(form.landed.accepted_at)}, content {form.landed.content_hash}"
         )
 
 
@@ -5134,7 +5401,7 @@ def providers_list(output: str) -> None:
         )
 
 
-@cli.group()
+@cli.group(cls=ResultGroup)
 def transcripts() -> None:
     """Convert agent-session transcripts into transcript/v1 landing files.
 
@@ -5214,7 +5481,13 @@ def transcripts_convert(
         click.echo(f"wrote {landed}")
 
 
-@transcripts.command("sync")
+def _empty_sync(_flags: frozenset[str]) -> dict[str, Any]:
+    from .cli_services.check_payloads import sync_payload
+
+    return sync_payload(None)
+
+
+@transcripts.command("sync", cls=ResultCommand, empty_result=_empty_sync)
 @click.option(
     "--out",
     "out_dir",
@@ -5256,19 +5529,33 @@ def transcripts_convert(
     help="Also land each Claude Code subagent as its own document. "
     "Off by default: every model reading the landing directory gains them.",
 )
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    help="Print one JSON result to stdout on every exit: counts only, no path, "
+    "title or text.",
+)
+@click.pass_context
 def transcripts_sync(
+    ctx: click.Context,
     out_dir: Path,
     claude_dir: Path | None,
     codex_dir: Path | None,
     min_idle_seconds: float | None,
     capture_context_queries: bool,
     include_subagents: bool,
+    json_output: bool,
 ) -> None:
     """Scan the harness directories and convert every settled transcript.
 
     Reads Claude Code's `*.jsonl` and Codex's `*.jsonl` and `*.jsonl.zst`
     rollouts (compressed ones need the `zstd` extra before Python 3.14),
-    following no symlink."""
+    following no symlink.
+
+    Exits 1 when a transcript could not be landed, or when a folder named by
+    --claude-dir or --codex-dir (or both default folders) does not exist."""
+    from .cli_services.check_payloads import missing_dirs_verdict, sync_payload, sync_verdict
     from .transcripts import (
         DEFAULT_MIN_IDLE_SECONDS,
         default_claude_dir,
@@ -5276,10 +5563,33 @@ def transcripts_sync(
         sync_transcripts,
     )
 
+    session = result_session(ctx)
+    scan_claude = claude_dir if claude_dir is not None else default_claude_dir()
+    scan_codex = codex_dir if codex_dir is not None else default_codex_dir()
+    # A harness nobody uses has no default folder, and that is not a failure.
+    # A folder someone named is: a drive that is not mounted must not pass for
+    # "no sessions" (ADR-0096).
+    named_missing = [
+        option
+        for option, named in (("--claude-dir", claude_dir), ("--codex-dir", codex_dir))
+        if named is not None and not named.is_dir()
+    ]
+    if named_missing or not (scan_claude.is_dir() or scan_codex.is_dir()):
+        verdict = missing_dirs_verdict(named_missing)
+        session.finish(
+            with_envelope(
+                sync_payload(None), invocation_id=session.invocation_id, verdict=verdict
+            ),
+            exit_code=1,
+        )
+        assert verdict.error is not None
+        click.echo(f"Error: {verdict.error.message}", err=True)
+        ctx.exit(1)
+
     result = sync_transcripts(
         out_dir=out_dir,
-        claude_dir=claude_dir if claude_dir is not None else default_claude_dir(),
-        codex_dir=codex_dir if codex_dir is not None else default_codex_dir(),
+        claude_dir=scan_claude,
+        codex_dir=scan_codex,
         min_idle_seconds=(
             min_idle_seconds
             if min_idle_seconds is not None
@@ -5288,7 +5598,14 @@ def transcripts_sync(
         capture_query=capture_context_queries,
         include_subagents=include_subagents,
     )
-    click.echo(f"wrote {len(result.written)} transcript document(s) to {out_dir}")
+    verdict = sync_verdict(result)
+    exit_code = 0 if verdict.error is None else 1
+    session.finish(
+        with_envelope(sync_payload(result), invocation_id=session.invocation_id, verdict=verdict),
+        exit_code=exit_code,
+    )
+    if not json_output:
+        click.echo(f"wrote {len(result.written)} transcript document(s) to {out_dir}")
     if result.rejected:
         click.echo(
             f"skipped {len(result.rejected)} transcript(s) whose session id is not "
@@ -5316,6 +5633,8 @@ def transcripts_sync(
             "pip install 'stel[zstd]'",
             err=True,
         )
+    if exit_code:
+        ctx.exit(exit_code)
 
 
 @cli.command()

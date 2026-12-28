@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
-from typing import Any, get_args
+from typing import Annotated, Any, get_args, get_origin
 
 import pytest
 from click.testing import CliRunner
@@ -121,7 +121,9 @@ def test_only_files_more_than_one_session_touched_are_drawn(landing: Path) -> No
     payload = _payload(landing)
     assert [s["session_id"] for s in payload["sessions"]] == ["one", "two"]
     # The second named the file relative to its project.
-    assert payload["files"] == [{"label": "src/a.py", "sessions": [0, 1]}]
+    assert payload["files"] == [
+        {"label": "src/a.py", "sessions": [0, 1], "edits": ["unrecorded", "unrecorded"]}
+    ]
 
 
 def test_one_relative_path_in_two_projects_is_two_files(landing: Path) -> None:
@@ -191,7 +193,8 @@ def test_codex_threads_link_to_their_main_thread(landing: Path) -> None:
     # nothing: it takes a second session.
     assert payload["files"] == []
     _land(landing, "other", age=3, files_touched=["/work/app/a.py"])
-    assert _payload(landing)["files"] == [{"label": "a.py", "sessions": [0, 1, 2, 3]}]
+    (file,) = _payload(landing)["files"]
+    assert file["label"] == "a.py" and file["sessions"] == [0, 1, 2, 3]
 
 
 def test_a_missing_main_thread_is_reported_missing_not_replaced(landing: Path) -> None:
@@ -219,6 +222,105 @@ def test_an_older_codex_document_is_not_taken_for_the_main_thread(landing: Path)
     assert _payload(landing)["threads"][0]["main"] is None
 
 
+# --- edits and tokens (issues #1094 and #1095) ---------------------------------
+
+
+def _edits(landing: Path) -> dict[str, list[str]]:
+    return {file["label"]: file["edits"] for file in _payload(landing)["files"]}
+
+
+def _land_edits(
+    landing: Path, session_id: str, *spans: tuple[str | None, str | None], **fields: Any
+) -> None:
+    """A session that edited `a.py` in one exchange for each start and end."""
+    def at(time: str | None) -> str | None:
+        return time and f"2026-12-20T{time}"
+
+    edited = [
+        _exchange(ordinal=n, started_at=at(start), ended_at=at(end), files_edited=["a.py"])
+        for n, (start, end) in enumerate(spans)
+    ]
+    fields = {"files_touched": ["a.py"], "files_edited": ["a.py"] if spans else [], **fields}
+    _land(landing, session_id, exchanges=edited or [_exchange(files_edited=[])], **fields)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        (("09:00:00Z", "09:30:00Z"), ("09:20:00Z", "09:40:00Z"), "overlap"),
+        (("09:00:00Z", "10:00:00Z"), ("09:20:00Z", "09:30:00Z"), "overlap"),
+        # The same moments, written with another offset.
+        (("09:00:00Z", "09:30:00Z"), ("11:20:00+02:00", "11:40:00+02:00"), "overlap"),
+        (("09:00:00Z", "09:30:00Z"), ("09:31:00Z", "09:40:00Z"), "edited"),
+        (("09:00:00Z", "09:30:00Z"), ("11:31:00+02:00", "11:40:00+02:00"), "edited"),
+        # One exchange, copied into the document of the session that continued it.
+        (("09:00:00.123Z", "09:30:00Z"), ("09:00:00.123Z", "09:30:00Z"), "edited"),
+    ],
+)
+def test_edits_that_overlap_are_told_apart_from_edits_in_turn(
+    landing: Path, first: tuple[str, str], second: tuple[str, str], expected: str
+) -> None:
+    _land_edits(landing, "one", first)
+    _land_edits(landing, "two", second)
+    assert _edits(landing) == {"a.py": [expected, expected]}
+
+
+def test_only_the_sessions_that_overlap_are_marked(landing: Path) -> None:
+    """Two edits in turn and one inside a gap of the second: neither a session's
+    first-to-last span nor its own other edits count."""
+    _land_edits(landing, "one", ("09:00:00Z", "09:05:00Z"))
+    _land_edits(landing, "two", ("10:00:00Z", "10:05:00Z"), ("12:00:00Z", "12:05:00Z"), age=1)
+    _land_edits(landing, "three", ("11:00:00Z", "11:05:00Z"), age=2)
+    _land_edits(landing, "four", ("12:04:00Z", "12:10:00Z"), age=3)
+    _land_edits(landing, "reader", age=4)
+    assert _edits(landing) == {"a.py": ["edited", "overlap", "edited", "overlap", "none"]}
+
+
+@pytest.mark.parametrize(
+    "span", [(None, None), ("09:10:00Z", None), ("09:10:00", "09:20:00")]
+)
+def test_an_edit_without_usable_times_is_not_said_to_overlap(
+    landing: Path, span: tuple[str | None, str | None]
+) -> None:
+    _land_edits(landing, "one", ("09:00:00Z", "09:30:00Z"))
+    _land_edits(landing, "two", span, age=1)
+    assert _edits(landing) == {"a.py": ["edited", "untimed"]}
+
+
+def test_one_sessions_threads_do_not_overlap_with_each_other(landing: Path) -> None:
+    codex: dict[str, Any] = {"harness": "codex", "session_group_id": "main"}
+    _land_edits(landing, "main", ("09:00:00Z", "09:30:00Z"), **codex)
+    _land_edits(landing, "sub", ("09:10:00Z", "09:20:00Z"), age=1, **codex)
+    _land_edits(landing, "other", age=2)
+    assert _edits(landing) == {"a.py": ["edited", "edited", "none"]}
+
+
+def test_a_document_that_records_no_edits_is_not_called_a_reader(landing: Path) -> None:
+    _land_edits(landing, "one", ("09:00:00Z", "09:30:00Z"))
+    _land(landing, "older", age=1, files_touched=["a.py"], schema_version="transcript/v1.5")
+    assert _edits(landing) == {"a.py": ["edited", "unrecorded"]}
+
+
+def test_an_overlap_is_drawn_before_a_file_shared_by_more(
+    landing: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    more: dict[str, Any] = {"files_touched": ["a.py", "popular.py"]}
+    _land_edits(landing, "one", ("09:00:00Z", "09:30:00Z"), **more)
+    _land_edits(landing, "two", ("09:10:00Z", "09:20:00Z"), age=1, **more)
+    _land(landing, "three", age=2, files_touched=["popular.py"])
+    monkeypatch.setattr(session_map, "SHARED_LIMIT", 1)
+    assert list(_edits(landing)) == ["a.py"]
+
+
+def test_tokens_and_models_are_sent_and_null_when_not_recorded(landing: Path) -> None:
+    usage = {"output_tokens": 5, "new_input_tokens": 0, "cache_read_tokens": None}
+    _land(landing, "one", usage=usage, models=["claude-sonnet-5-6"])
+    _land(landing, "older", age=1, schema_version="transcript/v1.6")
+    one, older = _payload(landing)["sessions"]
+    assert one["usage"] == usage and one["models"] == ["claude-sonnet-5-6"]
+    assert older["usage"] is None and older["models"] is None
+
+
 # --- what is never sent ------------------------------------------------------
 
 
@@ -231,6 +333,7 @@ def _free_text_fields(model: type[BaseModel]) -> set[str]:
             found.update(_free_text_fields(annotation))
         elif annotation is str and not constrained:
             found.add(name)
+        constrained = constrained or get_origin(annotation) is Annotated
         for inner in get_args(annotation):
             if not isinstance(inner, str):  # a Literal's values
                 visit(name, inner, constrained)
@@ -257,7 +360,9 @@ def _sentinel_document(session_id: str) -> dict[str, Any]:
         "ended_at": None, "exchange_count": 1, "tools_used": [text], "text": text,
         # One shared, inside the project; one only this session touched.
         "files_touched": [f"/work/{text}/shared.py", f"/work/{text}/{session_id}-{text}"],
+        "files_edited": [f"/work/{text}/shared.py"],
         "exchanges": [_exchange(heading=text, tools_used=[text], files_touched=[text],
+                                files_edited=[text, f"/work/{text}/shared.py"],
                                 context_calls=[call], context_reads=[read])],
     }
 
@@ -302,9 +407,10 @@ def test_the_reply_has_these_fields_and_no_others(landing: Path) -> None:
         "sessions", "threads", "files", "context", "omitted", "older_documents", "skipped"
     }
     assert set(payload["sessions"][0]) == {
-        "harness", "session_id", "started_at", "ended_at", "exchanges", "repository"
+        "harness", "session_id", "started_at", "ended_at", "exchanges", "repository",
+        "usage", "models",
     }
-    assert set(payload["files"][0]) == {"label", "sessions"}
+    assert set(payload["files"][0]) == {"label", "sessions", "edits"}
     assert set(payload["context"][0]) == {"id", "models", "scopes", "sessions", "cited_by"}
 
 

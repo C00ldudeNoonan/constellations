@@ -40,3 +40,25 @@ __PROJECT_NAME__:
       #   provider_options:
       #     project: your-gcp-project
       #     location: us-central1
+
+      # Uncomment ONE of these together with the `findings_draft` model in
+      # models/findings_draft.yml (README, "Draft findings with a model").
+      # Until you do, nothing in this project calls a language model. Once
+      # you do, the transcript of each session you list for drafting is sent
+      # to this provider.
+      #
+      # A hosted model. Needs `pip install 'stel[anthropic]'` and the key in
+      # your environment; never put the key's value in this file.
+      # llm:
+      #   provider: anthropic
+      #   model: claude-haiku-4-5
+      #   api_key_env: ANTHROPIC_API_KEY
+      #   cache_path: ./target/llm_cache.duckdb
+      #
+      # A model served on this machine through an OpenAI-compatible endpoint,
+      # so the transcript does not leave it.
+      # llm:
+      #   provider: vllm
+      #   model: the-name-your-server-uses
+      #   base_url: http://127.0.0.1:8000/v1
+      #   cache_path: ./target/llm_cache.duckdb

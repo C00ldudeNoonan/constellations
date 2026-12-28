@@ -206,7 +206,12 @@ ignore = ["RUF001", "RUF002", "RUF003", "ANN401"]
 "tests/**/*.py" = ["ANN", "PYI"]
 
 [tool.ty.src]
-include = ["src/stel", "typecheck", "tests", "examples", "scripts"]
+include = ["src/stel", "typecheck", "tests", "examples", "scripts", "integrations/conformance"]
+
+[tool.ty.environment]
+# The orchestrator conformance kit is not installed: it is a folder that the
+# integrations' tests, and one of stel's, put on the path.
+extra-paths = ["integrations/conformance"]
 
 [tool.ty.rules]
 missing-type-argument = "error"
@@ -219,3 +224,6 @@ markers = [
     "e2e: runs a whole project or opens a retrieval store",
 ]
 testpaths = ["tests"]
+# The orchestrator conformance kit, whose recordings stel's own tests keep true
+# (tests/test_conformance_recordings.py).
+pythonpath = ["integrations/conformance"]

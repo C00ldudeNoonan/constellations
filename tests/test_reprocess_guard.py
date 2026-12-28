@@ -1,6 +1,7 @@
 """`on_code_change: fail` refuses to spend before the first model runs (issue #530)."""
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -508,6 +509,12 @@ def test_cli_refuses_then_accepts(rag_project: Path) -> None:
     assert refused.exit_code == 1
     assert "Refusing to start" in refused.output
     assert "--accept-reprocess" in refused.output
+
+    as_json = runner.invoke(cli, [*project, "build", "--json"])
+    assert as_json.exit_code == 1
+    metadata = json.loads(as_json.stdout)["metadata"]  # issue #1104
+    assert metadata["outcome"] == "needs_approval"
+    assert metadata["error"]["code"] == "reprocess_refused"
 
     accepted = runner.invoke(cli, [*project, "run", "--accept-reprocess"])
     assert accepted.exit_code == 0, accepted.output

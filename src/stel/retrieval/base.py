@@ -37,6 +37,10 @@ def sanitized_retrieval_cause(error: Exception) -> RetrievalError:
     return RetrievalError(f"Native retrieval error type: {type(error).__name__}")
 
 
+class RetrievalBusyError(RetrievalError):
+    """Another process holds the store's file, so the same work may succeed later."""
+
+
 class RetrievalConfigError(RetrievalError):
     pass
 

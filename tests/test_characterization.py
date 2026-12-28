@@ -52,9 +52,14 @@ def fresh_project(tmp_path: Path, example_project_dir: Path) -> Path:
 # dropped, renamed, or added without this test being updated on purpose.
 _EXPECTED_RESULT_ROW_KEYS = {f.name for f in fields(ModelRunResult)} | {
     "test_failures",
+    "tests",
     "relation",
+    "dbt_source",
 }
 _EXPECTED_METADATA_KEYS = {
+    "schema_version",
+    "outcome",
+    "error",
     "dbt_ml_version",
     "generated_at",
     "invocation",
@@ -84,7 +89,7 @@ def test_run_results_result_row_shape_is_pinned(fresh_project: Path) -> None:
         write_run_results(fresh_project, results, elapsed_seconds=1.0).read_text()
     )
 
-    assert set(payload) == {"metadata", "results"}
+    assert set(payload) == {"metadata", "results", "downstream"}
     assert payload["results"], "invoice_pipeline should materialize models"
     # The example exercises both the extraction and transform executors; the
     # serialized row shape must be identical across kinds.
@@ -112,7 +117,7 @@ def test_run_results_empty_run_keeps_metadata_shape(fresh_project: Path) -> None
     # still serializes the complete row shape.
     payload = build_run_results(fresh_project, [], skipped=["invoice_summary"])
 
-    assert set(payload) == {"metadata", "results"}
+    assert set(payload) == {"metadata", "results", "downstream"}
     assert set(payload["metadata"]) == _EXPECTED_METADATA_KEYS
     assert set(payload["metadata"]["counts"]) == _EXPECTED_COUNTS_KEYS
     (skipped_row,) = payload["results"]

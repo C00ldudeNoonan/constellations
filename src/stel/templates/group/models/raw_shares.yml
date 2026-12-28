@@ -10,6 +10,7 @@ models:
         fields:
           - share_id
           - kind
+          - origin_id
           - owner_subject
           - title
           - body
@@ -21,6 +22,9 @@ models:
     fields:
       - {name: share_id, data_type: string}
       - {name: kind, data_type: string}
+      # For a session's findings or transcript, the session's id. The policy is
+      # asked about that session at every build.
+      - {name: origin_id, data_type: string}
       - {name: owner_subject, data_type: string}
       - {name: title, data_type: string}
       - {name: body, data_type: string}

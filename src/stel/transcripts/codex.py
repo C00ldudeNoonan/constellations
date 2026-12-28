@@ -5,16 +5,29 @@ Format: one JSON object per line under
 `reading.py` decompresses), each an envelope of
 `{timestamp, type, payload}`. Conversation lives in `response_item` payloads
 (`message`, `custom_tool_call`/`function_call` and their `_output` twins);
-`session_meta` carries the session identity. Everything else — `event_msg`
-progress records, `turn_context`, `world_state`, reasoning payloads — is
-dropped, as are developer-role messages and the environment/instruction
-pseudo-user messages Codex injects.
+`session_meta` carries the session identity. Three more are read for single
+facts, described below: `turn_context`, `token_usage_record`, and the
+`event_msg` types `token_count` and `item_completed`. Everything else — other
+progress records, `world_state`, reasoning payloads — is dropped, as are
+developer-role messages and the environment/instruction pseudo-user messages
+Codex injects.
 
 Identity (issue #1052). `session_meta.id` is the thread's own id, one per
 rollout file. `session_meta.session_id` is shared by every thread of a session:
 the main one, its subagents and its forks. The document is keyed on the thread,
 so each lands in its own file, and the shared id is kept as `session_group_id`.
-A rollout without `id` falls back to `session_id`.
+A rollout without `id` falls back to `session_id`. A thread another one started
+has `session_meta.parent_thread_id`, kept as `parent_session_id`.
+
+Involved threads (issue #1115). A thread that starts or messages another has an
+`item_completed` event with a `SubAgentActivity` item naming it
+(`agent_thread_id`), with `kind: started` for a launch. Older rollouts have the
+`spawn_agent` call and no such item, so more calls than started threads leaves
+the list unknown. The automatic approval reviewer is different: each review
+runs in a thread of its own (`thread_source: guardian_review`) that names this
+one as its parent, and this rollout shows only the setting
+(`thread_settings_applied`, `approvals_reviewer`), never a review. On one
+machine 547 of 683 rollouts were reviews; none had called an MCP server.
 
 Tolerant by contract, and the reduction point for this harness: tool outputs
 contribute a byte count only, tool arguments a fingerprint plus known
@@ -28,6 +41,22 @@ which can carry a token, goes no further. A session an automation started has
 workflow's name. Rollouts show no slash command or skill, and one without
 `thread_source` cannot show an automation either, so its workflows are not
 recorded rather than recorded as none.
+
+Files edited (issue #1095). Codex edits with `apply_patch`, usually from inside
+a script passed to its `exec` tool, so the call has no file-bearing argument.
+What it did is in an `item_completed` event: a `FileChange` item with a
+`status` and the changed paths. The diffs in it are not read. Some subagent
+rollouts have the patch but no such item; there the files are not recorded, and
+the paths are not dug out of the script, which may have failed or built them.
+
+Usage (issue #1094). `token_usage_record` has one reply's tokens and its
+`response_id`. Older rollouts have only `token_count`, whose
+`total_token_usage` is a running total, repeated when nothing was added: the
+increases are counted, never the totals added up. The first one can include
+tokens from before the rollout, so its `last_token_usage` is counted instead.
+Each can miss a reply the other has and neither repeats one, so where both are
+there the larger is taken. `input_tokens` includes the cached ones. Models are
+those the `turn_context` records name.
 """
 from __future__ import annotations
 
@@ -38,9 +67,10 @@ from typing import Any
 
 from ..hashing import canonical_fingerprint
 from .context_calls import parse_context_call
-from .contract import Harness, TranscriptRepository, is_plain_session_id
+from .contract import Harness, TranscriptRepository, TranscriptUsage, is_plain_session_id
 from .events import (
     AssistantProse,
+    FileChange,
     ParsedSession,
     SessionEvent,
     ToolCall,
@@ -52,6 +82,7 @@ from .events import (
 )
 from .reading import open_transcript
 from .repository import repository_from_remote
+from .usage import ReplyTokens, language_models, token_count, total_usage
 
 HARNESS: Harness = "codex"
 
@@ -59,6 +90,14 @@ _TOOL_CALL_TYPES = ("custom_tool_call", "function_call")
 _TOOL_OUTPUT_TYPES = ("custom_tool_call_output", "function_call_output")
 # Pseudo-user messages Codex injects; real prompts never start with these.
 _INJECTED_USER_PREFIXES = ("<environment_context>", "<user_instructions>")
+_PATCH_TOOL = "apply_patch"
+_PATCH_MARKER = "*** Begin Patch"
+_FILE_CHANGE = "FileChange"
+_SPAWN_TOOL = "spawn_agent"
+_AGENT_ACTIVITY = "SubAgentActivity"
+_STARTED = "started"
+# The reviewer setting under which no thread reviews: the person does.
+_PERSON_REVIEWS = "user"
 _AUTOMATION_SOURCE = "automation"
 _AUTOMATION_PROMPT = "Automation:"
 _AUTOMATION_ID = re.compile(r"^Automation ID:[ \t]*(\S*)[ \t]*$", re.M)
@@ -71,6 +110,7 @@ def parse_codex(
     lines = _payload_lines(path)
     session_id: str | None = None
     session_group_id: str | None = None
+    parent_session_id: str | None = None
     project_path: str | None = None
     git_branch: str | None = None
     repository: TranscriptRepository | None = None
@@ -79,6 +119,8 @@ def parse_codex(
     thread_source: str | None = None
     meta_seen = False
     outputs = _tool_outputs(lines)
+    changes_recorded = any(_changed_files(kind, payload) for kind, _, payload in lines)
+    models: set[str] = set()
     events: list[SessionEvent] = []
     for kind, timestamp, payload in lines:
         cwd = payload.get("cwd")
@@ -90,6 +132,9 @@ def parse_codex(
                 # Both from one record: a forked rollout can go on to repeat
                 # its parent's session_meta.
                 session_id, session_group_id = _thread_identity(payload)
+                parent = payload.get("parent_thread_id")
+                if isinstance(parent, str) and is_plain_session_id(parent):
+                    parent_session_id = parent
             if project_path is None and isinstance(cwd, str):
                 project_path = cwd
             git = payload.get("git")
@@ -103,6 +148,16 @@ def parse_codex(
                 thread_source = source if isinstance(source, str) else None
             meta_seen = True
             continue
+        if kind == "turn_context" and isinstance(payload.get("model"), str):
+            models.add(payload["model"])
+        change = _changed_files(kind, payload)
+        if change is not None:
+            files, completed = change
+            events.append(
+                FileChange(
+                    files=files, files_edited=files if completed else (), timestamp=timestamp
+                )
+            )
         if kind != "response_item":
             continue
         payload_type = payload.get("type")
@@ -112,7 +167,11 @@ def parse_codex(
                 events.append(event)
         elif payload_type in _TOOL_CALL_TYPES:
             call = _tool_call_event(
-                payload, timestamp, outputs, capture_query=capture_query
+                payload,
+                timestamp,
+                outputs,
+                capture_query=capture_query,
+                changes_recorded=changes_recorded,
             )
             if call is not None:
                 events.append(call)
@@ -125,7 +184,7 @@ def parse_codex(
         session_id=session_id,
         session_group_id=session_group_id,
         is_subagent=False,
-        parent_session_id=None,
+        parent_session_id=parent_session_id,
         source_path=path,
         project_path=project_path,
         git_branch=git_branch,
@@ -133,6 +192,127 @@ def parse_codex(
         directories=tuple(directories),
         repository=repository,
         records_workflows=thread_source is not None,
+        usage=_usage(lines),
+        models=language_models(models),
+        involved_session_ids=_involved(lines, events),
+        automatic_review=_automatic_review(lines),
+    )
+
+
+def _involved(
+    lines: list[tuple[str, Any, dict[str, Any]]], events: list[SessionEvent]
+) -> tuple[str, ...] | None:
+    """The threads this rollout shows it started or messaged, or None when it
+    started one it does not name."""
+    threads: set[str] = set()
+    started: set[str] = set()
+    for kind, _timestamp, payload in lines:
+        item = payload.get("item")
+        if (
+            kind != "event_msg"
+            or payload.get("type") != "item_completed"
+            or not isinstance(item, dict)
+            or item.get("type") != _AGENT_ACTIVITY
+        ):
+            continue
+        thread = item.get("agent_thread_id")
+        # An activity that names no thread, or one no document could have.
+        if not isinstance(thread, str) or not is_plain_session_id(thread):
+            return None
+        threads.add(thread)
+        if item.get("kind") == _STARTED:
+            started.add(thread)
+    spawns = sum(1 for e in events if isinstance(e, ToolCall) and e.name == _SPAWN_TOOL)
+    if spawns > len(started):
+        return None
+    return tuple(sorted(threads))
+
+
+def _automatic_review(lines: list[tuple[str, Any, dict[str, Any]]]) -> bool | None:
+    """Whether any recorded setting had a thread review approvals; None when
+    the rollout records no such setting."""
+    reviewers: set[str] = set()
+    for kind, _timestamp, payload in lines:
+        settings = payload.get("thread_settings")
+        if (
+            kind == "event_msg"
+            and payload.get("type") == "thread_settings_applied"
+            and isinstance(settings, dict)
+            and isinstance(settings.get("approvals_reviewer"), str)
+        ):
+            reviewers.add(settings["approvals_reviewer"])
+    if not reviewers:
+        return None
+    # Any value but the one known to mean the person: a new one is not a no.
+    return reviewers != {_PERSON_REVIEWS}
+
+
+def _changed_files(kind: str, payload: dict[str, Any]) -> tuple[tuple[str, ...], bool] | None:
+    """The files a `FileChange` item names and whether the change went through,
+    or None for any other record."""
+    item = payload.get("item")
+    if (
+        kind != "event_msg"
+        or payload.get("type") != "item_completed"
+        or not isinstance(item, dict)
+        or item.get("type") != _FILE_CHANGE
+        or not isinstance(item.get("changes"), dict)
+    ):
+        return None
+    files: list[str] = []
+    for path, change in item["changes"].items():
+        moved = change.get("move_path") if isinstance(change, dict) else None
+        files.extend(f for f in (path, moved) if isinstance(f, str) and f.strip())
+    return tuple(files), item.get("status") == "completed"
+
+
+def _usage(lines: list[tuple[str, Any, dict[str, Any]]]) -> TranscriptUsage | None:
+    replies: dict[str, ReplyTokens] = {}
+    running: list[tuple[ReplyTokens, ReplyTokens]] = []
+    for kind, _timestamp, payload in lines:
+        if kind == "token_usage_record" and isinstance(payload.get("response_id"), str):
+            replies[payload["response_id"]] = _tokens(payload.get("usage"))
+        info = payload.get("info")
+        if (
+            kind == "event_msg"
+            and payload.get("type") == "token_count"
+            and isinstance(info, dict)
+        ):
+            running.append(
+                (_tokens(info.get("total_token_usage")), _tokens(info.get("last_token_usage")))
+            )
+    each, increases = total_usage(replies.values()), total_usage(_increases(running))
+    return max((each, increases), key=_size)
+
+
+def _size(usage: TranscriptUsage | None) -> tuple[int, int]:
+    """To compare by; what was not recorded is smaller than anything that was."""
+    if usage is None:
+        return (-2, -2)
+    counts = (usage.output_tokens, usage.new_input_tokens)
+    output, new_input = (-1 if count is None else count for count in counts)
+    return output, new_input
+
+
+def _increases(running: list[tuple[ReplyTokens, ReplyTokens]]) -> list[ReplyTokens]:
+    """What each running total added to the one before it."""
+    added: list[ReplyTokens] = []
+    before: ReplyTokens | None = None
+    for total, last in running:
+        added.append(last if before is None else total.since(before) or last)
+        before = total
+    return added
+
+
+def _tokens(raw: Any) -> ReplyTokens:
+    usage: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    read = token_count(usage.get("input_tokens"))
+    cached = token_count(usage.get("cached_input_tokens"))
+    split = read is not None and cached is not None and cached <= read
+    return ReplyTokens(
+        output=token_count(usage.get("output_tokens")),
+        new_input=read - cached if split else None,
+        cache_read=cached if split else None,
     )
 
 
@@ -270,6 +450,7 @@ def _tool_call_event(
     outputs: dict[str, tuple[int, Any]],
     *,
     capture_query: bool,
+    changes_recorded: bool,
 ) -> ToolCall | None:
     name = payload.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -299,6 +480,7 @@ def _tool_call_event(
     output: Any = None
     if isinstance(call_id, str) and call_id in outputs:
         result_bytes, output = outputs[call_id]
+    patches = name == _PATCH_TOOL or (isinstance(raw_args, str) and _PATCH_MARKER in raw_args)
     return ToolCall(
         name=name,
         args_fingerprint=canonical_fingerprint(
@@ -306,6 +488,8 @@ def _tool_call_event(
             domain="stel.transcript-tool-args",
         ),
         files=file_arguments(args_dict),
+        # A patch's files come from its `FileChange` item, where there are any.
+        files_edited=None if patches and not changes_recorded else (),
         ok=ok,
         result_bytes=result_bytes,
         timestamp=timestamp,

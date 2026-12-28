@@ -817,7 +817,9 @@ returns, so the job is recorded and cancelled with the rest; no job is ever
 unknown to the cleanup. If a job is not confirmed finished in that time, stel
 retains the claim and the error says cancellation was requested but not
 confirmed; follow the checklist below. It also retains the claim if any request
-remains uncertain. A hard kill, such as an OOM kill, requires operator recovery.
+remains uncertain. If BigQuery refuses to delete the claim because the table was
+changed too often, as after several short writes in a row, stel retries for up to
+30 seconds. A hard kill, such as an OOM kill, requires operator recovery.
 
 1. Run `stel writer-claim status --target prod`. The JSON shows the claim's
    run ID, BigQuery creation time, hostname, PID, start time and execution

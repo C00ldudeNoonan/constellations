@@ -28,6 +28,9 @@ from .errors import WarehouseBusyError, WriterClaimRetainedError
 _OWNER_LABEL = "stel_writer"
 _RECOVERY_LABEL = "stel_recovery"
 _SETTLE_SECONDS = 10.0
+# BigQuery counts changes to one table over ten seconds, and taking and releasing
+# a claim is three of them, so a refused delete is accepted within that window.
+_RATE_LIMIT_SECONDS = 30.0
 
 
 class _ClaimDetails(BaseModel):
@@ -72,6 +75,38 @@ def _read_claim(client: Any, table_id: str) -> Any | None:
         return None
     except Exception:
         raise AdapterError("BigQuery writer claim could not be read.") from None
+
+
+def _refused_by_rate_limit(error: Exception) -> bool:
+    """Whether BigQuery answered that it did not do this because of its rate limit."""
+    from google.api_core.exceptions import Forbidden, TooManyRequests
+
+    if not isinstance(error, Forbidden | TooManyRequests):
+        return False
+    reasons = [item.get("reason") for item in error.errors if isinstance(item, dict)]
+    return bool(reasons) and all(reason == "rateLimitExceeded" for reason in reasons)
+
+
+def _delete_claim(client: Any, table_id: str, *, verify: Callable[[], None]) -> None:
+    """Delete a claim the caller has just verified, retrying only a refusal.
+
+    The client's own retry stays off: it also retries a lost response, after
+    which the name could already belong to a new writer. A rate-limit refusal is
+    an answer. The table is still there, and `verify` checks before each retry
+    that it is still the caller's (issue #1123).
+    """
+    deadline = time.monotonic() + _RATE_LIMIT_SECONDS
+    delay = 1.0
+    while True:
+        try:
+            client.delete_table(table_id, not_found_ok=False, retry=None)
+            return
+        except Exception as error:
+            if not _refused_by_rate_limit(error) or time.monotonic() + delay > deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 5.0)
+        verify()
 
 
 def writer_claim_status(client: Any, table_id: str) -> dict[str, str | int | None]:
@@ -140,11 +175,17 @@ def release_writer_claim(client: Any, table_id: str, *, run_id: str) -> None:
     # delete by table name, which a subsequent writer could already own.
     recovery = uuid4().hex
     table.labels = {**table.labels, _RECOVERY_LABEL: recovery}
+
+    def still_ours() -> None:
+        current = client.get_table(table_id)
+        if _owner(current) != run_id or current.labels.get(_RECOVERY_LABEL) != recovery:
+            raise AdapterError("BigQuery writer claim changed during recovery.")
+
     try:
         marked = client.update_table(table, ["labels"], retry=None)
         if _owner(marked) != run_id or marked.labels.get(_RECOVERY_LABEL) != recovery:
             raise AdapterError("BigQuery did not confirm the writer claim recovery marker.")
-        client.delete_table(table_id, not_found_ok=False, retry=None)
+        _delete_claim(client, table_id, verify=still_ours)
     except Exception:
         raise AdapterError(
             "BigQuery writer claim recovery could not be confirmed. Check writer-claim status "
@@ -312,8 +353,7 @@ class BigQueryWriterClaim:
                 )
                 if self._ambiguous_submissions or not terminal:
                     raise AdapterError("BigQuery writer still has unconfirmed jobs")
-                # A retry by name could delete a new holder's table after a lost response.
-                self.client.delete_table(self.table_id, not_found_ok=False, retry=None)
+                _delete_claim(self.client, self.table_id, verify=self.verify)
         except Exception:
             # An interrupt cancels every tracked job and waits _SETTLE_SECONDS for
             # a terminal state (#834). Saying so tells the operator the cancel was

@@ -37,6 +37,7 @@ from stel.sharing.submission import (
     MAX_TEXT_BYTES,
     ShareFileError,
     parse_share_file,
+    session_share_content_hash,
     share_content_hash,
 )
 from stel.sources.warehouse import WarehouseDocumentSource
@@ -264,6 +265,31 @@ def _refused(result: Result, *reasons: str) -> None:
     assert result.exit_code == 1, result.output
     for reason in reasons:
         assert reason in result.output
+
+
+def test_a_session_share_is_refused_whole_until_it_can_be_checked(group: GroupProject) -> None:
+    """A session's file must never land by the rules for a note, which would
+    skip what makes it a session: its sources and its org rules (issue #1115)."""
+    body = "# T\n\n## A finding\nExchanges: 0\n\nText.\n"
+    content: dict[str, Any] = {
+        "session_id": "a-session", "session_group_id": None, "title": "T", "body": body,
+        "access_groups": ("eng",), "source_context_ids": (),
+    }
+    shared = {
+        "version": "share_submission/v3", "kind": "findings", "origin_id": "a-session",
+        "session_group_id": None, "prepared_at": (NOW - timedelta(hours=2)).isoformat(),
+        "title": "T", "body": body, "access_groups": ["eng"], "source_context_ids": [],
+        "content_hash": session_share_content_hash(content="findings", **content),
+        "not_a_credential": None,
+    }
+    withdrawn = {
+        "version": "share_withdrawal/v2", "kind": "session", "origin_id": "a-session",
+        "prepared_at": (NOW - timedelta(hours=1)).isoformat(),
+    }
+    for document in (shared, withdrawn):
+        group.write(document)
+        _refused(group.run(), "an agent session, which this version of stel cannot land yet")
+    assert group.rows() == []
 
 
 # --- the review --------------------------------------------------------------

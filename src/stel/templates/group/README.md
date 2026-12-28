@@ -121,6 +121,16 @@ The share leaves search when that build ends. Build everything: a run with
 A build does not look again at the records a share named with `--source`. That
 is checked when the share is accepted.
 
+## Share what an agent session found
+
+The same path carries a person's findings from an agent session, once
+`sharing.yml` has the rule for sessions that is commented out in it. The person
+writes a note with one `## ` section per finding, each opening with a line like
+`Exchanges: 4, 7`, and proposes it with
+`stel share propose FINDINGS --session LANDED`. Every group record the session
+used travels with it and is checked here. See "Share an agent session" in the
+reference.
+
 ## What gets built
 
 ```

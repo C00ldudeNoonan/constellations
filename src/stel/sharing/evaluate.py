@@ -72,8 +72,9 @@ _MESSAGES: dict[RefusalCode, str] = {
     ),
     "no_consent": "the person has not shared this, and no rule of theirs allows it",
     "no_permission": (
-        "no org rule allows this; a document needs one with `kind: [document]`, and a "
-        "transcript one with `content: transcript`"
+        "no org rule allows this; a document needs one with `kind: [document]`, a "
+        "session's findings one with `kind: [session]`, and its transcript one with "
+        "`content: transcript`"
     ),
     "audience_public": "a share is never public",
     "audience_empty": "a share needs at least one access group",

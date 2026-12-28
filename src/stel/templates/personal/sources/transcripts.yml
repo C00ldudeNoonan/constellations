@@ -1,0 +1,14 @@
+version: 2
+
+sources:
+  - name: transcripts
+    description: "Agent sessions landed by `stel transcripts`, one JSON file each"
+    # Fill it with
+    #   stel transcripts sync --out ./transcripts/ --include-subagents
+    # or `stel transcripts convert` for one session. The folder starts empty,
+    # and nothing here reads your agent's own transcript folders.
+    #
+    # `stel share --session` needs the landed file to be in a source like this
+    # one, and looks for a session's subagents beside it.
+    path: "./transcripts/"
+    file_pattern: "*.json"

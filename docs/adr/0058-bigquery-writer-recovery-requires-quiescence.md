@@ -21,7 +21,8 @@ cannot resume and every API request is accounted for. A job listing cannot
 establish the outcome of a submission that has yet to become visible, or of a
 table metadata operation. The CLI independently checks the recorded project's
 job listing before using the claim table's ETag to elect one recovery attempt.
-The elected attempt deletes without retrying the deletion by table name.
+The elected attempt deletes without retrying the deletion by table name, except
+when BigQuery refuses it with `rateLimitExceeded` (issue #1123; see ADR-0048).
 
 A per-job journal in the claim description would add a BigQuery metadata
 update to every submission. BigQuery limits these updates to five operations

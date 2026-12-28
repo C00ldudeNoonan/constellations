@@ -75,7 +75,7 @@ if TYPE_CHECKING:
     from .runner import BuildResult, ModelRunResult, RunError
     from .search import SearchFilter, SearchResult
     from .sharing.credentials import CredentialFinding
-    from .sharing.intake import SubmissionReview, WithdrawalReview
+    from .sharing.intake import SessionWithdrawalReview, SubmissionReview, WithdrawalReview
     from .sharing.submission import ClearedFindings
 
 # Click declarations run at import, so these constants are literals here rather
@@ -4539,12 +4539,34 @@ def promote(
 
 @cli.group()
 def share() -> None:
-    """Propose notes from a personal project to a group.
+    """Propose notes and agent sessions from a personal project to a group.
 
     A share is one file that you hand over. `propose` shows exactly what it
     would hold, `propose --accept` starts a 24-hour hold, and `send` checks
     everything again and writes the file. Nothing is sent by stel itself.
+
+    A session is shared with --session, as its findings (a note you wrote
+    about it) or with --transcript as the conversation itself. stel calls no
+    model for either.
     """
+
+
+_SESSION_OPTION = click.option(
+    "--session",
+    type=click.Path(path_type=Path),
+    default=None,
+    metavar="LANDED",
+    help="Share an agent session: LANDED is its landed transcript, a JSON file that "
+    "`stel transcripts sync` wrote into one of this project's sources. Every group "
+    "record the session used is read from it and travels with the share.",
+)
+
+_TRANSCRIPT_OPTION = click.option(
+    "--transcript",
+    is_flag=True,
+    help="With --session, share the conversation itself and not your findings. "
+    "Sharing findings is not consent to this.",
+)
 
 
 _ORG_POLICY_OPTION = click.option(
@@ -4567,7 +4589,9 @@ _NOT_A_CREDENTIAL_OPTION = click.option(
 
 
 @share.command("propose")
-@click.argument("note", type=click.Path(path_type=Path))
+@click.argument("note", type=click.Path(path_type=Path), required=False)
+@_SESSION_OPTION
+@_TRANSCRIPT_OPTION
 @click.option(
     "--access-group",
     "access_groups",
@@ -4595,7 +4619,9 @@ _NOT_A_CREDENTIAL_OPTION = click.option(
 @click.pass_context
 def share_propose(
     ctx: click.Context,
-    note: Path,
+    note: Path | None,
+    session: Path | None,
+    transcript: bool,
     access_groups: tuple[str, ...],
     source_context_ids: tuple[str, ...],
     title: str | None,
@@ -4606,22 +4632,51 @@ def share_propose(
     """Show what sharing NOTE would send, and start the hold with --accept.
 
     Without --accept this is a dry run: it writes nothing.
-    """
-    from .cli_services.share import HOLD, format_time, preview_share, propose_share
 
+    With --session, NOTE is your findings file about that session: one `## `
+    section per finding, each opening with a line like `Exchanges: 4, 7` that
+    names the exchanges it rests on. With --session --transcript there is no
+    NOTE, and --title names the share.
+    """
+    from .cli_services.share import (
+        HOLD,
+        format_time,
+        preview_session_share,
+        preview_share,
+        propose_share,
+    )
+
+    _check_share_subject(note, session, transcript)
+    if session is not None and source_context_ids:
+        raise click.UsageError(
+            "--source is for a note. A session's sources are read from its landed transcript"
+        )
     project_dir: Path = ctx.obj["project_dir"]
     now = datetime.now(UTC)
     with _share_errors():
-        preview = preview_share(
-            project_dir,
-            note=note,
-            access_groups=access_groups,
-            source_context_ids=source_context_ids,
-            title=title,
-            org_policy=_org_policy_options(ctx, org_policy),
-            not_a_credential=not_a_credential,
-            now=now,
-        )
+        if session is not None:
+            preview = preview_session_share(
+                project_dir,
+                session=session,
+                findings=note,
+                access_groups=access_groups,
+                title=title,
+                org_policy=_org_policy_options(ctx, org_policy),
+                not_a_credential=not_a_credential,
+                now=now,
+            )
+        else:
+            assert note is not None
+            preview = preview_share(
+                project_dir,
+                note=note,
+                access_groups=access_groups,
+                source_context_ids=source_context_ids,
+                title=title,
+                org_policy=_org_policy_options(ctx, org_policy),
+                not_a_credential=not_a_credential,
+                now=now,
+            )
         _echo_share_preview(preview)
         if preview.refusals:
             click.echo("\nThis cannot be shared:", err=True)
@@ -4647,8 +4702,28 @@ def share_propose(
         click.echo(f"`stel share send` will need this again:\n{_cleared_flag(preview)}", nl=False)
 
 
+def _check_share_subject(note: Path | None, session: Path | None, transcript: bool) -> None:
+    """Which of a note, a session's findings or its transcript is meant."""
+    if transcript and session is None:
+        raise click.UsageError("--transcript needs --session")
+    if transcript and note is not None:
+        raise click.UsageError(
+            "--transcript shares the conversation itself, so it takes no NOTE. Leave "
+            "--transcript out to share your findings"
+        )
+    if note is None and not transcript:
+        raise click.UsageError(
+            "Missing argument 'NOTE'."
+            if session is None
+            else "--session needs NOTE, your findings file, or --transcript to share the "
+            "conversation itself"
+        )
+
+
 @share.command("send")
-@click.argument("note", type=click.Path(path_type=Path))
+@click.argument("note", type=click.Path(path_type=Path), required=False)
+@_SESSION_OPTION
+@_TRANSCRIPT_OPTION
 @click.option(
     "--output",
     required=True,
@@ -4666,7 +4741,9 @@ def share_propose(
 @click.pass_context
 def share_send(
     ctx: click.Context,
-    note: Path,
+    note: Path | None,
+    session: Path | None,
+    transcript: bool,
     output: Path,
     org_policy: Path | None,
     release_hold: bool,
@@ -4676,24 +4753,93 @@ def share_send(
 
     The note and both policies are checked again first. If the note was edited
     or deleted, or a policy now refuses it, nothing is written.
-    """
-    from .cli_services.share import send_share
 
-    with _share_errors():
-        sent = send_share(
-            ctx.obj["project_dir"],
-            note=note,
-            org_policy=_org_policy_options(ctx, org_policy),
-            output=output,
-            release_hold=release_hold,
-            not_a_credential=not_a_credential,
-            now=datetime.now(UTC),
+    For a session, pass --session and no NOTE: its findings file is the one
+    you proposed. What the session read is worked out again, and if that
+    changed you have to propose it again.
+    """
+    from .cli_services.share import send_session_share, send_share
+
+    if session is not None and note is not None:
+        raise click.UsageError(
+            "with --session, leave NOTE out: the findings file is the one you proposed"
         )
+    if session is None:
+        _check_share_subject(note, session, transcript)
+    with _share_errors():
+        if session is not None:
+            sent = send_session_share(
+                ctx.obj["project_dir"],
+                session=session,
+                content="transcript" if transcript else "findings",
+                org_policy=_org_policy_options(ctx, org_policy),
+                output=output,
+                release_hold=release_hold,
+                not_a_credential=not_a_credential,
+                now=datetime.now(UTC),
+            )
+        else:
+            assert note is not None
+            sent = send_share(
+                ctx.obj["project_dir"],
+                note=note,
+                org_policy=_org_policy_options(ctx, org_policy),
+                output=output,
+                release_hold=release_hold,
+                not_a_credential=not_a_credential,
+                now=datetime.now(UTC),
+            )
     _echo_share_preview(sent.preview)
     click.echo(
         f"\nWrote {output}. Give it to whoever runs the group's project, then delete it: it is "
         "a copy of the text above, and withdrawing the share cannot reach it."
     )
+
+
+@share.command("draft")
+@click.option(
+    "--session",
+    "session",
+    required=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="The session's landed transcript, a file in one of this project's local sources.",
+)
+@click.option(
+    "--output",
+    required=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="The note to create. A file that is already there is never replaced.",
+)
+@click.option(
+    "--model",
+    default="findings_draft",
+    show_default=True,
+    help="The `llm:` model that wrote the draft.",
+)
+@_project_context_options
+@click.pass_context
+def share_draft(ctx: click.Context, session: Path, output: Path, model: str) -> None:
+    """Write a session's drafted findings to a new note for you to edit.
+
+    Calls no model. The draft was written by this project's own `llm:` model
+    on a `stel run`, if you turned it on; this copies it out of the warehouse.
+    Read and correct it before you propose it: it is a model's guess at what
+    the session found, and from here on it is your note."""
+    from .cli_services.share import write_findings_draft
+
+    with _share_errors():
+        written = write_findings_draft(
+            ctx.obj["project_dir"],
+            session=session,
+            model=model,
+            output=output,
+            target=ctx.obj["target"],
+            profiles_dir=ctx.obj["profiles_dir"],
+        )
+    click.echo(f"Wrote a draft of session {written.session_id} to {output}")
+    click.echo("A model wrote it. Read it against the session and correct it before sharing.")
+    if written.problem is not None:
+        click.echo(f"As written, `stel share propose` would refuse it: {written.problem}")
 
 
 @share.command("status")
@@ -4712,8 +4858,8 @@ def share_status(ctx: click.Context) -> None:
     now = datetime.now(UTC)
     for status in statuses:
         record = status.record
-        name, _ = _visible_on_stdout(str(record.note_id))
-        click.echo(f"{name}  [{record.origin_id}]")
+        name, _ = _visible_on_stdout(status.name)
+        click.echo(f"{name}  [{status.origin_id}]")
         if record.sent is not None:
             audience, _ = _visible_on_stdout(", ".join(record.sent.proposal.access_groups))
             click.echo(f"  file written {format_time(record.sent.sent_at)} for {audience}")
@@ -4753,6 +4899,9 @@ def share_withdraw(ctx: click.Context, note: str, output: Path | None) -> None:
     NOTE is the note's path, or the id `stel share status` shows. During the
     hold nothing has left this machine, and cancelling is all there is to do.
     After that, --output writes a withdrawal file for the group.
+
+    For a session, NOTE is the session id that `stel share status` shows. One
+    withdrawal takes back its findings and its transcript, whichever were sent.
     """
     from .cli_services.share import withdraw_share
 
@@ -4827,12 +4976,7 @@ def _echo_share_preview(preview: SharePreview) -> None:
     verdict = preview.verdict
     click.echo(f"Title:      {title}")
     click.echo(f"Audience:   {audience}")
-    if preview.source_context_ids is None:
-        click.echo("Sources:    none declared, so nothing checks the audience against them")
-    else:
-        click.echo(
-            f"Sources:    {', '.join(preview.source_context_ids)} (checked by the group on arrival)"
-        )
+    _echo_share_sources(preview)
     for label, side in (("You:", verdict.person), ("Org:", verdict.org)):
         refs = f" ({', '.join(side.policy_refs)})" if side.policy_refs else ""
         version = f", policy {side.policy_version}" if side.policy_version else ""
@@ -4842,7 +4986,9 @@ def _echo_share_preview(preview: SharePreview) -> None:
     replaced = ", ".join(f"{count} {kind}" for kind, count in preview.replaced.items())
     click.echo(f"Redacted:   {replaced or 'nothing was found'}")
     _echo_cleared(
-        preview.cleared, body_name="note", lines_before_body=preview.note.lines_before_body
+        preview.cleared,
+        body_name=preview.body_name,
+        lines_before_body=preview.note.lines_before_body,
     )
     if verdict.notify:
         click.echo(f"Tell:       {', '.join(verdict.notify)} (a rule asks for it; stel does not)")
@@ -4853,6 +4999,29 @@ def _echo_share_preview(preview: SharePreview) -> None:
             "backslash escapes; the file holds the characters themselves."
         )
     click.echo(f"Hash:       {preview.content_hash}")
+
+
+def _echo_share_sources(preview: SharePreview) -> None:
+    session = preview.session
+    ids = preview.source_context_ids
+    if session is None:
+        if ids is None:
+            click.echo("Sources:    none declared, so nothing checks the audience against them")
+        else:
+            click.echo(f"Sources:    {', '.join(ids)} (checked by the group on arrival)")
+        return
+    click.echo(f"Session:    {session.session_id} ({session.content})")
+    if session.gap is not None:
+        click.echo("Sources:    not known, so this session cannot be shared")
+        return
+    read_from = f"the session's {session.documents} landed document(s)"
+    if not ids:
+        click.echo(f"Sources:    none: {read_from} used no group record")
+        return
+    click.echo(
+        f"Sources:    {', '.join(ids)} (every group record in {read_from}; checked by the "
+        "group on arrival)"
+    )
 
 
 def _echo_share_body(visible: str) -> None:
@@ -4895,7 +5064,7 @@ def intake(
     exactly what would land. Read that as untrusted text, whoever sent it.
     """
     from .cli_services.intake import intake as run_intake
-    from .sharing.intake import SubmissionReview
+    from .sharing.intake import SessionWithdrawalReview, SubmissionReview
 
     with _share_errors():
         report = run_intake(
@@ -4912,6 +5081,8 @@ def intake(
     click.echo(f"Target:     {report.target} ({report.warehouse})")
     if isinstance(review, SubmissionReview):
         _echo_submission_review(review)
+    elif isinstance(review, SessionWithdrawalReview):
+        _echo_session_withdrawal_review(review)
     else:
         _echo_withdrawal_review(review)
     if review.refusals:
@@ -4949,7 +5120,16 @@ def _echo_submission_review(review: SubmissionReview) -> None:
     click.echo(f"Title:      {title}")
     click.echo(f"Owner:      {owner} (you vouch for this)")
     click.echo(f"Audience:   {audience}")
-    if row.source_context_ids is None:
+    if row.kind in ("findings", "transcript"):
+        click.echo(f"Session:    {row.origin_id} ({row.kind})")
+        # The list is the sender's. Each id on it was checked; that nothing is
+        # missing from it was not, and cannot be from here.
+        listed = ", ".join(row.source_context_ids or ()) or "none"
+        click.echo(
+            f"Sources:    {listed} (as the sender's stel read them from the session's "
+            "transcript)"
+        )
+    elif row.source_context_ids is None:
         click.echo("Sources:    not recorded, so nothing checked the audience against them")
     else:
         click.echo(f"Sources:    {', '.join(row.source_context_ids)}")
@@ -5008,6 +5188,23 @@ def _echo_withdrawal_review(review: WithdrawalReview) -> None:
         click.echo(
             f"Removes:    what landed {format_time(review.previous.accepted_at)}, "
             f"content {review.previous.content_hash}"
+        )
+
+
+def _echo_session_withdrawal_review(review: SessionWithdrawalReview) -> None:
+    from .cli_services.share import format_time
+
+    owner, _ = _visible_on_stdout(review.owner_subject)
+    click.echo(
+        "Withdrawal: removes every share of one agent session, and needs no approval of "
+        "its content"
+    )
+    click.echo(f"Owner:      {owner} (you vouch for this)")
+    click.echo(f"Session:    {review.origin_id}")
+    for form in review.forms:
+        click.echo(
+            f"Removes:    its {form.kind}, share {form.share_id}, landed "
+            f"{format_time(form.landed.accepted_at)}, content {form.landed.content_hash}"
         )
 
 

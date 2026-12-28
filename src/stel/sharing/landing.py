@@ -50,11 +50,13 @@ class LandingRow:
     """One share, one row. The fields are the relation's columns, in order."""
 
     share_id: str
+    # `document` for a note. `findings` or `transcript` for a session, whose
+    # `origin_id` is then the session's id (ADR-0093).
     kind: str
     owner_subject: str
     owner_verified_by: str
     origin_id: str
-    # The exchange a finding came from. A document has none.
+    # Always null: a note is one row, and so are all of a session's findings.
     origin_locator: str | None
     title: str
     body: str
@@ -65,8 +67,9 @@ class LandingRow:
     # rule id cannot hold a comma.
     policy_ref: str
     policy_version: str
-    # None means none were declared. BigQuery has no null array, so there it
-    # reads back as an empty one, which a submission can never declare.
+    # For a note, None means none were declared. BigQuery has no null array, so
+    # there it reads back as an empty one, which a note can never declare. A
+    # session always carries its set, and an empty one means it used none.
     source_context_ids: tuple[str, ...] | None
     prepared_at: datetime
     accepted_at: datetime

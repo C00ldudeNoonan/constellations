@@ -111,6 +111,15 @@ _READ_TABLE_SITES: tuple[tuple[str, str, int, str, str], ...] = (
         "operator's `--limit`, not by the relation",
     ),
     (
+        "cli_services/share.py",
+        "_stored_draft",
+        1,
+        BOUNDED,
+        "a findings draft table has one row per session the person listed by "
+        "hand in the project's own SQL, each a model's short note, so it is "
+        "bounded by that list and not by the transcripts (issue #1115)",
+    ),
+    (
         "retrieval_eval.py",
         "_read_golden_set",
         1,

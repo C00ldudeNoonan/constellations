@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.36.0 - 2026-12-28
 
 - Fixed: several short writes to one BigQuery dataset within a few seconds could leave stel's writer claim behind, and every later write was refused until `stel writer-claim release` (#1123, ALE-1325, theme ALE-854). BigQuery limits how often one table may change and refused the claim's delete. stel now retries that refusal for up to 30 seconds, checking each time that the claim is still its own; any other error still keeps the claim. `stel writer-claim release` does the same. See [BigQuery writer claim recovery](docs/reference.md#bigquery-writer-claim-recovery).
 

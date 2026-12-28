@@ -60,18 +60,30 @@ are equal, but for a rare earlier one with fewer output tokens, so the largest
 is taken. A record whose model is `<synthetic>` was written by Claude Code
 itself and is no reply.
 
+Involved threads (issue #1115). The result of a call that started a subagent is
+a record whose `toolUseResult.agentId` names it, whatever the tool is called.
+That record's `sessionId` is the session the subagent ran in, which is another
+session's when the exchange was copied from the one this session continues. On
+one machine, 1,982 of 1,987 `Agent` calls had such a result; the other five had
+failed, and one of those had started a subagent all the same. So a call to a
+launching tool whose result names no subagent leaves the list unknown. A
+subagent's own file names none that way: there the `agent-<id>.meta.json` of
+each subagent it started names it, by `parentAgentId` and `toolUseId`.
+
 The transcript records the working directory (`cwd`) but no git remote, so
 the repository is read from the checkout at conversion (see `repository`).
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from ..hashing import canonical_fingerprint
+from ..paths import entry_is_link
 from .context_calls import parse_context_call
 from .contract import Harness, is_plain_session_id
 from .events import (
@@ -126,13 +138,17 @@ _SESSION_FILE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 _SUBAGENT_DIRECTORY = "subagents"
 _SUBAGENT_PREFIX = "agent-"
+_SUBAGENT_META = ".meta.json"
+# The tools that start a subagent, as Claude Code has named them. Used only to
+# notice a launch that names no subagent; one that does is found by its result.
+_LAUNCH_TOOLS = frozenset({"Agent", "Task"})
 
 
 def parse_claude_code(
     path: Path, *, capture_query: bool = False
 ) -> ParsedSession | None:
     """Parse one session file, or None when it holds no conversation."""
-    return _parse(path, capture_query=capture_query, subagent=False)
+    return _parse(path, capture_query=capture_query, subagent=False, started={})
 
 
 def is_subagent_file(path: Path) -> bool:
@@ -150,13 +166,16 @@ def parse_claude_subagent(
 ) -> ParsedSession | None:
     """Parse one subagent file (see `is_subagent_file`) as a document of its
     own, or None when it holds no conversation."""
-    session = _parse(path, capture_query=capture_query, subagent=True)
+    agent_id = path.stem.removeprefix(_SUBAGENT_PREFIX)
+    session = _parse(
+        path, capture_query=capture_query, subagent=True, started=_started_by(path, agent_id)
+    )
     if session is None:
         return None
     started_in = session.session_id
     return replace(
         session,
-        session_id=_subagent_id(started_in, path.stem.removeprefix(_SUBAGENT_PREFIX)),
+        session_id=_subagent_id(started_in, agent_id),
         session_group_id=started_in,
         parent_session_id=_subagent_parent(path, started_in),
     )
@@ -199,7 +218,87 @@ def _subagent_parent(path: Path, session_id: str) -> str | None:
     return session_id if meta.get("spawnDepth") == 1 else None
 
 
-def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession | None:
+def _started_by(path: Path, agent_id: str) -> dict[str, str]:
+    """Call id -> agent id, for each subagent beside `path` whose `.meta.json`
+    names `agent_id` as what started it. No link is read."""
+    started: dict[str, str] = {}
+    with os.scandir(path.absolute().parent) as entries:
+        names = sorted(
+            entry.name
+            for entry in entries
+            if entry.name.startswith(_SUBAGENT_PREFIX)
+            and entry.name.endswith(_SUBAGENT_META)
+            and not entry_is_link(entry)
+        )
+    for name in names:
+        text = small_text(path.with_name(name))
+        try:
+            meta = json.loads(text) if text is not None else None
+        except ValueError:
+            continue
+        if not isinstance(meta, dict) or meta.get("parentAgentId") != agent_id:
+            continue
+        child = name.removeprefix(_SUBAGENT_PREFIX).removesuffix(_SUBAGENT_META)
+        call = meta.get("toolUseId")
+        # Without a call id it still counts, under a key no call has.
+        started[call if isinstance(call, str) and call else f"{_SUBAGENT_PREFIX}{child}"] = child
+    return started
+
+
+def _named_launches(
+    entries: list[dict[str, Any]], *, subagent: bool
+) -> dict[str, tuple[str, Any]]:
+    """Call id -> (agent id, the record's `sessionId`), for each tool result
+    whose record names the subagent the call started."""
+    named: dict[str, tuple[str, Any]] = {}
+    for entry in entries:
+        result = entry.get("toolUseResult")
+        message = entry.get("message")
+        if (
+            bool(entry.get("isSidechain")) != subagent
+            or not isinstance(result, dict)
+            or not isinstance(result.get("agentId"), str)
+            or not isinstance(message, dict)
+            or not isinstance(message.get("content"), list)
+        ):
+            continue
+        for block in message["content"]:
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "tool_result"
+                and isinstance(block.get("tool_use_id"), str)
+            ):
+                named[block["tool_use_id"]] = (result["agentId"], entry.get("sessionId"))
+    return named
+
+
+def _involved(
+    launches: list[str],
+    named: dict[str, tuple[str, Any]],
+    started: dict[str, str],
+    session_id: str,
+) -> tuple[str, ...] | None:
+    """The documents of the subagents this transcript started, or None when it
+    started one it does not name. `launches` are the ids of its calls to a
+    launching tool; `started` is `_started_by`'s, and those ran in `session_id`.
+    """
+    if any(call not in named and call not in started for call in launches):
+        return None
+    documents: set[str] = set()
+    for agent, ran_in in named.values():
+        if not isinstance(ran_in, str):
+            return None
+        documents.add(_subagent_id(ran_in, agent))
+    documents.update(_subagent_id(session_id, agent) for agent in started.values())
+    # Ids come from the files, and land in a field of plain ids only.
+    if not all(is_plain_session_id(document) for document in documents):
+        return None
+    return tuple(sorted(documents))
+
+
+def _parse(
+    path: Path, *, capture_query: bool, subagent: bool, started: dict[str, str]
+) -> ParsedSession | None:
     entries = _entries(path)
     session_id: str | None = None
     project_path: str | None = None
@@ -209,6 +308,7 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
     events: list[SessionEvent] = []
     replies: dict[str | None, ReplyTokens] = {}
     models: set[str] = set()
+    launches: list[str] = []
     for entry in entries:
         kind = entry.get("type")
         if kind not in ("user", "assistant"):
@@ -249,6 +349,7 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
             if isinstance(message.get("model"), str):
                 models.add(message["model"])
             _count_reply(replies, message)
+        launches.extend(_launch_calls(content))
         events.extend(
             _assistant_events(
                 content, timestamp, results, capture_query=capture_query
@@ -256,6 +357,11 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
         )
     if session_id is None or not any(isinstance(e, UserTurn) for e in events):
         return None
+    # Before the file's name replaces it: a subagent's document is named after
+    # the session its records carry.
+    involved = _involved(
+        launches, _named_launches(entries, subagent=subagent), started, session_id
+    )
     if not subagent and _SESSION_FILE.fullmatch(path.stem):
         session_id = path.stem
     return ParsedSession(
@@ -273,7 +379,23 @@ def _parse(path: Path, *, capture_query: bool, subagent: bool) -> ParsedSession 
         records_workflows=True,
         usage=total_usage(replies.values()),
         models=language_models(models),
+        involved_session_ids=involved,
+        automatic_review=False,
     )
+
+
+def _launch_calls(content: Any) -> list[str]:
+    """The ids of the calls to a launching tool in one reply's content. A call
+    without an id cannot be matched to a result, and gets a key none has."""
+    if not isinstance(content, list):
+        return []
+    return [
+        block["id"] if isinstance(block.get("id"), str) else ""
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "tool_use"
+        and block.get("name") in _LAUNCH_TOOLS
+    ]
 
 
 def _count_reply(replies: dict[str | None, ReplyTokens], message: dict[str, Any]) -> None:

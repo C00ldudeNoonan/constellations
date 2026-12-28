@@ -108,6 +108,7 @@ history (issue #311).
 | [0098](0098-a-context-change-is-decided-in-a-sealed-record-and-reviewed-against-exposure.md) | A change to context is decided in one sealed `context_decision/v1` file with a review date, and judged at review by how often the signal could have appeared; the loop adds no command, and a validator waits for a registered comparison against plain reading | proposed |
 | [0100](0100-a-missing-source-is-an-error-and-deletions-can-be-capped.md) | A source whose folder, prefix or relation is missing stops the run instead of reading as empty, and `source_deletion_limit` caps what one run of a model may delete, checked for every model before the first runs; over it, ADR-0047's approval applies | accepted; extends 0047 |
 | [0101](0101-the-graphiti-export-keeps-checking-its-records-against-graphiti-core.md) | The Graphiti export keeps checking its records against graphiti-core, and so keeps the `graphiti` extra: the loader saves record by record, so without the check a drifted model leaves a partly written store | accepted; confirms 0065 |
+| [0102](0102-a-transcript-document-names-the-threads-it-involved-or-says-it-cannot.md) | Every transcript document lists the other threads its transcript involved, as `transcript/v1.8`; a launch that names no thread makes the list null, and Codex's automatic reviews are flagged, not listed | accepted |
 
 ## When to write one
 

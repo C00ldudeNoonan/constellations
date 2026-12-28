@@ -39,9 +39,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # `files_edited` on a document and its exchanges (issue #1095). Additive, null
 # when not recorded. Every document is written as v1.7, subagents included
 # (ADR-0097).
-TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.7"
+# v1.8 adds `TranscriptDocument.involved_session_ids` and `.automatic_review`
+# (issue #1115), which a check over everything a session read needs (ADR-0093),
+# and a Codex thread's document now records its `parent_session_id`. Additive,
+# null when not recorded.
+TRANSCRIPT_SCHEMA_VERSION = "transcript/v1.8"
 
-_PARENT_VERSIONS = ("transcript/v1.6", "transcript/v1.7")
+_PARENT_VERSIONS = ("transcript/v1.6", "transcript/v1.7", "transcript/v1.8")
 
 Harness = Literal["claude-code", "codex"]
 
@@ -327,6 +331,7 @@ class TranscriptDocument(BaseModel):
         "transcript/v1.5",
         "transcript/v1.6",
         "transcript/v1.7",
+        "transcript/v1.8",
     ] = TRANSCRIPT_SCHEMA_VERSION
     harness: Harness
     # Unique per document: the session's id for Claude Code, the thread's for
@@ -340,9 +345,27 @@ class TranscriptDocument(BaseModel):
     # session's own document.
     session_group_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
     # The `session_id` of the document that started this one: the session's, or
-    # another subagent's. On a Claude Code subagent null means the harness's
-    # files did not say. No other document sets it, and none older than v1.6 may.
+    # another subagent's or thread's. Null on a Claude Code subagent or a Codex
+    # thread means the harness's files did not say, and a Codex thread older
+    # than v1.8 never says. A Claude Code session's own document has none. No
+    # document older than v1.6 may set it.
     parent_session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
+    # The `session_id` of every other document whose thread this transcript
+    # shows it started or exchanged messages with: a Claude Code subagent, a
+    # Codex thread. Sorted. Whether those documents were landed is not said.
+    # Empty means the transcript shows none. Null means not recorded: a document
+    # older than v1.8, or a launch whose thread the transcript does not name.
+    # Only a list lets a reader conclude that no other thread was involved, and
+    # then only when `automatic_review` is false.
+    involved_session_ids: (
+        tuple[Annotated[str, Field(pattern=SESSION_ID_PATTERN)], ...] | None
+    ) = None
+    # Whether Codex's automatic approval reviewer was on at any time. It runs in
+    # threads of its own, which this document's transcript neither names nor
+    # counts, so they are never in `involved_session_ids`. False for Claude
+    # Code, which has no such threads. Null means not recorded: a document older
+    # than v1.8, or a rollout without its settings.
+    automatic_review: bool | None = None
     source_path: str
     project_path: str | None
     git_branch: str | None
@@ -370,4 +393,13 @@ class TranscriptDocument(BaseModel):
     def _parent_needs_its_version(self) -> Self:
         if self.parent_session_id is not None and self.schema_version not in _PARENT_VERSIONS:
             raise ValueError("parent_session_id needs transcript/v1.6 or later")
+        return self
+
+    @model_validator(mode="after")
+    def _involved_threads_need_their_version(self) -> Self:
+        recorded = self.involved_session_ids is not None or self.automatic_review is not None
+        if recorded and self.schema_version != "transcript/v1.8":
+            raise ValueError(
+                "involved_session_ids and automatic_review need transcript/v1.8 or later"
+            )
         return self

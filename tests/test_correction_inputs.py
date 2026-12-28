@@ -90,6 +90,8 @@ def _session(*events: Any) -> ParsedSession:
         records_workflows=True,
         usage=None,
         models=None,
+        involved_session_ids=None,
+        automatic_review=None,
     )
 
 

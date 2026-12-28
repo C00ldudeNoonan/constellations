@@ -16,7 +16,18 @@ Identity (issue #1052). `session_meta.id` is the thread's own id, one per
 rollout file. `session_meta.session_id` is shared by every thread of a session:
 the main one, its subagents and its forks. The document is keyed on the thread,
 so each lands in its own file, and the shared id is kept as `session_group_id`.
-A rollout without `id` falls back to `session_id`.
+A rollout without `id` falls back to `session_id`. A thread another one started
+has `session_meta.parent_thread_id`, kept as `parent_session_id`.
+
+Involved threads (issue #1115). A thread that starts or messages another has an
+`item_completed` event with a `SubAgentActivity` item naming it
+(`agent_thread_id`), with `kind: started` for a launch. Older rollouts have the
+`spawn_agent` call and no such item, so more calls than started threads leaves
+the list unknown. The automatic approval reviewer is different: each review
+runs in a thread of its own (`thread_source: guardian_review`) that names this
+one as its parent, and this rollout shows only the setting
+(`thread_settings_applied`, `approvals_reviewer`), never a review. On one
+machine 547 of 683 rollouts were reviews; none had called an MCP server.
 
 Tolerant by contract, and the reduction point for this harness: tool outputs
 contribute a byte count only, tool arguments a fingerprint plus known
@@ -82,6 +93,11 @@ _INJECTED_USER_PREFIXES = ("<environment_context>", "<user_instructions>")
 _PATCH_TOOL = "apply_patch"
 _PATCH_MARKER = "*** Begin Patch"
 _FILE_CHANGE = "FileChange"
+_SPAWN_TOOL = "spawn_agent"
+_AGENT_ACTIVITY = "SubAgentActivity"
+_STARTED = "started"
+# The reviewer setting under which no thread reviews: the person does.
+_PERSON_REVIEWS = "user"
 _AUTOMATION_SOURCE = "automation"
 _AUTOMATION_PROMPT = "Automation:"
 _AUTOMATION_ID = re.compile(r"^Automation ID:[ \t]*(\S*)[ \t]*$", re.M)
@@ -94,6 +110,7 @@ def parse_codex(
     lines = _payload_lines(path)
     session_id: str | None = None
     session_group_id: str | None = None
+    parent_session_id: str | None = None
     project_path: str | None = None
     git_branch: str | None = None
     repository: TranscriptRepository | None = None
@@ -115,6 +132,9 @@ def parse_codex(
                 # Both from one record: a forked rollout can go on to repeat
                 # its parent's session_meta.
                 session_id, session_group_id = _thread_identity(payload)
+                parent = payload.get("parent_thread_id")
+                if isinstance(parent, str) and is_plain_session_id(parent):
+                    parent_session_id = parent
             if project_path is None and isinstance(cwd, str):
                 project_path = cwd
             git = payload.get("git")
@@ -164,7 +184,7 @@ def parse_codex(
         session_id=session_id,
         session_group_id=session_group_id,
         is_subagent=False,
-        parent_session_id=None,
+        parent_session_id=parent_session_id,
         source_path=path,
         project_path=project_path,
         git_branch=git_branch,
@@ -174,7 +194,57 @@ def parse_codex(
         records_workflows=thread_source is not None,
         usage=_usage(lines),
         models=language_models(models),
+        involved_session_ids=_involved(lines, events),
+        automatic_review=_automatic_review(lines),
     )
+
+
+def _involved(
+    lines: list[tuple[str, Any, dict[str, Any]]], events: list[SessionEvent]
+) -> tuple[str, ...] | None:
+    """The threads this rollout shows it started or messaged, or None when it
+    started one it does not name."""
+    threads: set[str] = set()
+    started: set[str] = set()
+    for kind, _timestamp, payload in lines:
+        item = payload.get("item")
+        if (
+            kind != "event_msg"
+            or payload.get("type") != "item_completed"
+            or not isinstance(item, dict)
+            or item.get("type") != _AGENT_ACTIVITY
+        ):
+            continue
+        thread = item.get("agent_thread_id")
+        # An activity that names no thread, or one no document could have.
+        if not isinstance(thread, str) or not is_plain_session_id(thread):
+            return None
+        threads.add(thread)
+        if item.get("kind") == _STARTED:
+            started.add(thread)
+    spawns = sum(1 for e in events if isinstance(e, ToolCall) and e.name == _SPAWN_TOOL)
+    if spawns > len(started):
+        return None
+    return tuple(sorted(threads))
+
+
+def _automatic_review(lines: list[tuple[str, Any, dict[str, Any]]]) -> bool | None:
+    """Whether any recorded setting had a thread review approvals; None when
+    the rollout records no such setting."""
+    reviewers: set[str] = set()
+    for kind, _timestamp, payload in lines:
+        settings = payload.get("thread_settings")
+        if (
+            kind == "event_msg"
+            and payload.get("type") == "thread_settings_applied"
+            and isinstance(settings, dict)
+            and isinstance(settings.get("approvals_reviewer"), str)
+        ):
+            reviewers.add(settings["approvals_reviewer"])
+    if not reviewers:
+        return None
+    # Any value but the one known to mean the person: a new one is not a no.
+    return reviewers != {_PERSON_REVIEWS}
 
 
 def _changed_files(kind: str, payload: dict[str, Any]) -> tuple[tuple[str, ...], bool] | None:

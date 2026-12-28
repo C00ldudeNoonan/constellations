@@ -556,6 +556,7 @@ stel share send NOTE --output FILE [--org-policy PATH] [--release-hold]  # after
 stel share propose FINDINGS --session LANDED --access-group G [--accept HASH]  # dry run of sharing an agent session's findings, with every group record the session used
 stel share propose --session LANDED --transcript --title T --access-group G [--accept HASH]  # the same for the conversation itself
 stel share send --session LANDED [--transcript] --output FILE  # after the hold: work the session's sources out again, write the file
+stel share draft --session LANDED --output NOTE [--model M]  # copy a model's draft of a session's findings into a new note; calls no model
 stel share status                                        # what you proposed and shared, and whether each note changed
 stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared; NOTE can be a session id
 stel intake FILE --from SUBJECT --target T [--accept HASH] [--not-a-credential HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
@@ -8512,7 +8513,8 @@ model for this. The design is
 [ADR-0093](adr/0093-a-session-is-shared-as-one-findings-file-and-its-sources-are-the-whole-sessions.md).
 
 The landed transcript has to be a file that one of the project's local sources
-matches, as a note does. Give the landing folder a source:
+matches, as a note does. A project from `stel init --template personal` has
+that source, over `./transcripts/`. In an older project, add it:
 
 ```yaml
 # sources/transcripts.yml, after `stel transcripts sync --out ./transcripts/ --include-subagents`
@@ -8598,6 +8600,34 @@ Transcripts are where credentials get pasted, and the
 **`stel share withdraw SESSION_ID`**, with the id that `status` shows, cancels
 what is on hold. With `--output` it writes one `share_withdrawal/v2` that takes
 back the findings and the transcript, whichever were sent.
+
+#### A model's first draft
+
+A language model can write the first draft of the findings note. This is a
+model in your project and not part of `stel share`, which never calls one.
+The personal template ships it **switched off**: the `findings_draft` model in
+`models/findings_draft.yml` and the `llm:` block in `profiles.yml` are
+commented out, so a new project builds with no provider and no key. Its
+README, under "Draft findings with a model", gives the steps.
+
+| Piece | What it does |
+| --- | --- |
+| `sql/findings_draft_inputs.sql` | Lists the session ids to draft. Only those sessions are sent |
+| `findings_draft` | An ordinary [`llm:` model](#llm-transformation-models) over that list. One provider call per session, with its whole reduced transcript as input and one column out, `findings_markdown` |
+| `stel share draft --session LANDED --output NOTE` | Copies that session's draft into a new note. Calls no model, prints none of the text, and refuses a path that already exists |
+
+**The provider sees the transcript.** A hosted provider receives the prompts
+and replies of every listed session. A model served on the same machine, such
+as the `vllm` provider with a local `base_url`, does not send it anywhere.
+The draft is stored in the warehouse and in the provider cache, both local
+files, and is not written to logs or artifacts.
+
+**The draft is a starting point.** `stel share draft` says so each time, and
+tells you if `stel share propose` would refuse the draft as written, for
+instance because it cites an exchange the session does not have. It gives the
+line number and never the text. Nothing checks that a finding is true: that
+is yours to read. `--model` names another `llm:` model, which must have the
+columns `session_id` and `findings_markdown`.
 
 **On the group's side** the file goes through
 [`stel intake`](#accept-a-share-into-a-group) like any other. A group on stel

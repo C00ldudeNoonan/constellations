@@ -4796,6 +4796,52 @@ def share_send(
     )
 
 
+@share.command("draft")
+@click.option(
+    "--session",
+    "session",
+    required=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="The session's landed transcript, a file in one of this project's local sources.",
+)
+@click.option(
+    "--output",
+    required=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="The note to create. A file that is already there is never replaced.",
+)
+@click.option(
+    "--model",
+    default="findings_draft",
+    show_default=True,
+    help="The `llm:` model that wrote the draft.",
+)
+@_project_context_options
+@click.pass_context
+def share_draft(ctx: click.Context, session: Path, output: Path, model: str) -> None:
+    """Write a session's drafted findings to a new note for you to edit.
+
+    Calls no model. The draft was written by this project's own `llm:` model
+    on a `stel run`, if you turned it on; this copies it out of the warehouse.
+    Read and correct it before you propose it: it is a model's guess at what
+    the session found, and from here on it is your note."""
+    from .cli_services.share import write_findings_draft
+
+    with _share_errors():
+        written = write_findings_draft(
+            ctx.obj["project_dir"],
+            session=session,
+            model=model,
+            output=output,
+            target=ctx.obj["target"],
+            profiles_dir=ctx.obj["profiles_dir"],
+        )
+    click.echo(f"Wrote a draft of session {written.session_id} to {output}")
+    click.echo("A model wrote it. Read it against the session and correct it before sharing.")
+    if written.problem is not None:
+        click.echo(f"As written, `stel share propose` would refuse it: {written.problem}")
+
+
 @share.command("status")
 @_project_context_options
 @click.pass_context

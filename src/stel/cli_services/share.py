@@ -27,6 +27,7 @@ from pathlib import Path
 import click
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from ..adapters import AdapterError, create_adapter
 from ..agent_context import is_stable_id
 from ..config import load_project
 from ..config.project import ProjectConfig
@@ -621,6 +622,86 @@ def _session_text_now(
     return _transcript_note(session.transcript_id, document, proposal.title_option)
 
 
+DRAFT_COLUMN = "findings_markdown"
+
+
+@dataclass(frozen=True)
+class DraftWritten:
+    session_id: str
+    # Why `stel share propose` would refuse the draft as it is, or None.
+    problem: str | None
+
+
+def write_findings_draft(
+    project_dir: Path,
+    *,
+    session: Path,
+    model: str,
+    output: Path,
+    target: str | None,
+    profiles_dir: Path | None,
+) -> DraftWritten:
+    """Copy a session's drafted findings out of the warehouse into a new file
+    (issue #1115, ADR-0093). No model is called here: the draft was written by
+    the project's own `llm:` model on a run, and this only reads its row. The
+    text is never printed, and an existing file is never replaced, because
+    from here on it is the person's note."""
+    project = _personal_project(project_dir)
+    document = _landed_document(_discover(project), _note_id(project, session))
+    draft = _stored_draft(project, model, document.session_id, target, profiles_dir)
+    _write_new_bytes(output, (draft.rstrip("\n") + "\n").encode("utf-8"))
+    try:
+        check_exchanges(
+            parse_findings(draft), [exchange.ordinal for exchange in document.exchanges]
+        )
+    except FindingsError as error:
+        return DraftWritten(document.session_id, str(error))
+    return DraftWritten(document.session_id, None)
+
+
+def _stored_draft(
+    project: _Project,
+    model: str,
+    session_id: str,
+    target: str | None,
+    profiles_dir: Path | None,
+) -> str:
+    try:
+        resolved = resolve_profile(
+            project.config, project.project_dir, target=target, profiles_dir=profiles_dir
+        )
+        with create_adapter(resolved.warehouse, project_dir=project.project_dir) as adapter:
+            if model not in adapter.list_tables():
+                raise ShareRefused(
+                    f"there is no `{model}` table. Drafting is off until you turn it on "
+                    "(models/findings_draft.yml says how) and run `stel run`"
+                )
+            rows = adapter.read_table(model)
+    except ProfileError as error:
+        raise ConfigClickError(str(error)) from error
+    except AdapterError as error:
+        raise ConfigClickError(str(error)) from error
+    if "session_id" not in rows.columns or DRAFT_COLUMN not in rows.columns:
+        raise ShareRefused(
+            f"`{model}` is not a findings draft: it needs the columns `session_id` and "
+            f"`{DRAFT_COLUMN}`"
+        )
+    drafts = [
+        text
+        for found, text in zip(rows["session_id"], rows[DRAFT_COLUMN], strict=True)
+        if found == session_id
+    ]
+    if not drafts:
+        raise ShareRefused(
+            f"`{model}` has no draft for session {session_id}. Add its id to "
+            "sql/findings_draft_inputs.sql and run `stel run`"
+        )
+    draft = drafts[0]
+    if not isinstance(draft, str) or not draft.strip():
+        raise ShareRefused(f"the model wrote nothing for session {session_id}")
+    return draft
+
+
 def format_time(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%d %H:%M UTC")
 
@@ -1015,6 +1096,10 @@ def _save(project_dir: Path, ledger: Ledger) -> None:
 
 
 def _write_new(output: Path, document: BaseModel) -> None:
+    _write_new_bytes(output, document.model_dump_json(indent=2).encode("utf-8") + b"\n")
+
+
+def _write_new_bytes(output: Path, content: bytes) -> None:
     """Create the file, owner-only. Refuses an existing path, a link included."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
@@ -1025,7 +1110,7 @@ def _write_new(output: Path, document: BaseModel) -> None:
         raise ConfigClickError(f"Could not create {output} ({type(error).__name__})") from error
     try:
         with os.fdopen(descriptor, "wb") as target:
-            target.write(document.model_dump_json(indent=2).encode("utf-8") + b"\n")
+            target.write(content)
     except BaseException:
         output.unlink(missing_ok=True)
         raise

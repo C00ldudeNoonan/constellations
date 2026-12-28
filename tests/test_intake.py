@@ -267,29 +267,171 @@ def _refused(result: Result, *reasons: str) -> None:
         assert reason in result.output
 
 
-def test_a_session_share_is_refused_whole_until_it_can_be_checked(group: GroupProject) -> None:
-    """A session's file must never land by the rules for a note, which would
-    skip what makes it a session: its sources and its org rules (issue #1115)."""
-    body = "# T\n\n## A finding\nExchanges: 0\n\nText.\n"
-    content: dict[str, Any] = {
-        "session_id": "a-session", "session_group_id": None, "title": "T", "body": body,
-        "access_groups": ("eng",), "source_context_ids": (),
+# --- a session (issue #1115, ADR-0093) ------------------------------------------
+
+SESSION = "0f5a2c1e-0000-4aaa-8bbb-000000000001"
+FINDINGS = "# T\n\n## A finding\nExchanges: 0\n\nRaise the limit slowly.\n"
+NARROW_TO_PLATFORM = {"access_groups": ["platform"]}
+
+
+def _session_rule(**settings: Any) -> dict[str, Any]:
+    return {
+        "id": "sessions", "direction": "out", "action": "allow",
+        "match": {"kind": ["session"]}, "access_groups": ["eng"], **settings,
     }
-    shared = {
-        "version": "share_submission/v3", "kind": "findings", "origin_id": "a-session",
+
+
+def _session(**changes: Any) -> dict[str, Any]:
+    """What `stel share send --session` writes, with a hash that matches it."""
+    fields: dict[str, Any] = {
+        "version": "share_submission/v3", "kind": "findings", "origin_id": SESSION,
         "session_group_id": None, "prepared_at": (NOW - timedelta(hours=2)).isoformat(),
-        "title": "T", "body": body, "access_groups": ["eng"], "source_context_ids": [],
-        "content_hash": session_share_content_hash(content="findings", **content),
-        "not_a_credential": None,
+        "title": "Why it stalled", "body": FINDINGS, "access_groups": ["eng"],
+        "source_context_ids": [], "not_a_credential": None, **changes,
     }
-    withdrawn = {
-        "version": "share_withdrawal/v2", "kind": "session", "origin_id": "a-session",
-        "prepared_at": (NOW - timedelta(hours=1)).isoformat(),
+    fields.setdefault(
+        "content_hash",
+        session_share_content_hash(
+            content=fields["kind"],
+            session_id=fields["origin_id"],
+            session_group_id=fields["session_group_id"],
+            title=fields["title"],
+            body=fields["body"],
+            access_groups=tuple(fields["access_groups"]),
+            source_context_ids=tuple(fields["source_context_ids"]),
+        ),
+    )
+    return fields
+
+
+def _session_withdrawal(**changes: Any) -> dict[str, Any]:
+    return {
+        "version": "share_withdrawal/v2", "kind": "session", "origin_id": SESSION,
+        "prepared_at": (NOW - timedelta(hours=1)).isoformat(), **changes,
     }
-    for document in (shared, withdrawn):
-        group.write(document)
-        _refused(group.run(), "an agent session, which this version of stel cannot land yet")
+
+
+def test_a_sessions_findings_land_as_one_row_under_the_sessions_id(group: GroupProject) -> None:
+    group.policy(_session_rule())
+    group.write(_session())
+    shown = group.run()
+    assert shown.exit_code == 0, shown.output
+    assert f"Session:    {SESSION} (findings)" in shown.output
+    assert "Sources:    none (as the sender's stel read them" in shown.output
+
+    group.accept()
+
+    (row,) = group.rows()
+    assert (row["kind"], row["origin_id"], row["origin_locator"]) == ("findings", SESSION, None)
+    assert row["body"] == FINDINGS
+    assert row["policy_ref"] == "org:sessions"
+    # Sharing again replaces the row: a finding that was removed is gone.
+    again = FINDINGS.replace("Raise the limit slowly.", "Lower it.")
+    group.accept(_session(body=again, prepared_at=(NOW - timedelta(hours=1)).isoformat()))
+    assert [row["body"] for row in group.rows()] == [again]
+
+
+@pytest.mark.parametrize(
+    ("rules", "file", "reason"),
+    [
+        # A rule for notes permits no session, and one for findings no transcript.
+        ([_rule()], {}, "no org rule allows this"),
+        ([_session_rule()], {"kind": "transcript", "body": "## [0] Go\n"}, "no org rule allows"),
+        (
+            [_session_rule(), {"id": "no", "direction": "out", "action": "deny",
+                               "match": {"session": [SESSION]}}],
+            {},
+            "a `deny` rule applies",
+        ),
+        # The id a Codex session's threads share is checked too.
+        (
+            [_session_rule(), {"id": "no", "direction": "out", "action": "deny",
+                               "match": {"session": ["the-group"]}}],
+            {"session_group_id": "the-group"},
+            "a `deny` rule applies",
+        ),
+    ],
+    ids=["a-rule-for-notes", "a-rule-for-findings", "deny-the-session", "deny-its-group"],
+)
+def test_the_org_decides_about_a_session_as_a_session(
+    group: GroupProject, rules: list[dict[str, Any]], file: dict[str, Any], reason: str
+) -> None:
+    group.policy(*rules)
+    group.write(_session(**file))
+    _refused(group.run(), reason)
     assert group.rows() == []
+
+
+def test_a_sessions_sources_are_checked_and_none_is_an_answer(group: GroupProject) -> None:
+    """An empty set says the session used no group record, so it is not refused
+    as a session whose sources were never recorded. One that does not resolve is."""
+    group.policy(_session_rule())
+    group.index()
+    group.record(SOURCE, chunk=NARROW_TO_PLATFORM)
+    group.write(_session(source_context_ids=[SOURCE]))
+    _refused(group.run(), "a group that cannot read a source")
+
+    group.write(_session(source_context_ids=["2" * 32]))
+    _refused(group.run(), "can no longer be found")
+
+    group.write(_session())
+    assert group.run().exit_code == 0
+
+
+def test_findings_that_lose_their_exchanges_to_redaction_do_not_land(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group.policy(_session_rule())
+    group.write(_session())
+    real = intake.redact_share
+
+    def redact(title: str, body: str, *, extra: tuple[str, ...]) -> Any:
+        return real(title, body.replace("Exchanges: 0", "Exchanges: [PHONE_NUMBER]"), extra=extra)
+
+    monkeypatch.setattr(intake, "redact_share", redact)
+    _refused(group.run(), "after the group's redaction", "does not say which exchanges")
+
+
+def test_a_session_file_that_holds_a_credential_is_refused_and_not_shown(
+    group: GroupProject,
+) -> None:
+    """The sender's stel refuses it too. This is for a file that did not come
+    from one."""
+    secret = SHAPES["github"].value
+    group.policy(_session_rule())
+    group.write(_session(body=FINDINGS + f"\nUse {secret} for the deploy.\n"))
+    result = group.run()
+    _refused(result, "it looks like it holds a credential", "GitHub token")
+    assert secret not in everything_printed(result)
+    assert group.rows() == []
+
+
+def test_one_withdrawal_removes_every_form_of_the_senders_session(group: GroupProject) -> None:
+    group.policy(_rule(), _session_rule(), _session_rule(id="whole", content="transcript"))
+    group.accept(_session())
+    group.accept(_session(kind="transcript", body="## [0] Go\n\nHello.\n"))
+    group.accept(_submission())
+    assert sorted(row["kind"] for row in group.rows()) == ["document", "findings", "transcript"]
+
+    # Another person's withdrawal of the same session finds nothing of theirs.
+    group.write(_session_withdrawal())
+    _refused(group.run(sender="ben"), "no landed share of that session")
+    assert len(group.rows()) == 3
+
+    shown = group.run()
+    assert shown.output.count("Removes:") == 2
+    group.accept()
+    assert [row["kind"] for row in group.rows()] == ["document"]
+
+    _refused(group.run(), "no landed share of that session")
+
+
+def test_a_session_withdrawal_older_than_what_landed_is_refused(group: GroupProject) -> None:
+    group.policy(_session_rule())
+    group.accept(_session())
+    group.write(_session_withdrawal(prepared_at=(NOW - timedelta(hours=3)).isoformat()))
+    _refused(group.run(), "older than what has landed")
+    assert len(group.rows()) == 1
 
 
 # --- the review --------------------------------------------------------------

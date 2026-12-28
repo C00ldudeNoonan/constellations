@@ -24,7 +24,9 @@ from stel.sharing.submission import (
     parse_share_file,
     session_share_content_hash,
 )
+from stel.transcripts import convert_file
 from stel.transcripts.contract import TranscriptDocument
+from tests.support_credentials import SHAPES, everything_printed
 from tests.support_share import (
     AFTER_HOLD,
     START,
@@ -341,7 +343,104 @@ def test_a_deny_on_the_session_holds_for_its_findings(sessions: Sessions) -> Non
         sessions.project.dir / "sharing.yml",
         {"id": "keep", "direction": "out", "action": "deny", "match": {"session": [SESSION]}},
     )
-    assert_refused(sessions.propose(), "a `deny` rule applies", sessions.project)
+    result = sessions.propose()
+    assert_refused(result, "a `deny` rule applies", sessions.project)
+    # The refusal names the rule.
+    assert "(person:keep)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("policy", "reason"),
+    [
+        (None, "there is no sharing policy on this side"),
+        ("version: sharing_policy/v1\n", "the sharing policy on this side is not valid"),
+        ("version: sharing_policy/v1\nrules: []\n", "no org rule allows this"),
+    ],
+    ids=["missing", "invalid", "empty"],
+)
+def test_without_a_usable_org_policy_no_session_is_proposed(
+    sessions: Sessions, policy: str | None, reason: str
+) -> None:
+    if policy is None:
+        sessions.project.org.unlink()
+    else:
+        sessions.project.org.write_text(policy, encoding="utf-8")
+    shown = sessions.propose()
+    assert shown.exit_code == 1, shown.output
+    assert reason in shown.output
+    assert_refused(sessions.propose("--accept", shown_hash(shown)), reason, sessions.project)
+    assert not (sessions.project.dir / LEDGER_PATH).exists()
+
+
+def test_nothing_is_written_for_a_session_nobody_proposed_or_that_was_cancelled(
+    sessions: Sessions, clock: Clock
+) -> None:
+    clock.now = AFTER_HOLD
+    assert_refused(sessions.send(), "no proposal waiting", sessions.project)
+
+    clock.now = START
+    sessions.accept()
+    # Still on hold: nothing leaves yet.
+    assert_refused(sessions.send(), "is on hold until", sessions.project)
+    assert sessions.project.run("withdraw", SESSION).exit_code == 0
+    clock.now = AFTER_HOLD
+    assert_refused(sessions.send(), "no proposal waiting", sessions.project)
+    assert not sessions.project.out.exists()
+
+
+# --- credentials ---------------------------------------------------------------
+
+
+def test_a_transcript_that_holds_a_credential_is_refused_and_not_shown(
+    sessions: Sessions,
+) -> None:
+    """Transcripts are where credentials get pasted (ADR-0095)."""
+    secret = SHAPES["github"].value
+    sessions.land(sessions.session(text=f"## [0] Go\n\nUse {secret} for the deploy.\n"))
+    write_policy(sessions.project.org, _allow(), _allow("transcript"))
+    result = sessions.propose(transcript=True)
+    assert_refused(result, "it looks like it holds a credential", sessions.project)
+    assert "GitHub token, line 3 of the transcript" in result.output
+    assert secret not in everything_printed(result)
+
+
+def test_a_secret_in_shell_output_never_reaches_the_file(
+    sessions: Sessions, clock: Clock, tmp_path: Path
+) -> None:
+    """Conversion drops what a command printed, so the landed transcript, and a
+    share of it, cannot hold a secret that only a tool's output showed."""
+    secret = SHAPES["github"].value
+    base = {"sessionId": SESSION, "cwd": "/work/app", "gitBranch": "main"}
+    raw = tmp_path / f"{SESSION}.jsonl"
+    lines: list[dict[str, Any]] = [
+        {**base, "type": "user", "timestamp": "2026-08-20T14:00:00Z",
+         "message": {"role": "user", "content": "Print the deploy settings"}},
+        {**base, "type": "assistant", "timestamp": "2026-08-20T14:00:10Z",
+         "message": {"role": "assistant", "content": [
+             {"type": "text", "text": "Reading them now."},
+             {"type": "tool_use", "id": "tu_1", "name": "Bash", "input": {"command": "env"}},
+         ]}},
+        {**base, "type": "user", "timestamp": "2026-08-20T14:00:12Z",
+         "message": {"role": "user", "content": [
+             {"type": "tool_result", "tool_use_id": "tu_1", "is_error": False,
+              "content": f"GITHUB_TOKEN={secret}"},
+         ]}},
+        {**base, "type": "assistant", "timestamp": "2026-08-20T14:00:20Z",
+         "message": {"role": "assistant", "content": [
+             {"type": "text", "text": "They are set."},
+         ]}},
+    ]
+    raw.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    assert convert_file(raw, sessions.landing) == sessions.landed
+    write_policy(sessions.project.org, _allow(), _allow("transcript"))
+
+    shown = sessions.accept(transcript=True)
+    clock.now = AFTER_HOLD
+    assert sessions.send(transcript=True).exit_code == 0
+
+    assert "Reading them now." in sessions.submission().body
+    assert secret not in shown
+    assert secret not in sessions.project.out.read_text(encoding="utf-8")
 
 
 # --- taking it back ------------------------------------------------------------

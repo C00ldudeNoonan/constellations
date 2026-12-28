@@ -30,6 +30,7 @@ from stel.mcp_server.service import ContextService
 from stel.sharing import redaction
 from tests.support_mcp_client import in_process
 from tests.support_share import START, Clock, install_clock
+from tests.support_share_sessions import document, exchange
 
 # Runs a whole project, so it belongs to the `e2e` tier (issue #518).
 pytestmark = pytest.mark.e2e
@@ -262,3 +263,63 @@ def test_a_tightened_policy_unpublishes_a_share_and_keeps_its_row(
     path.write_text(original, encoding="utf-8")
     world.build()
     assert world.titles("payments limit") == ["Retry budgets"]
+
+
+def test_a_sessions_findings_reach_a_group_search_hit_and_leave_with_the_session(
+    world: World,
+) -> None:
+    """Issue #1115's done-when: findings shared from a session are found by a
+    reader in the group, and one withdrawal of the session takes them out."""
+    session = "0f5a2c1e-0000-4aaa-8bbb-000000000001"
+    (world.mine / "sources" / "transcripts.yml").write_text(
+        "version: 2\nsources:\n  - name: transcripts\n    path: ./transcripts/\n"
+        "    file_pattern: '*.json'\n",
+        encoding="utf-8",
+    )
+    landed = world.mine / "transcripts" / f"claude-code-{session}.json"
+    landed.parent.mkdir()
+    landed.write_text(document(session, exchange(0), exchange(1)).model_dump_json(), "utf-8")
+    findings = world.mine / "notes" / "stall.md"
+    findings.write_text(
+        "# Why the nightly build stalled\n\n## The lock is held for the whole run\n"
+        "Exchanges: 0, 1\n\nAsk ops@example.com before changing the quorum timeout.\n",
+        encoding="utf-8",
+    )
+    policy = world.group / "sharing.yml"
+    policy.write_text(
+        policy.read_text(encoding="utf-8")
+        + "  - id: team-sessions\n    direction: out\n    match:\n      kind: [session]\n"
+        "    action: allow\n    access_groups: [team]\n",
+        encoding="utf-8",
+    )
+    propose = (
+        "share", "propose", str(findings), "--session", str(landed), "--access-group", "team",
+        "--org-policy", str(policy),
+    )
+    shown = world.stel(*propose, project=world.mine)
+    world.stel(*propose, "--accept", _offered_hash(shown.output), project=world.mine)
+    world.clock.now += timedelta(hours=24)
+    file = world.root / "stall.json"
+    world.stel(
+        "share", "send", "--session", str(landed), "--output", str(file),
+        "--org-policy", str(policy), project=world.mine,
+    )
+    world.intake(file)
+    world.build()
+
+    assert world.titles("quorum timeout") == ["Why the nightly build stalled"]
+    text = str(world.find("quorum timeout"))
+    # Each finding keeps the exchanges it rests on, and nothing unredacted.
+    assert "Exchanges: 0, 1" in text
+    assert "[EMAIL_ADDRESS]" in text and "ops@example.com" not in text
+    assert world.find("quorum timeout", groups=("sales",)) == []
+    assert world.rows("SELECT kind, origin_id FROM ours.stel_shares") == [("findings", session)]
+
+    world.clock.now += timedelta(hours=1)
+    withdrawal = world.root / "stall-withdrawal.json"
+    world.stel("share", "withdraw", session, "--output", str(withdrawal), project=world.mine)
+    world.intake(withdrawal)
+    world.build()
+
+    assert world.landed() == []
+    assert world.titles("quorum timeout") == []

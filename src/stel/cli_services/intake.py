@@ -33,6 +33,7 @@ from ..sharing.intake import (
     Group,
     IntakeError,
     Sender,
+    SessionWithdrawalReview,
     SubmissionReview,
     WithdrawalReview,
     receive_share,
@@ -44,7 +45,7 @@ from .context import ConfigClickError
 
 @dataclass(frozen=True)
 class IntakeReport:
-    review: SubmissionReview | WithdrawalReview
+    review: SubmissionReview | WithdrawalReview | SessionWithdrawalReview
     target: str
     warehouse: str
 

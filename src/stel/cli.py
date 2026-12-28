@@ -75,7 +75,7 @@ if TYPE_CHECKING:
     from .runner import BuildResult, ModelRunResult, RunError
     from .search import SearchFilter, SearchResult
     from .sharing.credentials import CredentialFinding
-    from .sharing.intake import SubmissionReview, WithdrawalReview
+    from .sharing.intake import SessionWithdrawalReview, SubmissionReview, WithdrawalReview
     from .sharing.submission import ClearedFindings
 
 # Click declarations run at import, so these constants are literals here rather
@@ -5018,7 +5018,7 @@ def intake(
     exactly what would land. Read that as untrusted text, whoever sent it.
     """
     from .cli_services.intake import intake as run_intake
-    from .sharing.intake import SubmissionReview
+    from .sharing.intake import SessionWithdrawalReview, SubmissionReview
 
     with _share_errors():
         report = run_intake(
@@ -5035,6 +5035,8 @@ def intake(
     click.echo(f"Target:     {report.target} ({report.warehouse})")
     if isinstance(review, SubmissionReview):
         _echo_submission_review(review)
+    elif isinstance(review, SessionWithdrawalReview):
+        _echo_session_withdrawal_review(review)
     else:
         _echo_withdrawal_review(review)
     if review.refusals:
@@ -5072,7 +5074,16 @@ def _echo_submission_review(review: SubmissionReview) -> None:
     click.echo(f"Title:      {title}")
     click.echo(f"Owner:      {owner} (you vouch for this)")
     click.echo(f"Audience:   {audience}")
-    if row.source_context_ids is None:
+    if row.kind in ("findings", "transcript"):
+        click.echo(f"Session:    {row.origin_id} ({row.kind})")
+        # The list is the sender's. Each id on it was checked; that nothing is
+        # missing from it was not, and cannot be from here.
+        listed = ", ".join(row.source_context_ids or ()) or "none"
+        click.echo(
+            f"Sources:    {listed} (as the sender's stel read them from the session's "
+            "transcript)"
+        )
+    elif row.source_context_ids is None:
         click.echo("Sources:    not recorded, so nothing checked the audience against them")
     else:
         click.echo(f"Sources:    {', '.join(row.source_context_ids)}")
@@ -5131,6 +5142,23 @@ def _echo_withdrawal_review(review: WithdrawalReview) -> None:
         click.echo(
             f"Removes:    what landed {format_time(review.previous.accepted_at)}, "
             f"content {review.previous.content_hash}"
+        )
+
+
+def _echo_session_withdrawal_review(review: SessionWithdrawalReview) -> None:
+    from .cli_services.share import format_time
+
+    owner, _ = _visible_on_stdout(review.owner_subject)
+    click.echo(
+        "Withdrawal: removes every share of one agent session, and needs no approval of "
+        "its content"
+    )
+    click.echo(f"Owner:      {owner} (you vouch for this)")
+    click.echo(f"Session:    {review.origin_id}")
+    for form in review.forms:
+        click.echo(
+            f"Removes:    its {form.kind}, share {form.share_id}, landed "
+            f"{format_time(form.landed.accepted_at)}, content {form.landed.content_hash}"
         )
 
 

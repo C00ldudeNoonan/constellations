@@ -35,6 +35,7 @@ from .evaluate import (
     UnresolvedSource,
     evaluate_share,
 )
+from .findings import FindingsError, parse_findings
 from .group_sources import context_indexes, resolve_sources
 from .landing import (
     REQUIRED_CAPABILITIES,
@@ -50,13 +51,14 @@ from .redaction import RedactedText, ShareRedactionError, redact_share
 from .submission import (
     MAX_SOURCES,
     ClearedFindings,
-    ClearedShareSubmission,
     SessionShareSubmission,
     SessionWithdrawal,
     ShareFileError,
+    ShareSubmission,
     ShareWithdrawal,
     Submission,
     parse_share_file,
+    session_share_content_hash,
     share_content_hash,
     text_problem,
 )
@@ -144,6 +146,33 @@ class WithdrawalReview:
     outcome: Outcome
 
 
+@dataclass(frozen=True)
+class LandedForm:
+    """One form of a session that has landed: its findings or its transcript."""
+
+    kind: str
+    share_id: str
+    landed: LandedShare
+
+
+@dataclass(frozen=True)
+class SessionWithdrawalReview:
+    """Taking back a session: every form of it this sender has landed."""
+
+    owner_subject: str
+    origin_id: str
+    forms: tuple[LandedForm, ...]
+    review_hash: str
+    refusals: tuple[str, ...]
+    outcome: Outcome
+
+
+# Every `kind` a session lands as. A withdrawal of the session covers them all.
+SESSION_KINDS = ("findings", "transcript")
+
+AnySubmission = Submission | SessionShareSubmission
+
+
 def receive_share(
     data: bytes,
     *,
@@ -153,7 +182,7 @@ def receive_share(
     not_a_credential: str | None,
     accepted_by: str,
     now: datetime,
-) -> SubmissionReview | WithdrawalReview:
+) -> SubmissionReview | WithdrawalReview | SessionWithdrawalReview:
     """Check a share file, and act on it only when `accept` names this review."""
     if group.project.personal:
         raise IntakeError(
@@ -166,12 +195,9 @@ def receive_share(
         document = parse_share_file(data)
     except ShareFileError as error:
         raise IntakeError(f"this is not a usable share file: {error}") from None
-    if isinstance(document, SessionShareSubmission | SessionWithdrawal):
-        # Refused whole, never landed as a note: a session's sources and its
-        # org rules are checked differently, and that check is not built yet.
-        raise IntakeError(
-            "this file shares or withdraws an agent session, which this version of stel "
-            "cannot land yet. Nothing was changed"
+    if isinstance(document, SessionWithdrawal):
+        return _receive_session_withdrawal(
+            document, sender=sender, group=group, accept=accept, now=now
         )
     if isinstance(document, ShareWithdrawal):
         return _receive_withdrawal(document, sender=sender, group=group, accept=accept, now=now)
@@ -187,7 +213,7 @@ def receive_share(
 
 
 def _receive_submission(
-    submission: Submission,
+    submission: AnySubmission,
     *,
     sender: Sender,
     group: Group,
@@ -209,7 +235,16 @@ def _receive_submission(
             submission,
             redacted,
             cleared=cleared,
-            verdict=_evaluate(submission, _resolved_sources(adapter, declared, group), group),
+            verdict=_evaluate(
+                submission,
+                _resolved_sources(
+                    adapter,
+                    declared,
+                    group,
+                    is_session=isinstance(submission, SessionShareSubmission),
+                ),
+                group,
+            ),
             adapter=adapter,
             sender=sender,
             group=group,
@@ -257,8 +292,84 @@ def _receive_withdrawal(
     return replace(current, outcome="removed")
 
 
+def _receive_session_withdrawal(
+    withdrawal: SessionWithdrawal,
+    *,
+    sender: Sender,
+    group: Group,
+    accept: str | None,
+    now: datetime,
+) -> SessionWithdrawalReview:
+    """One file takes back the findings and the transcript, whichever landed."""
+
+    def review(adapter: WarehouseAdapter | None) -> SessionWithdrawalReview:
+        return _review_session_withdrawal(
+            withdrawal, adapter=adapter, sender=sender, accept=accept, now=now
+        )
+
+    with _reading(group) as adapter:
+        reviewed = review(adapter)
+    if accept is None or reviewed.outcome != "reviewed":
+        return reviewed
+    with _writing(group) as adapter:
+        current = review(adapter)
+        if current.outcome != "reviewed":
+            return current
+        for form in current.forms:
+            remove(adapter, form.share_id)
+    return replace(current, outcome="removed")
+
+
+def _review_session_withdrawal(
+    withdrawal: SessionWithdrawal,
+    *,
+    adapter: WarehouseAdapter | None,
+    sender: Sender,
+    accept: str | None,
+    now: datetime,
+) -> SessionWithdrawalReview:
+    forms: list[LandedForm] = []
+    for kind in SESSION_KINDS:
+        share_id = share_id_for(
+            owner_subject=sender.subject, kind=kind, origin_id=withdrawal.origin_id
+        )
+        landed = None if adapter is None else read_landed(adapter, share_id)
+        if landed is not None:
+            forms.append(LandedForm(kind=kind, share_id=share_id, landed=landed))
+    # The owner is in every `share_id`, and the rows reviewed are the content:
+    # a form that lands after the review needs a new one.
+    review_hash = _review_hash(
+        action="withdraw-session",
+        share_id=",".join(form.share_id for form in forms),
+        content=tuple(form.landed.content_hash for form in forms),
+        policy_version="",
+    )
+    prepared_at = _in_utc(withdrawal.prepared_at)
+    if not forms:
+        refusals: tuple[str, ...] = (
+            "this sender has no landed share of that session, so there is nothing to remove",
+        )
+    else:
+        refusals = (
+            *dict.fromkeys(
+                refusal
+                for form in forms
+                for refusal in _time_refusals(prepared_at, form.landed, now)
+            ),
+            *_accept_refusals(accept, review_hash),
+        )
+    return SessionWithdrawalReview(
+        owner_subject=sender.subject,
+        origin_id=withdrawal.origin_id,
+        forms=tuple(forms),
+        review_hash=review_hash,
+        refusals=refusals,
+        outcome="refused" if refusals else "reviewed",
+    )
+
+
 def _review_submission(
-    submission: Submission,
+    submission: AnySubmission,
     redacted: RedactedText,
     *,
     cleared: tuple[CredentialFinding, ...],
@@ -288,11 +399,8 @@ def _review_submission(
         title=redacted.title,
         body=redacted.body,
         submitted_content_hash=submission.content_hash,
-        content_hash=share_content_hash(
-            title=redacted.title,
-            body=redacted.body,
-            access_groups=access_groups,
-            source_context_ids=source_ids,
+        content_hash=_landed_content_hash(
+            submission, redacted, access_groups=access_groups, source_ids=source_ids
         ),
         access_groups=access_groups,
         policy_ref=",".join(verdict.org.allowed_by),
@@ -303,9 +411,7 @@ def _review_submission(
         accepted_by=accepted_by,
     )
     previous = None if adapter is None else read_landed(adapter, row.share_id)
-    claim = (
-        submission.not_a_credential if isinstance(submission, ClearedShareSubmission) else None
-    )
+    claim = None if isinstance(submission, ShareSubmission) else submission.not_a_credential
     # The owner is in `share_id`. The policy is here so that a rule added after
     # the review, a `hold` above all, is seen before anyone accepts past it.
     review_hash = _review_hash(
@@ -386,17 +492,46 @@ def _review_withdrawal(
     )
 
 
+def _landed_content_hash(
+    submission: AnySubmission,
+    redacted: RedactedText,
+    *,
+    access_groups: tuple[str, ...],
+    source_ids: tuple[str, ...] | None,
+) -> str:
+    if isinstance(submission, SessionShareSubmission):
+        return session_share_content_hash(
+            content=submission.kind,
+            session_id=submission.origin_id,
+            session_group_id=submission.session_group_id,
+            title=redacted.title,
+            body=redacted.body,
+            access_groups=access_groups,
+            source_context_ids=source_ids or (),
+        )
+    return share_content_hash(
+        title=redacted.title,
+        body=redacted.body,
+        access_groups=access_groups,
+        source_context_ids=source_ids,
+    )
+
+
 def _evaluate(
-    submission: Submission,
+    submission: AnySubmission,
     sources: tuple[ResolvedSource | UnresolvedSource, ...] | None,
     group: Group,
 ) -> ShareVerdict:
+    session = submission if isinstance(submission, SessionShareSubmission) else None
     return evaluate_share(
         ShareFacts(
-            kind=submission.kind,
-            content=None,
-            session_id=None,
-            session_group_id=None,
+            kind="document" if session is None else "session",
+            content=None if session is None else session.kind,
+            # The file's own claim. A sender who names another session escapes a
+            # `deny` on this one, as a sender who declares no source escapes
+            # that check: the reviewer and the person's own side are the rest.
+            session_id=None if session is None else session.origin_id,
+            session_group_id=None if session is None else session.session_group_id,
             # The person's side is not checked here, so this decides nothing.
             explicit_consent=False,
             is_public=False,
@@ -409,10 +544,16 @@ def _evaluate(
 
 
 def _resolved_sources(
-    adapter: WarehouseAdapter | None, declared: tuple[str, ...], group: Group
+    adapter: WarehouseAdapter | None,
+    declared: tuple[str, ...],
+    group: Group,
+    *,
+    is_session: bool,
 ) -> tuple[ResolvedSource | UnresolvedSource, ...] | None:
     if not declared:
-        return None
+        # A note that declares none says nothing about its sources. A session's
+        # file always carries its whole set, so an empty one means it used none.
+        return () if is_session else None
     if adapter is None:
         return tuple(UnresolvedSource(context_id=value) for value in declared)
     try:
@@ -423,7 +564,7 @@ def _resolved_sources(
 
 
 def _screen(
-    submission: Submission, redacted: RedactedText, not_a_credential: str | None
+    submission: AnySubmission, redacted: RedactedText, not_a_credential: str | None
 ) -> tuple[CredentialFinding, ...]:
     """The sender's claim is not consulted: only this operator can clear a finding."""
     try:
@@ -439,15 +580,26 @@ def _screen(
         raise IntakeError(f"this share cannot be accepted: {error}") from None
 
 
-def _redact(submission: Submission, extra: tuple[str, ...]) -> RedactedText:
+def _redact(submission: AnySubmission, extra: tuple[str, ...]) -> RedactedText:
     try:
         redacted = redact_share(submission.title, submission.body, extra=extra)
     except ShareRedactionError as error:
         raise IntakeError(str(error)) from None
     problem = text_problem(redacted.title, redacted.body)
+    if problem is None and submission.kind == "findings":
+        problem = _findings_problem(redacted.body)
     if problem is not None:
         raise IntakeError(f"after the group's redaction, {problem}")
     return redacted
+
+
+def _findings_problem(body: str) -> str | None:
+    """Why what would land no longer says which exchanges each finding rests on."""
+    try:
+        parse_findings(body)
+    except FindingsError as error:
+        return str(error)
+    return None
 
 
 def _policy_refusals(verdict: ShareVerdict, group: Group) -> tuple[str, ...]:

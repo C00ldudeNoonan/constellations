@@ -36,6 +36,12 @@ Table metadata mutations use the same ambiguity counter: a timed-out delete
 could otherwise land after a replacement writer published. Recovery must use
 audit records to account for these non-job API requests too, or remain blocked.
 
+Amended 2026-12-27 (issue #1123): the claim's own delete is retried when BigQuery
+refuses it with `rateLimitExceeded`, for up to 30 seconds, after checking each
+time that the claim is still the holder's. A refusal is an answer, not a lost
+response: the table is still there. Every other error still retains the claim
+after one attempt.
+
 No participating actor can revoke a holder, so authority cannot move while a
 delayed job is running. This avoids depending on a per-statement SQL fence
 which append loads cannot enforce. Manual recovery is outside normal execution:

@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: raw_transcripts
+    description: "One row per landed agent session, with its reduced text"
+    source: ref('transcripts')
+    # Read on this machine. The rows stay in ./target/personal.duckdb and are
+    # not part of the notes index, so a search does not return them.
+    extraction:
+      backend: json
+      options:
+        fields: [session_id, harness, started_at, text]
+    materialization: incremental
+    # Declared so that the table has these columns while the folder is empty.
+    fields:
+      - name: session_id
+        data_type: string
+      - name: harness
+        data_type: string
+      - name: started_at
+        data_type: string
+      - name: text
+        data_type: string
+    tests:
+      - not_null: [session_id, harness, text]
+      - unique: session_id

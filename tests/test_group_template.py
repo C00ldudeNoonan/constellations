@@ -271,13 +271,8 @@ def test_a_sessions_findings_reach_a_group_search_hit_and_leave_with_the_session
     """Issue #1115's done-when: findings shared from a session are found by a
     reader in the group, and one withdrawal of the session takes them out."""
     session = "0f5a2c1e-0000-4aaa-8bbb-000000000001"
-    (world.mine / "sources" / "transcripts.yml").write_text(
-        "version: 2\nsources:\n  - name: transcripts\n    path: ./transcripts/\n"
-        "    file_pattern: '*.json'\n",
-        encoding="utf-8",
-    )
+    # The personal template has the source that makes this a landed transcript.
     landed = world.mine / "transcripts" / f"claude-code-{session}.json"
-    landed.parent.mkdir()
     landed.write_text(document(session, exchange(0), exchange(1)).model_dump_json(), "utf-8")
     findings = world.mine / "notes" / "stall.md"
     findings.write_text(

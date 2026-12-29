@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`stel revoke --target T` deletes what people have taken back, and says when it did not** (#1127, ALE-1165, theme ALE-1142; ADR-0103). Accepting a withdrawal with `stel intake` now writes a tombstone to a new `stel_share_revocations` table before it removes the row, and `stel revoke` finishes it: it builds every model that reads the landed shares, then looks for the share's ids in their tables, stored test failures and search indexes. It reports success only when it finds nothing, exits 1 otherwise, and can be run again after any interruption. With nothing due it exits 0 and builds nothing, so it can run on a schedule. `--json` prints one result under the contract of `stel build --json`, with the declared `downstream:` that may still hold a copy. It lists what a person has to look at, such as a promoted golden query, and leaves a notice for the person in `.stel/revocations/`; stel sends nothing.
+
+- **A share that was taken back can no longer be accepted again** (#1127), from its old file, as a newer copy, or as the same text under another sender's name. This is final. `stel share propose` refuses a note or session you have withdrawn, where it used to start a new hold. Accepting the same withdrawal twice now says so and exits 0, where it exited 1. **Withdrawals accepted by an earlier stel left no tombstone**: one of those shares can still land again from its old file, so delete those files. `stel orphans` no longer lists `stel_shares`.
+
 ## v0.36.0 - 2026-12-28
 
 - Fixed: several short writes to one BigQuery dataset within a few seconds could leave stel's writer claim behind, and every later write was refused until `stel writer-claim release` (#1123, ALE-1325, theme ALE-854). BigQuery limits how often one table may change and refused the claim's delete. stel now retries that refusal for up to 30 seconds, checking each time that the claim is still its own; any other error still keeps the claim. `stel writer-claim release` does the same. See [BigQuery writer claim recovery](docs/reference.md#bigquery-writer-claim-recovery).

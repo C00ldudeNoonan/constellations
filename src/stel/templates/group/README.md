@@ -8,11 +8,11 @@ group, whoever runs this project accepts it, and the group's agents can find it.
 Tell the people who will use this:
 
 - **Withdrawing a share waits for the operator.** There is no way to take text
-  back at once. The operator has to process the withdrawal file and then build
-  this project. Until both are done, the group can still read it.
+  back at once. The operator has to accept the withdrawal file and then run
+  `stel revoke`. Until both are done, the group can still read it.
 - **Delete share files by hand.** A share travels as a file with the full text in
-  it. stel cannot reach the copies in a mailbox, a chat or a downloads folder. A
-  withdrawn share can also be accepted again from its old file.
+  it. stel cannot reach the copies in a mailbox, a chat or a downloads folder.
+- **Taking a share back is final.** This project refuses it from then on.
 - **Redaction misses things.** It looks for patterns such as email addresses and
   card numbers. It does not look for passwords or API keys. Read the text.
 - **The operator vouches for the sender.** `--from` is whatever the operator
@@ -94,16 +94,18 @@ The person writes a withdrawal, and hands it over like the share:
 stel share withdraw notes/retries.md --output ../withdrawal.json
 ```
 
-The operator reviews it, accepts it and builds:
+The operator reviews it, accepts it and deletes what was built from it:
 
 ```bash
 stel intake ../withdrawal.json --from ana --target local
 stel intake ../withdrawal.json --from ana --target local --accept HASH
-stel run
+stel revoke --target local
 ```
 
-The share leaves search when that build ends. Build everything: a run with
-`--select` or `--source-filter` can leave it in the index.
+The share leaves search when `stel revoke` ends. It builds every model that reads
+the shares, looks for the share in all of them, and exits 1 if a copy is left. It
+also writes a notice to `.stel/revocations/`, which you hand to the person: stel
+sends it to nobody.
 
 ## Change the policy
 

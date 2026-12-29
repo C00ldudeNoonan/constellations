@@ -517,6 +517,18 @@ def test_withdrawing_what_was_shared_writes_a_file(project: Project, clock: Cloc
     assert "withdrawal written 2026-12-25 10:00 UTC" in project.run("status").output
 
 
+def test_a_note_that_was_taken_back_cannot_be_proposed_again(
+    project: Project, clock: Clock
+) -> None:
+    """The group would refuse it, and only after the hold (issue #1127)."""
+    _share(project, clock)
+    assert project.run("withdraw", str(project.note), "--output", str(project.out)).exit_code == 0
+    project.note.write_text(NOTE + "More.\n", encoding="utf-8")
+    again = project.propose("--accept", shown_hash(project.propose()))
+    assert again.exit_code != 0
+    assert "you have taken this back" in again.output
+
+
 def test_cancelling_an_update_says_the_first_version_is_still_out(
     project: Project, clock: Clock
 ) -> None:

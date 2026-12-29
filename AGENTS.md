@@ -110,7 +110,9 @@ changes. `uv run pytest -q -m "not e2e"` is the fast loop -- 2,683 tests in
 ~66s against ~248s for everything, serial on four cores -- and CI runs the
 whole suite regardless. `-n auto --dist loadfile` spreads either run across
 every core (the whole suite in ~90s on four); CI runs that way, and it is
-what to reach for when the fast tier is not enough. Run `uv build` for
+what to reach for when the fast tier is not enough. On `master` CI also runs
+the suite in one process (the `serial` job), which finds state one file leaves
+for another; wait for it before tagging a release (issue #1128). Run `uv build` for
 packaging or release changes. The default suite must
 not require live provider or cloud credentials; opt-in integration tests must be
 credential-gated and have deterministic unit coverage. Update `uv.lock` only

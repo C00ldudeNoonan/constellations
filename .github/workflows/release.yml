@@ -11,7 +11,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # About 7 minutes with the suite in parallel; it was 13 of 15 in one process.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -49,8 +50,10 @@ jobs:
       - name: Ty
         run: uv run ty check
 
+      # The command CI runs. CI's `serial` job is what runs the suite in one
+      # process, on every commit to master, so before a tag (issue #1128).
       - name: Pytest
-        run: uv run pytest -q
+        run: uv run pytest -q -n auto --dist loadfile
 
       - name: Build distributions
         run: uv build

@@ -49,7 +49,7 @@ jobs:
   # only, since it takes twice as long as `test`; docs/release.md says to wait
   # for it before tagging.
   serial:
-    # TEMPORARY: runs on this pull request once, to prove the fix on Linux.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

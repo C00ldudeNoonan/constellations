@@ -41,7 +41,8 @@ def conformance_driver():
 from stel_conformance.suite import *  # noqa: F403
 ```
 
-`integrations/dagster-stel/tests/driver.py` is a complete driver.
+`integrations/dagster-stel/tests/driver.py` and
+`integrations/prefect-stel/tests/driver.py` are complete drivers.
 
 ## The stub, and why it cannot drift
 

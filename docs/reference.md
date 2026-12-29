@@ -9056,7 +9056,7 @@ prints no result.
 
 An orchestrator should call `build`, which also tests, and read `metadata.outcome`
 rather than match text. [`dagster-stel`](orchestration-dagster.md) does this for
-Dagster:
+Dagster, and [`prefect-stel`](orchestration-prefect.md) for Prefect:
 
 | `outcome` | Exit | Meaning | Retry |
 |---|---|---|---|
@@ -9593,7 +9593,9 @@ a configuration error, so an orchestrator can branch on the cause; with `--json`
 the result says more than the code ([JSON results](#json-results)). For Dagster,
 the `dagster-stel` package runs a project over that contract and keys its assets
 like the dbt sources, so they line up with `dagster-dbt`: see
-[`docs/orchestration-dagster.md`](orchestration-dagster.md).
+[`docs/orchestration-dagster.md`](orchestration-dagster.md). For Prefect, the
+`prefect-stel` package does the same from a flow: see
+[`docs/orchestration-prefect.md`](orchestration-prefect.md).
 
 ## Benchmarks
 

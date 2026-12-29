@@ -10,7 +10,7 @@ the `stel` package.
 
 It must be an **environment** secret on the `pypi` environment, not a plain
 repository secret: the publish job declares `environment: name: pypi`
-(`release.yml:72`), so it resolves secrets from that environment. A token stored
+in `release.yml`, so it resolves secrets from that environment. A token stored
 only at the repository level is not visible to it.
 
 - Repository settings -> Environments -> `pypi` -> Environment secrets
@@ -177,14 +177,27 @@ contract with the same three files (`manifest.py`, `process.py`, `result.py`), a
    without a live test fails, and the operations still lacking one are listed
    explicitly rather than being invisible. That list may only shrink.
 
-6. Commit the release prep, then tag and push. The tag must match the package
-   version in `pyproject.toml` with a leading `v`:
+6. Merge the release prep to `master` and wait for every job of the `ci` run on
+   that commit, `serial` included. `serial` runs only on `master`, not on pull
+   requests, and takes about 13 minutes. It runs the suite in one process, which
+   finds a test that depends on what an earlier file left behind; the release
+   workflow runs the suite in parallel and would not (issue #1128). **Do not tag
+   a commit whose `serial` job failed or has not finished**; nothing enforces
+   this:
 
    ```bash
-   git tag v0.2.7
-   git push origin master
+   gh run list --workflow ci --branch master --limit 1
+   gh run watch <run-id> --exit-status
+   ```
+
+7. Tag that commit and push the tag. It must match the package version in
+   `pyproject.toml` with a leading `v`:
+
+   ```bash
+   git tag v0.2.7 <commit>
    git push origin v0.2.7
    ```
 
-The `release` workflow builds the distributions, publishes them to PyPI, and
+The `release` workflow repeats the audit, lint, type check and whole test suite
+(in parallel, as CI does), builds the distributions, publishes them to PyPI, and
 creates the matching GitHub Release with the built artifacts attached.

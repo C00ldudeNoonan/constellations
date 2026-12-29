@@ -35,36 +35,46 @@ def _restore_stel_logging() -> Iterator[None]:
 
     Restoring here rather than in each offending test, because the next such
     test would reintroduce it and the failure surfaces far from its cause.
+
+    The state restored is the one from before any test ran, and it is restored
+    before each test as well as after. pytest sets up module- and session-scoped
+    fixtures before this one, so a snapshot taken here would save what such a
+    fixture changed and keep it for the rest of the process (issue #1128).
     """
-    logger = logging.getLogger("stel")
-    handlers = list(logger.handlers)
-    level, propagate = logger.level, logger.propagate
-    # `logging_setup` remembers its own handlers as attributes on the logger so
-    # each configure call can replace rather than stack; restoring the handler
-    # list without them would leave the policy helper believing a channel is
-    # still installed (issue #590).
-    channels = {
-        name: getattr(logger, name, None) for name in _STEL_CHANNEL_ATTRS
-    }
+    _reset_stel_logging()
     try:
         yield
     finally:
-        for handler in logger.handlers:
-            if handler not in handlers:
-                handler.close()
-        logger.handlers[:] = handlers
-        logger.setLevel(level)
-        logger.propagate = propagate
-        for name, handler in channels.items():
-            setattr(logger, name, handler)
+        _reset_stel_logging()
 
 
+# `logging_setup` remembers its own handlers as attributes on the logger so each
+# configure call can replace rather than stack; restoring the handler list
+# without them would leave the policy helper believing a channel is still
+# installed (issue #590).
 _STEL_CHANNEL_ATTRS = (
     "_stel_verbose_handler",
     "_stel_diagnostics_handler",
     "_stel_fallback_handler",
     "_stel_provider_diagnostics_handler",
 )
+
+# Read when pytest imports this file, which is before any fixture can run.
+_STEL_LOGGER = logging.getLogger("stel")
+_STEL_HANDLERS = tuple(_STEL_LOGGER.handlers)
+_STEL_LEVEL, _STEL_PROPAGATE = _STEL_LOGGER.level, _STEL_LOGGER.propagate
+_STEL_CHANNELS = {name: getattr(_STEL_LOGGER, name, None) for name in _STEL_CHANNEL_ATTRS}
+
+
+def _reset_stel_logging() -> None:
+    for handler in _STEL_LOGGER.handlers:
+        if handler not in _STEL_HANDLERS:
+            handler.close()
+    _STEL_LOGGER.handlers[:] = _STEL_HANDLERS
+    _STEL_LOGGER.setLevel(_STEL_LEVEL)
+    _STEL_LOGGER.propagate = _STEL_PROPAGATE
+    for name, handler in _STEL_CHANNELS.items():
+        setattr(_STEL_LOGGER, name, handler)
 
 
 @pytest.fixture(autouse=True)

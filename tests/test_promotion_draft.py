@@ -380,7 +380,7 @@ def test_the_symlink_walk_checks_every_path_component(tmp_path, monkeypatch) -> 
     on Windows too -- the real-symlink tests below skip there, and this guard
     is worth checking on the machine it is written on."""
     from stel.cli_services.context import ConfigClickError
-    from stel.cli_services.promote import _writable_output
+    from stel.cli_services.promote import writable_output
 
     project = tmp_path / "project"
     (project / "golden_sets").mkdir(parents=True)
@@ -389,16 +389,20 @@ def test_the_symlink_walk_checks_every_path_component(tmp_path, monkeypatch) -> 
     monkeypatch.setattr(promote, "is_link", lambda path: path == linked)
 
     with pytest.raises(ConfigClickError, match="symlink"):
-        _writable_output(Path("golden_sets/search.yml"), project)
+        writable_output(
+        Path("golden_sets/search.yml"), project, what="A golden set"
+    )
 
 
 def test_the_symlink_walk_terminates_on_an_ordinary_path(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    from stel.cli_services.promote import _writable_output
+    from stel.cli_services.promote import writable_output
 
     project = tmp_path / "project"
     (project / "golden_sets").mkdir(parents=True)
 
-    resolved = _writable_output(Path("golden_sets/search.yml"), project)
+    resolved = writable_output(
+        Path("golden_sets/search.yml"), project, what="A golden set"
+    )
 
     assert resolved == (project / "golden_sets" / "search.yml").resolve()
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `stel suggest opportunities` proposes sources and processing from searches that found nothing (#1129, ALE-1164, theme ALE-1142; ADR-0105). It reads the MCP query log, needs no model, and drafts a ranked `opportunity_report/v1` file: each proposal has its counts, at least two explanations, alternatives including doing nothing, and a review date. It changes nothing and files nothing. A question appears only when at least 3 different people had it come back empty, and the report never says whether anything was left out; in a personal project, or with `--personal`, it shows your own signals and is marked personal. Query text is left out unless you pass `--include-query-text` with `--output`, and is never printed. Signals from shared sessions are not read yet. See [Suggesting context improvements](docs/reference.md#searches-that-found-nothing).
+
 ## v0.36.0 - 2026-12-28
 
 - Fixed: several short writes to one BigQuery dataset within a few seconds could leave stel's writer claim behind, and every later write was refused until `stel writer-claim release` (#1123, ALE-1325, theme ALE-854). BigQuery limits how often one table may change and refused the claim's delete. stel now retries that refusal for up to 30 seconds, checking each time that the claim is still its own; any other error still keeps the claim. `stel writer-claim release` does the same. See [BigQuery writer claim recovery](docs/reference.md#bigquery-writer-claim-recovery).

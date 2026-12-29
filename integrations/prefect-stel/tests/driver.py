@@ -130,11 +130,22 @@ def _run_and_log(run_id: UUID) -> tuple[FlowRun, str]:
 
 def flow_run_events(run_id: UUID) -> list[dict[str, Any]]:
     """What the server stored about one run, oldest first."""
-    # Events are sent in order. When this one can be read, so can the others.
+    # Events are stored in the order they were sent, so when this one is there, so
+    # are the others. It has to be found by the same query as they are: on SQLite
+    # Prefect commits a batch of events before what they are related to, and between
+    # the two an event can be found by its name and not by its flow run.
+    flow_run = f"prefect.flow-run.{run_id}"
     last = f"prefect-stel.tests.{uuid4()}"
-    emit_event(event=last, resource={"prefect.resource.id": "prefect-stel.tests"})
-    _once(lambda: _read_events({"event": {"name": [last]}}), bool)
-    return _read_events({"related": {"id": [f"prefect.flow-run.{run_id}"]}})
+    emit_event(
+        event=last,
+        resource={"prefect.resource.id": "prefect-stel.tests"},
+        related=[{"prefect.resource.id": flow_run, "prefect.resource.role": "flow-run"}],
+    )
+    events = _once(
+        lambda: _read_events({"related": {"id": [flow_run]}}),
+        lambda found: any(event["event"] == last for event in found),
+    )
+    return [event for event in events if event["event"] != last]
 
 
 def _once(read: Callable[[], _T], settled: Callable[[_T], bool]) -> _T:

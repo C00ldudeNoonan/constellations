@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import driver
 import prefect
 import pytest
 from deployed import refresh_board
@@ -96,6 +97,27 @@ def test_an_asset_is_reported_with_its_inputs_and_what_stel_said(world: World) -
     assert inputs == ["stel://shop/notes"]
     assert totals["payload"]["stel/relation"] == "db.main.totals"
     assert totals["payload"]["stel/rows_written"] == 2
+
+
+def test_the_driver_waits_for_events_that_are_not_yet_tied_to_their_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1126: in CI a refresh that ran was not seen. Prefect stores a batch of
+    events, and only then the runs they are related to."""
+    sent: list[str] = []
+    reads: list[dict[str, Any]] = []
+
+    def read(which: dict[str, Any]) -> list[dict[str, Any]]:
+        reads.append(which)
+        if "related" not in which:
+            return [{"event": sent[0]}]
+        tied = [{"event": "early"}, {"event": "late"}, {"event": sent[0]}]
+        return tied if len(reads) > 2 else tied[:1]
+
+    monkeypatch.setattr(driver, "emit_event", lambda event, **_: sent.append(event))
+    monkeypatch.setattr(driver, "_read_events", read)
+
+    assert driver.flow_run_events(uuid4()) == [{"event": "early"}, {"event": "late"}]
 
 
 def test_a_long_description_is_cut_to_what_prefect_accepts(world: World, tmp_path: Path) -> None:

@@ -6,6 +6,8 @@
 
 - **A share that was taken back can no longer be accepted again** (#1127), from its old file, as a newer copy, or as the same text under another sender's name. This is final. `stel share propose` refuses a note or session you have withdrawn, where it used to start a new hold. Accepting the same withdrawal twice now says so and exits 0, where it exited 1. **Withdrawals accepted by an earlier stel left no tombstone**: one of those shares can still land again from its old file, so delete those files. `stel orphans` no longer lists `stel_shares`.
 
+- Tests and workflows only; the package does not change (#1128, ALE-1343, theme ALE-854). The release workflow for 0.36.0 failed on 14 tests that pass in CI: a module-scoped test fixture ran `stel build -v`, and the logging it configured was kept for every later test in the same process. Logging is now reset around every test. The release workflow runs the suite in parallel, as CI does, and a new `serial` CI job runs it in one process on every commit to `master`.
+
 ## v0.36.0 - 2026-12-28
 
 - Fixed: several short writes to one BigQuery dataset within a few seconds could leave stel's writer claim behind, and every later write was refused until `stel writer-claim release` (#1123, ALE-1325, theme ALE-854). BigQuery limits how often one table may change and refused the claim's delete. stel now retries that refusal for up to 30 seconds, checking each time that the claim is still its own; any other error still keeps the claim. `stel writer-claim release` does the same. See [BigQuery writer claim recovery](docs/reference.md#bigquery-writer-claim-recovery).

@@ -43,6 +43,28 @@ jobs:
           path: target/ci/junit.xml
           retention-days: 30
 
+  # The whole suite in one process, in file order. State one file leaves behind
+  # reaches every later file here, where a parallel run usually hides it: 14
+  # tests failed only in the release workflow that way (issue #1128). On master
+  # only, since it takes twice as long as `test`; docs/release.md says to wait
+  # for it before tagging.
+  serial:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: latest
+      - name: Set up Python
+        run: uv python install 3.12
+      - name: Sync dependencies
+        run: uv sync --all-extras --dev --locked
+      - name: Pytest in one process
+        run: uv run pytest -q
+
   # The orchestrator integrations (ADR-0096). Each is its own distribution with
   # its own lock file, and none depends on stel: stel is synced here only so
   # that the conformance cases marked R have a real one to run.

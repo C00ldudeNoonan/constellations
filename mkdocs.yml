@@ -105,6 +105,7 @@ nav:
       - Upgrade a pre-rename warehouse: reference/upgrading-a-warehouse-built-before-the-rename.md
       - Compose with dbt: reference/composing-with-dbt.md
       - Orchestrate with Dagster: orchestration-dagster.md
+      - Orchestrate with Prefect: orchestration-prefect.md
       - Serve context over MCP: mcp.md
       - Run a vLLM server: vllm.md
       - Share a note with a group: reference/share-a-note-with-a-group.md

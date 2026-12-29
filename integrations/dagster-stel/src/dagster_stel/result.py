@@ -1,7 +1,7 @@
 """stel's side of the command contract (ADR-0096): the command line an
 integration may run, and how to read the one JSON document stel prints.
 
-Nothing here imports Dagster or stel. The rules for when to retry are stel's:
+Nothing here imports an orchestrator or stel. The rules for when to retry are stel's:
 this module reads `outcome` and `error.retryable` and matches no text.
 """
 

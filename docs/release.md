@@ -44,16 +44,18 @@ it — which is precisely the person this redirect is for.
 
 ## The orchestrator integrations
 
-`integrations/dagster-stel/` is its own distribution, `dagster-stel`, with its
-own version, `pyproject.toml` and lock file (ADR-0096). It does not depend on
-`stel`, so it is not released with it: the tag `v*` and the `release` workflow
-build and publish `stel` only. CI's `integrations` job lints, type-checks,
-audits, tests and builds it on every pull request.
+`integrations/dagster-stel/` and `integrations/prefect-stel/` are distributions of
+their own, `dagster-stel` and `prefect-stel`, each with its own version,
+`pyproject.toml` and lock file (ADR-0096). Neither depends on `stel`, so neither
+is released with it: the tag `v*` and the `release` workflow build and publish
+`stel` only. CI's `integrations` job lints, type-checks, audits, tests and builds
+each of them on every pull request.
 
-It has not been published. **Before the first publish, a person has to create
-the `dagster-stel` project's publisher on PyPI**, as a trusted publisher or a
-token scoped to `dagster-stel` (the `stel` token cannot publish it). Until a
-workflow exists for it, a release is by hand:
+Neither has been published. **Before the first publish of each, a person has to
+create that project's publisher on PyPI**, as a trusted publisher or a token
+scoped to that one project (the `stel` token cannot publish either). Until a
+workflow exists for them, a release is by hand. The steps are the same for both;
+write `prefect` for `dagster` below to release the other:
 
 1. Check that the range it states still holds: `SUPPORTED_SCHEMA_VERSIONS` in
    `src/dagster_stel/result.py` against `RUN_RESULTS_SCHEMA_VERSION` in stel,
@@ -79,7 +81,9 @@ workflow exists for it, a release is by hand:
 A change to a result or to the manifest that an integration reads is a change to
 the contract: raise the payload's `schema_version` or the `manifest_version` in
 stel, update the recordings (`tests/test_conformance_recordings.py`), and widen
-the integration's supported set in the same pull request.
+the supported set in both integrations in the same pull request. They read the
+contract with the same three files (`manifest.py`, `process.py`, `result.py`), and
+`tests/test_integration_copies.py` fails when the copies differ.
 
 ## Cut a release
 

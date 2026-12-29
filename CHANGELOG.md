@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`prefect-stel`, a Prefect integration** (#1126, ALE-1270, theme ALE-1142; ADR-0096), in `integrations/prefect-stel/`. It is a separate distribution that does not depend on stel: `build_stel`, called from a flow, starts `stel build --json` as a command and reads the result. It reports each model whose `data_version` is new as an asset, retries only when stel says `busy` or `retryable`, refuses an approval on a run that a schedule or an automation started, and stops the whole process tree when a run is cancelled. Each declared `downstream:` name maps to a deployment or a function, which is run when stel says it is ready and its inputs differ from its last successful refresh. **Not on PyPI yet, and not yet run in a deployed Prefect.** It passes the same conformance cases as `dagster-stel`, so ADR-0096 no longer calls the command contract provisional. Nothing in the `stel` package changes. See [Orchestrate stel with Prefect](docs/orchestration-prefect.md).
+
 ## v0.36.0 - 2026-12-28
 
 - Fixed: several short writes to one BigQuery dataset within a few seconds could leave stel's writer claim behind, and every later write was refused until `stel writer-claim release` (#1123, ALE-1325, theme ALE-854). BigQuery limits how often one table may change and refused the claim's delete. stel now retries that refusal for up to 30 seconds, checking each time that the claim is still its own; any other error still keeps the claim. `stel writer-claim release` does the same. See [BigQuery writer claim recovery](docs/reference.md#bigquery-writer-claim-recovery).

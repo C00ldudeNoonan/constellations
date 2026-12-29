@@ -1,6 +1,6 @@
 # ADR-0096: stel reports what happened, the orchestrator decides when, and Dagster and Prefect are thin clients of one command contract
 
-- **Status:** accepted; the command contract stays provisional until both integrations pass the conformance test
+- **Status:** accepted; both integrations pass the conformance test, so the command contract is no longer provisional (see [Amendments](#amendments))
 - **Date:** 2026-12-24
 - **Prompted by:** #1089 (ALE-1161, theme ALE-1142); builds on
   [ADR-0015](0015-a-sync-watermark-needs-two-independent-signals.md),
@@ -466,3 +466,45 @@ neither.
 **Not verified:** any integration code; BigQuery, MotherDuck or Snowflake; Linux
 or macOS signals; that Dagster accepts a second set of asset events from a
 retried step (case 4 tests it).
+
+## Amendments
+
+- **#1126 (ALE-1270), 2026-12-29: the contract is no longer provisional.**
+  `dagster-stel` and `prefect-stel` run the same cases from
+  `integrations/conformance/`, unchanged for the second client, and both pass
+  every case that is there: 1 to 13 and 15 to 20, with the ones marked **R** also
+  against real stel on DuckDB. Two are not there. Case 21 waits for ALE-1165.
+  Case 14, two builds at once, is for the orchestrator's own limit, which the
+  suite's driver does not start two builds to test; what stel answers, `busy`, is
+  cases 8 and 9. Nothing in the commands, the result or the outcomes had to change
+  for Prefect.
+
+  What did not hold as written above is on the Prefect side of the line:
+
+  - **One variable for each downstream is not enough.** Reporting a model only when
+    its `data_version` differs from the last one reported needs that last one, and
+    Prefect has no latest materialization to ask for. `prefect-stel` keeps one more
+    variable for each model. A list of them all in one variable could outgrow its
+    5,000 characters.
+  - **The concurrency limit covers the refreshes too.** In Dagster a refresh is a
+    run of its own, and the sensor sees that one is under way. Here the flow that
+    builds also refreshes, so a second build let in between the two would start
+    the same refresh again. Waiting for the limit has an end, because the
+    documentation still does not say that a crashed run gives its slot back.
+  - **There is no "observed, and unchanged".** An unchanged model is not reported
+    at all.
+  - **A downstream maps to a deployment or to a function.** A deployment needs
+    something to run it, which is a lot to ask of a one-line refresh.
+  - **An approval on an unattended run** is refused where Prefect can tell: a run
+    from a schedule or an automation, a flow under one, and a flow run being tried
+    again. A script that starts a deployment looks like a person.
+
+  The two packages read the contract with the same three files, copied: decision 3
+  gives them no common dependency, and a third distribution to hold 600 lines
+  would be one more to release. A test in stel's own suite fails when the copies
+  differ.
+
+  Seen with Prefect 3.9.9 on Windows: cancelling a deployment's run through
+  Prefect's own runner raised in the flow's main thread, stel got one Ctrl+Break,
+  nothing was left running, and the run ended `Cancelled`. Neither package has
+  run in a deployed orchestrator, on Prefect Cloud, or against a cloud warehouse.

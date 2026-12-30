@@ -1,6 +1,6 @@
 # ADR-0106: A withdrawn share is left out of every read until the revoke ends
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-30
 - **Prompted by:** #1127 (ALE-1165, theme ALE-1142); the alternative that
   [ADR-0103](0103-a-revoke-leaves-a-tombstone-and-is-finished-only-when-nothing-is-found.md)

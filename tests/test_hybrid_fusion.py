@@ -20,6 +20,7 @@ from stel.config.model import (
 )
 from stel.retrieval.base import DistanceMetric, RetrievalPredicate
 from stel.search import SearchRequest, _execute_query, _ScoredRow
+from stel.sharing.hidden import NOTHING_WITHDRAWN
 from stel.timing import PhaseTimings
 
 Leg = Sequence[tuple[str, str | None]]  # (chunk_id, document_id), best first
@@ -94,6 +95,7 @@ def _hybrid(store: _LegStore, *, document_id_field: str | None) -> list[_ScoredR
         80,
         ("chunk_id", "document_id"),
         PhaseTimings(),
+        NOTHING_WITHDRAWN,
     )
 
 

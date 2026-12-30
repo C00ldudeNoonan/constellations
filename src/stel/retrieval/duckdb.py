@@ -1196,6 +1196,10 @@ def _compile_predicates(predicates: Sequence[RetrievalPredicate]) -> str | None:
             assert isinstance(predicate.value, tuple)
             values = ", ".join(_sql_literal(item) for item in predicate.value)
             clauses.append(f"{field} IN ({values})")
+        elif predicate.operator == RetrievalPredicateOperator.NOT_IN:
+            assert isinstance(predicate.value, tuple)
+            values = ", ".join(_sql_literal(item) for item in predicate.value)
+            clauses.append(f"({field} IS NULL OR {field} NOT IN ({values}))")
         elif predicate.operator == RetrievalPredicateOperator.ARRAY_CONTAINS_ANY:
             assert isinstance(predicate.value, tuple)
             values = ", ".join(_sql_literal(item) for item in predicate.value)

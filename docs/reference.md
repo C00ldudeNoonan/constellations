@@ -8497,7 +8497,7 @@ note has changed or gone since.
 
 **`stel share withdraw NOTE`** cancels a proposal. If a file was already
 written, add `--output FILE` to write a withdrawal for the group. The group
-keeps its copy until they process it and run [`stel revoke`](#delete-what-was-taken-back).
+can find it until they accept that, and keeps a copy until they run [`stel revoke`](#delete-what-was-taken-back).
 `NOTE` can also be the id that `status` shows. Taking a share back is final: the
 group refuses it from then on, and `propose` refuses that note. To share what you
 know now, write a new note.
@@ -8798,8 +8798,8 @@ review shows as `On hold`. Accepting the same file twice changes nothing.
 
 **A withdrawal file** goes through the same two steps. It removes the row only if
 the person named by `--from` owns it. There is nothing to approve, so process it
-soon, and then run [`stel revoke`](#delete-what-was-taken-back): the text can be
-found until that ends. A withdrawal for a share that never landed is refused:
+soon: the text can be found until you accept it. Then run
+[`stel revoke`](#delete-what-was-taken-back), which deletes it. A withdrawal for a share that never landed is refused:
 delete the share's own file.
 
 **A session** arrives as a `share_submission/v3`, and the review has a `Session:`
@@ -8860,8 +8860,23 @@ schedule. For each share taken back it:
 the notice cannot be written, it exits 1 and the share stays due. If it is stopped,
 run it again. Shares of other people are not touched.
 
-**Until it ends, the text can still be found.** Accepting the withdrawal does not
-hide it from search.
+**Search leaves it out before that**, from the moment the withdrawal is accepted.
+So do `stel eval` and every tool of the [MCP server](mcp-reference.md#a-share-that-was-taken-back):
+a server that is already running stops returning it within 5 seconds.
+
+- **A summary built from the share is left out too**, whole, until `stel revoke`
+  ends. Nothing in it says which part came from the share. If `stel revoke` keeps
+  failing, it stays out.
+- A share that only names this one as a source is still found.
+- **If the record of withdrawals cannot be read, every search of the project is
+  refused.** The error names `stel_share_revocations`.
+- **`stel show`, `stel ui`, `stel concept-cloud`, `stel graph-export` and SQL still
+  show the text**, and so does whatever else reads the tables. Only the revoke
+  removes it there.
+- If your search index is in the DuckDB warehouse file, a running `stel mcp serve`
+  holds that file and `stel intake` is refused. Stop the server first.
+- A dbt build that runs stel models does not check what it makes against the
+  record, as `stel run` and `stel build` do. Run `stel revoke` first.
 
 **What a person has to look at** is listed and not undone:
 
@@ -8929,8 +8944,8 @@ against the policy, and a governed search index over what is left.
 
 **Before anyone shares, tell them this:**
 
-- **Withdrawing waits for the operator.** The text stays readable until they
-  accept the withdrawal file and `stel revoke` ends.
+- **Withdrawing waits for the operator.** The text can be found until they accept
+  the withdrawal file, and is deleted when `stel revoke` ends.
 - **Submission files must be deleted by hand.** Each one holds the full text, and
   stel cannot reach the copies.
 - **Redaction misses things.** Someone has to read the text.
@@ -8962,7 +8977,7 @@ the policy has stopped allowing.
 | `sharing.yml` is missing or not valid | Nothing is published, and the run warns. It does not fail, because that would leave the old index in use |
 | `redact` names a new type | It is applied to shares accepted under an older policy too, which needs the `pii` extra. A share it cannot run on is left out |
 | A new `hold` | Nothing. Accepting a share released its hold |
-| A withdrawal was accepted | The share leaves the index. Use [`stel revoke`](#delete-what-was-taken-back), which also checks |
+| A withdrawal was accepted | Search already leaves the share out. The run deletes it from the index. Use [`stel revoke`](#delete-what-was-taken-back), which also checks |
 
 A run with `--select` or `--source-filter` may not do any of this.
 

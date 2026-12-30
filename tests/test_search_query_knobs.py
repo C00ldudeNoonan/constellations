@@ -16,6 +16,7 @@ import pyarrow as pa
 
 from stel.config.model import ModelConfig
 from stel.search import SearchMode, SearchRequest, _execute_query
+from stel.sharing.hidden import NOTHING_WITHDRAWN
 from stel.timing import PhaseTimings
 
 
@@ -72,6 +73,7 @@ def _run(model: ModelConfig, mode: SearchMode) -> list[dict[str, Any]]:
         5,
         ("chunk_id", "text"),
         PhaseTimings(),
+        NOTHING_WITHDRAWN,
     )
     assert rows, "an empty result would make the call assertions vacuous"
     return store.vector_calls

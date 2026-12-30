@@ -391,6 +391,7 @@ def _take_back(
             submitted_content_hash=None if row is None else row.submitted_content_hash,
             content_hash=None if row is None else row.content_hash,
             traced_ids=() if known is None else known.traced_ids,
+            mixed_ids=() if known is None else known.mixed_ids,
             rows_found="{}" if known is None else known.rows_found,
             revoked_at=now,
             revoked_by=revoked_by,
@@ -399,7 +400,7 @@ def _take_back(
         )
         found = shares.get(share_id)
         tombstones.append(
-            tombstone if found is None else tombstone.with_trace(found.ids, found.rows)
+            tombstone if found is None else tombstone.with_trace(found)
         )
     write_revocations(adapter, tombstones)
     for share_id in landed:

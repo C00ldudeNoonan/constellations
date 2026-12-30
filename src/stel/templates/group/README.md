@@ -8,8 +8,8 @@ group, whoever runs this project accepts it, and the group's agents can find it.
 Tell the people who will use this:
 
 - **Withdrawing a share waits for the operator.** There is no way to take text
-  back at once. The operator has to accept the withdrawal file and then run
-  `stel revoke`. Until both are done, the group can still read it.
+  back at once. The group's agents can find it until the operator accepts the
+  withdrawal file. It is deleted when the operator then runs `stel revoke`.
 - **Delete share files by hand.** A share travels as a file with the full text in
   it. stel cannot reach the copies in a mailbox, a chat or a downloads folder.
 - **Taking a share back is final.** This project refuses it from then on.
@@ -102,8 +102,12 @@ stel intake ../withdrawal.json --from ana --target local --accept HASH
 stel revoke --target local
 ```
 
-The share leaves search when `stel revoke` ends. It builds every model that reads
-the shares, looks for the share in all of them, and exits 1 if a copy is left. It
+Search and the MCP server stop returning the share when the withdrawal is
+accepted, and a server that is already running within 5 seconds. A summary built
+from it is left out too, until `stel revoke` ends.
+
+`stel revoke` does the deleting. It builds every model that reads the shares,
+looks for the share in all of them, and exits 1 if a copy is left. It
 also writes a notice to `.stel/revocations/`, which you hand to the person: stel
 sends it to nobody.
 

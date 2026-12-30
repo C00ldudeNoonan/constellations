@@ -39,6 +39,7 @@ from .profile import (
     ProfileError,
     ResolvedEmbeddingOptions,
     ResolvedProfile,
+    apply_source_path_overrides,
     resolve_profile,
 )
 from .providers import ProviderError
@@ -59,6 +60,8 @@ from .retrieval.coordination import STATUS_DEGRADED, QueryLease, ServingCoordina
 from .retrieval.group_pins import GroupPinRequest, pin_group
 from .retrieval.group_routing import partition_may_match
 from .retrieval.query_pins import SessionQueryPins
+from .sharing.hidden import NOTHING_WITHDRAWN, UNREADABLE, Withdrawn, WithdrawnList
+from .sharing.reach import reach_of
 from .timing import PhaseTimings
 
 log = logging.getLogger(__name__)
@@ -326,6 +329,9 @@ class _ResolvedProject:
     models: tuple[ModelConfig, ...]
     models_by_name: Mapping[str, ModelConfig]
     profile: ResolvedProfile
+    # Whether any model is built from landed shares. Only then can something have
+    # been taken back, so no other project ever asks (ADR-0106).
+    takes_shares: bool
 
 
 # How long `SearchSession.close()` waits for operations still holding the
@@ -421,6 +427,30 @@ class SearchSession:
         # does not construct a throwaway adapter per call to ask again.
         self._warehouse_holdable: bool | None = None
         self._query_pins: SessionQueryPins | None = None
+        self._withdrawn = WithdrawnList(lambda: self.warehouse(None))
+
+    def withdrawn(self, timings: PhaseTimings | None) -> Withdrawn:
+        """What people took back and is not deleted yet (ADR-0106).
+
+        Every row this session hands to a reader is checked against it: index
+        rows in `_execute_query`, table rows in `WarehouseContextRepository`. Ask
+        before reading them, never after: `stel revoke` could finish in between
+        and empty the list while the rows are the old ones.
+
+        Read as the operator, whoever asks: a caller's own identity may not be
+        able to see the tombstones, and that must not look like there are none.
+        Refuses when they cannot be read, and never says how many there are.
+        """
+        if not self.resolve(timings).takes_shares:
+            return NOTHING_WITHDRAWN
+        with timings.phase("withdrawn") if timings is not None else nullcontext():
+            try:
+                return self._withdrawn.current()
+            except Exception as error:  # a driver's own text can quote a row
+                log.warning(
+                    "could not read the record of withdrawn shares [%s]", type(error).__name__
+                )
+                raise SearchError(UNREADABLE) from None
 
     @contextmanager
     def query_lease(
@@ -466,6 +496,9 @@ class SearchSession:
                     models=tuple(models),
                     models_by_name={item.name: item for item in models},
                     profile=resolved,
+                    takes_shares=bool(
+                        reach_of(apply_source_path_overrides(sources, resolved), models).models
+                    ),
                 )
             return self._resolved
 
@@ -894,6 +927,7 @@ def _search_group(
             ),
             member.config_fingerprint,
         ))
+    withdrawn = session.withdrawn(timings)
     try:
         with session.warehouse(timings) as adapter:
             ensuring = session.needs_schema_ensure()
@@ -911,7 +945,7 @@ def _search_group(
                     members[index].model: _member_outcome(
                         session, replace(request, model=members[index].model, vector=vector),
                         policy_filters=policy_filters, timings=timings,
-                        pinned=(coordinator, leases[index]),
+                        pinned=(coordinator, leases[index], withdrawn),
                     )
                     for index in selected
                 }
@@ -944,7 +978,7 @@ def _member_outcome(
     *,
     policy_filters: Sequence[SearchFilter],
     timings: PhaseTimings,
-    pinned: tuple[ServingCoordinator, QueryLease],
+    pinned: tuple[ServingCoordinator, QueryLease, Withdrawn],
 ) -> SearchOutcome:
     """One group member's ranking, deep enough to hold `request.limit` documents.
 
@@ -984,7 +1018,7 @@ def _search(
     policy_filters: Sequence[SearchFilter],
     timings: PhaseTimings,
     started: float,
-    pinned: tuple[ServingCoordinator, QueryLease] | None = None,
+    pinned: tuple[ServingCoordinator, QueryLease, Withdrawn] | None = None,
 ) -> SearchOutcome:
     context = session.resolve(timings)
     project_config = context.project_config
@@ -1071,6 +1105,7 @@ def _search(
         descriptor=state_descriptor.legacy_descriptor(),
     )
     candidate_limit = request.candidate_limit or min(max(request.limit * 4, 50), 1000)
+    withdrawn = session.withdrawn(timings) if pinned is None else pinned[2]
 
     try:
         warehouse = session.warehouse(timings) if pinned is None else nullcontext(None)
@@ -1085,7 +1120,7 @@ def _search(
                     coordinator, state_scope, legacy_scope=legacy_state_scope, timings=timings
                 )
             else:
-                coordinator, group_lease = pinned
+                coordinator, group_lease, _ = pinned
                 if group_lease.scope != state_scope:
                     raise SearchError("The group pin does not match the member's serving scope")
                 query_lease = nullcontext(group_lease)
@@ -1141,6 +1176,7 @@ def _search(
                         candidate_limit,
                         included_fields,
                         timings,
+                        withdrawn,
                     )
                 with timings.phase("lease"):
                     coordinator.validate_query(lease)
@@ -1529,28 +1565,42 @@ def _execute_query(
     candidate_limit: int,
     included_fields: Sequence[str],
     timings: PhaseTimings,
+    withdrawn: Withdrawn,
 ) -> list[_ScoredRow]:
+    """The only place that reads rows out of a search index for a reader, so the
+    one where what was taken back is left out, before anything is ranked."""
     search_config = model.search
     assert search_config is not None
+
+    def visible(fetch: Callable[[Sequence[RetrievalPredicate]], pa.Table]) -> list[_RankedRow]:
+        return _visible_rows(
+            fetch,
+            predicates=predicates,
+            limit=candidate_limit,
+            id_field=search_config.id_field,
+            document_id_field=search_config.document_id_field,
+            withdrawn=withdrawn,
+        )
+
     vector_rows: list[_ScoredRow] = []
     if request.mode in {SearchMode.VECTOR, SearchMode.HYBRID}:
-        assert vector is not None and search_config.vector is not None
+        vector_config = search_config.vector
+        assert vector is not None and vector_config is not None
         with timings.phase("vector_search"):
-            table = store.vector_search(
-                collection,
-                vector,
-                vector_field=search_config.vector.field,
-                metric=search_config.vector.metric,
-                limit=candidate_limit,
-                columns=included_fields,
-                predicates=predicates,
-                refine_factor=search_config.vector.refine_factor,
-                nprobes=search_config.vector.nprobes,
+            rows = visible(
+                lambda wanted: store.vector_search(
+                    collection,
+                    vector,
+                    vector_field=vector_config.field,
+                    metric=vector_config.metric,
+                    limit=candidate_limit,
+                    columns=included_fields,
+                    predicates=wanted,
+                    refine_factor=vector_config.refine_factor,
+                    nprobes=vector_config.nprobes,
+                )
             )
-        vector_rows = _score_single(
-            _rank_table(table, search_config.id_field),
-            label="vector",
-        )
+        vector_rows = _score_single(rows, label="vector")
 
     text_rows: list[_ScoredRow] = []
     if request.mode in {SearchMode.TEXT, SearchMode.HYBRID}:
@@ -1558,18 +1608,17 @@ def _execute_query(
         by_field: dict[str, list[_ScoredRow]] = {}
         for field in search_config.full_text.fields:
             with timings.phase("text_search"):
-                table = store.text_search(
-                    collection,
-                    request.query,
-                    text_field=field,
-                    limit=candidate_limit,
-                    columns=included_fields,
-                    predicates=predicates,
+                rows = visible(
+                    lambda wanted, field=field: store.text_search(
+                        collection,
+                        request.query,
+                        text_field=field,
+                        limit=candidate_limit,
+                        columns=included_fields,
+                        predicates=wanted,
+                    )
                 )
-            by_field[f"text:{field}"] = _score_single(
-                _rank_table(table, search_config.id_field),
-                label=f"text:{field}",
-            )
+            by_field[f"text:{field}"] = _score_single(rows, label=f"text:{field}")
         text_rows = (
             next(iter(by_field.values()))
             if len(by_field) == 1
@@ -1585,6 +1634,46 @@ def _execute_query(
         if search_config.document_id_field is None:
             return _rrf(legs)
         return _rrf_by_document(legs, document_id_field=search_config.document_id_field)
+
+
+def _visible_rows(
+    fetch: Callable[[Sequence[RetrievalPredicate]], pa.Table],
+    *,
+    predicates: Sequence[RetrievalPredicate],
+    limit: int,
+    id_field: str,
+    document_id_field: str | None,
+    withdrawn: Withdrawn,
+) -> list[_RankedRow]:
+    """The best `limit` rows that nobody took back.
+
+    A full page with a hidden row in it is asked for again without the documents
+    and records just seen, so a hidden hit never makes the answer shorter. Each
+    round names at least one more of them, so this ends; a store that returned one
+    it was told to leave out ends it too, with that row still dropped.
+    """
+    left_out: dict[str, set[str]] = {}
+    while True:
+        exclusions = tuple(
+            RetrievalPredicate(name, RetrievalPredicateOperator.NOT_IN, tuple(sorted(ids)))
+            for name, ids in left_out.items()
+        )
+        table = fetch((*predicates, *exclusions))
+        rows: list[_RankedRow] = []
+        found = False
+        for row in _rank_table(table, id_field):
+            if not withdrawn.hides(row.values):
+                rows.append(row)
+                continue
+            name, value = id_field, row.record_id
+            document_id = None if document_id_field is None else row.values.get(document_id_field)
+            if document_id_field is not None and document_id in withdrawn.ids:
+                name, value = document_id_field, document_id
+            known = left_out.setdefault(name, set())
+            found = found or value not in known
+            known.add(value)
+        if not found or table.num_rows < limit:
+            return rows
 
 
 def _rank_table(table: pa.Table, id_field: str) -> list[_RankedRow]:

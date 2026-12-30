@@ -5107,7 +5107,9 @@ def intake(
         "landed": "\nLanded. It becomes visible when the group's next build succeeds.\nDelete "
         "the file: it is a copy of the text, and a withdrawal cannot reach it.",
         "removed": "\nRemoved from `stel_shares`, and blocked: the same share cannot be accepted "
-        "again.\nIt can still be found until everything built from it is deleted. Do that now:\n"
+        "again.\nSearch no longer returns it. A server that is already running stops within 5 "
+        "seconds.\nIts text is still in the warehouse until everything built from it is "
+        "deleted. Do that now:\n"
         f"  stel revoke --target {report.target}\nDelete the submission file too.",
     }
     click.echo(done[review.outcome])

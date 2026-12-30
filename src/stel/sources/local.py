@@ -560,18 +560,10 @@ class LocalDocumentSource(DocumentSource):
 
     def scan(self, source: SourceConfig, project_dir: Path) -> SourceScan:
         source_dir = _source_dir(source, project_dir)
-        if not source_dir.exists():
-            return SourceScan(
-                exists=False,
-                file_count=0,
-                newest_epoch=None,
-                newest_name=None,
-                message=f"source path does not exist: {source_dir}",
-            )
+        _require_root(source, source_dir)
         files = _matched_files(source, source_dir, include_hash=False)
         if not files:
             return SourceScan(
-                exists=True,
                 file_count=0,
                 newest_epoch=None,
                 newest_name=None,
@@ -579,7 +571,6 @@ class LocalDocumentSource(DocumentSource):
             )
         newest = max(files, key=lambda match: match.stat_result.st_mtime)
         return SourceScan(
-            exists=True,
             file_count=len(files),
             newest_epoch=newest.stat_result.st_mtime,
             newest_name=newest.relative_path,

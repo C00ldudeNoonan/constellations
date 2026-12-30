@@ -42,9 +42,15 @@ from .exception_chain import exception_chain
 from .interrupts import defer_interrupts, interrupt_on_termination, interruption_requested
 
 if TYPE_CHECKING:
-    from .execution import ModelRunResult
+    from .config import ConfigError
+    from .execution import ModelRunResult, RunError
 
 log = logging.getLogger(__name__)
+
+SOURCE_ROOT_ACTION = (
+    "Make the source's folder available or correct its `path:`, then run the "
+    "same command again."
+)
 
 _SESSION_KEY = "stel.result_session"
 _MAX_NAMES = 10
@@ -139,6 +145,18 @@ def classify(error: BaseException, *, interrupted: bool) -> Verdict:
             Outcome.NEEDS_APPROVAL, ResultError(cause.code, str(cause), False, cause.action)
         )
     return Verdict(Outcome.FAILED, _failure(cause))
+
+
+def refusal_verdict(error: RunError | ConfigError) -> Verdict:
+    """What a run ends as when it raises `error`, for a plan that foresees it."""
+    from .cli_services.context import CONFIG_ERRORS, ConfigClickError
+
+    if not isinstance(error, CONFIG_ERRORS):
+        return classify(error, interrupted=False)
+    # The class is what gives a configuration error its exit code, 2.
+    wrapped = ConfigClickError(str(error))
+    wrapped.__cause__ = error
+    return classify(wrapped, interrupted=False)
 
 
 def run_verdict(
@@ -284,25 +302,11 @@ def _failure(cause: BaseException) -> ResultError:
         return ResultError(
             retained.code, str(retained), False, "Run `stel writer-claim status` first."
         )
-    if isinstance(cause, SourceRootUnavailable):
-        # Not retryable: stel cannot tell a drive that will come back from a
+    if isinstance(cause, SourceRootUnavailable | SourceRootError):
+        # The second is from `source freshness`, which reads a source outside a
+        # run. Not retryable: stel cannot tell a drive that will come back from a
         # folder that was renamed.
-        return ResultError(
-            cause.code,
-            str(cause),
-            False,
-            "Make the source's folder available or correct its `path:`, then run the "
-            "same command again.",
-        )
-    if isinstance(cause, SourceRootError):
-        # From `source freshness`, which reads a source outside a run.
-        return ResultError(
-            cause.code,
-            str(cause),
-            False,
-            "Make the source's folder available or correct its `path:`, then run the "
-            "same command again.",
-        )
+        return ResultError(cause.code, str(cause), False, SOURCE_ROOT_ACTION)
     if isinstance(cause, SourceError):
         return ResultError(
             "source_unreadable", _message(cause, "A source could not be read"), False, see_stderr

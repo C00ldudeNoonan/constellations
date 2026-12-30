@@ -19,7 +19,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from ..command_result import SUCCESS, Outcome, ResultError, Verdict
+from ..command_result import SOURCE_ROOT_ACTION, SUCCESS, Outcome, ResultError, Verdict
+from ..sources import SourceRootProblem
 from .run_record import test_entry
 
 if TYPE_CHECKING:
@@ -28,7 +29,9 @@ if TYPE_CHECKING:
     from ..transcripts.convert import SyncResult
 
 TEST_RESULTS_SCHEMA_VERSION = 1
-FRESHNESS_SCHEMA_VERSION = 1
+# 2: `no_data` no longer covers a source that is not there; `missing` does
+# (issue #1139).
+FRESHNESS_SCHEMA_VERSION = 2
 TRANSCRIPT_SYNC_SCHEMA_VERSION = 1
 
 _MAX_NAMES = 10
@@ -92,7 +95,7 @@ def tests_verdict(results: Sequence[TestResult]) -> Verdict:
 
 # --- stel source freshness ---------------------------------------------------
 
-_FRESHNESS_STATUSES = ("pass", "warn", "fail", "no_data")
+_FRESHNESS_STATUSES = ("pass", "warn", "fail", "no_data", "missing")
 
 
 def freshness_payload(results: Sequence[FreshnessResult]) -> dict[str, Any]:
@@ -117,14 +120,29 @@ def freshness_payload(results: Sequence[FreshnessResult]) -> dict[str, Any]:
 
 
 def freshness_verdict(results: Sequence[FreshnessResult]) -> Verdict:
+    missing = [result.source_name for result in results if result.status == "missing"]
     stale = [result.source_name for result in results if result.status == "fail"]
+    late = f"{len(stale)} source(s) are older than `error_after`: {_names(stale)}."
+    if missing:
+        # Named first: a late source can still be built from, and a run that
+        # extracts from a missing one refuses to start.
+        message = f"{len(missing)} source(s) are missing: {_names(missing)}."
+        return Verdict(
+            Outcome.FAILED,
+            ResultError(
+                SourceRootProblem.MISSING.value,
+                f"{message} {late}" if stale else message,
+                False,
+                SOURCE_ROOT_ACTION,
+            ),
+        )
     if not stale:
         return SUCCESS
     return Verdict(
         Outcome.FAILED,
         ResultError(
             "source_stale",
-            f"{len(stale)} source(s) are older than `error_after`: {_names(stale)}.",
+            late,
             # Running the check again does not make a source newer.
             False,
             "Land newer documents in each source, or change its `freshness` thresholds.",

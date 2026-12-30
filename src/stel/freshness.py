@@ -13,13 +13,13 @@ from .config import load_project
 from .config.profile import WarehouseConfig
 from .config.source import SourceConfig
 from .profile import apply_source_path_overrides, resolve_profile
-from .sources import SourceScan, get_document_source
+from .sources import SourceRootError, SourceRootProblem, SourceScan, get_document_source
 
 
 @dataclass
 class FreshnessResult:
     source_name: str
-    status: str  # "pass" | "warn" | "fail" | "no_data"
+    status: str  # "pass" | "warn" | "fail" | "no_data" | "missing"
     newest_age_seconds: float | None
     newest_file: str | None
     file_count: int
@@ -54,18 +54,30 @@ def _check_one(
     backend = get_document_source(
         source.path, warehouse=warehouse, project_dir=project_dir
     )
-    # SourceError (bad path, auth, max_objects cap) propagates: a broken
-    # source must fail the command, not report a passing no_data. Close the
-    # backend either way so a remote source's client is released.
+    # A missing root is this source's row, so the others are still reported.
+    # Any other SourceError (auth, max_objects cap) propagates: a broken source
+    # must fail the command, not report a passing no_data. Close the backend
+    # either way so a remote source's client is released.
     try:
         scan = backend.scan(source, project_dir)
+    except SourceRootError as error:
+        if error.problem is not SourceRootProblem.MISSING:
+            raise
+        return FreshnessResult(
+            source_name=source.name,
+            status="missing",
+            newest_age_seconds=None,
+            newest_file=None,
+            file_count=0,
+            message=str(error),
+        )
     finally:
         backend.close()
     return _freshness_from_scan(source, scan)
 
 
 def _freshness_from_scan(source: SourceConfig, scan: SourceScan) -> FreshnessResult:
-    if not scan.exists or scan.file_count == 0 or scan.newest_epoch is None:
+    if scan.file_count == 0 or scan.newest_epoch is None:
         return FreshnessResult(
             source_name=source.name,
             status="no_data",

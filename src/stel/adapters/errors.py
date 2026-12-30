@@ -10,6 +10,12 @@ from __future__ import annotations
 from .base import AdapterError
 
 
+class RelationMissingError(AdapterError):
+    """A read named a relation the warehouse says is not there. Raised only by an
+    adapter whose client tells that apart from a relation it may not read, so a
+    `warehouse://` source can report a missing root (issue #1139)."""
+
+
 class CodedAdapterError(AdapterError):
     """A failure whose message is stel's own fixed text, with a stable code.
 

@@ -286,7 +286,7 @@ class _BatchSource(DocumentSource):
 
     def scan(self, source: SourceConfig, project_dir: Path) -> SourceScan:
         del source, project_dir
-        return SourceScan(True, 1, None, None)
+        return SourceScan(1, None, None)
 
 
 class _BatchBackend(BaseBackend):

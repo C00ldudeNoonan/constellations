@@ -37,11 +37,19 @@ from pathlib import Path
 from typing import Any
 
 from ..adapters import AdapterError, create_adapter
+from ..adapters.errors import RelationMissingError
 from ..config.profile import WarehouseConfig
 from ..config.source import WAREHOUSE_SOURCE_SCHEME, SourceConfig
 from ..hashing import canonical_fingerprint
 from ..versioning import compute_document_id
-from .base import DocumentRef, DocumentSource, SourceError, SourceScan
+from .base import (
+    DocumentRef,
+    DocumentSource,
+    SourceError,
+    SourceRootError,
+    SourceRootProblem,
+    SourceScan,
+)
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +61,15 @@ ROW_HASH_DOMAIN = "warehouse-source-row"
 
 def _relation(source: SourceConfig) -> str:
     return source.path[len(WAREHOUSE_SOURCE_SCHEME) :]
+
+
+def _read_error(
+    source: SourceConfig, operation: str, relation: str, error: AdapterError
+) -> SourceError:
+    message = f"Source '{source.name}': cannot {operation} '{relation}': {error}"
+    if isinstance(error, RelationMissingError):
+        return SourceRootError(message, problem=SourceRootProblem.MISSING)
+    return SourceError(message)
 
 
 def _json_value(value: Any) -> Any:
@@ -108,9 +125,7 @@ class WarehouseDocumentSource(DocumentSource):
                     relation, limit=source.max_objects + 1
                 )
         except AdapterError as error:
-            raise SourceError(
-                f"Source '{source.name}': cannot read '{relation}': {error}"
-            ) from error
+            raise _read_error(source, "read", relation, error) from error
 
         if frame.height > source.max_objects:
             raise SourceError(
@@ -239,11 +254,8 @@ class WarehouseDocumentSource(DocumentSource):
             ).preflight_reads() as adapter:
                 count = adapter.relation_row_count(relation)
         except AdapterError as error:
-            raise SourceError(
-                f"Source '{source.name}': cannot scan '{relation}': {error}"
-            ) from error
+            raise _read_error(source, "scan", relation, error) from error
         return SourceScan(
-            exists=True,
             file_count=count,
             # Rows carry no modification time a listing could read; freshness
             # for warehouse sources needs a declared watermark column, which

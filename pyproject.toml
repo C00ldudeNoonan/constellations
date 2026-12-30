@@ -225,6 +225,12 @@ markers = [
     "e2e: runs a whole project or opens a retrieval store",
 ]
 testpaths = ["tests"]
+# An exception that ends a background thread, or one raised in a finalizer, is only
+# a warning by default, so a test whose thread had crashed passed (issue #1147).
+filterwarnings = [
+    "error::pytest.PytestUnhandledThreadExceptionWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+]
 # The orchestrator conformance kit, whose recordings stel's own tests keep true
 # (tests/test_conformance_recordings.py).
 pythonpath = ["integrations/conformance"]

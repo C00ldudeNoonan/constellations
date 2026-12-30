@@ -107,7 +107,6 @@ from .base import (
     decode_state_cursor,
     encode_state_cursor,
     find_type_drift,
-    null_columns_as_string,
     plan_schema_change,
     sanitized_adapter_cause,
     staging_table_name,
@@ -874,6 +873,65 @@ def _bq_scalar_type(dtype: pl.DataType) -> str | None:
     if dtype == pl.Binary:
         return "BYTES"
     return None
+
+
+# What a load must carry for a column of each type. The client names a type
+# either way: `INTEGER` from the API, `INT64` in a schema written by hand.
+_DTYPE_FOR_BQ_TYPE: dict[str, pl.DataType] = {
+    "STRING": pl.String(),
+    "BYTES": pl.Binary(),
+    "INTEGER": pl.Int64(),
+    "INT64": pl.Int64(),
+    "FLOAT": pl.Float64(),
+    "FLOAT64": pl.Float64(),
+    "NUMERIC": pl.Decimal(38, 9),
+    "BOOLEAN": pl.Boolean(),
+    "BOOL": pl.Boolean(),
+    "DATE": pl.Date(),
+    "TIMESTAMP": pl.Datetime("us", "UTC"),
+}
+
+
+def _typed_empty_columns(df: pl.DataFrame, fields: Iterable[Any]) -> pl.DataFrame:
+    """`df` with a type for every column that holds no value, taken from the
+    target's `fields`, and STRING for a column the target does not have.
+
+    Such a column has no dtype of its own, and a Parquet load makes it INT64. A
+    new table would then have an INT64 column that no text fits later (issue
+    #907), and BigQuery does not assign it to an existing STRING column, although
+    every value is null, so the MERGE fails (issue #1134). A list that is empty
+    in every row is the same case one level down."""
+    by_name = {str(field.name): field for field in fields}
+    typed = {
+        name: _typed_empty(dtype, by_name.get(name)) for name, dtype in df.schema.items()
+    }
+    changed = [name for name, dtype in df.schema.items() if typed[name] != dtype]
+    return df.with_columns(pl.col(name).cast(typed[name]) for name in changed)
+
+
+def _typed_empty(dtype: pl.DataType, field: Any | None, *, element: bool = False) -> pl.DataType:
+    """`dtype` with every `Null` in it replaced by the type of `field`, or of one
+    `element` of it when it is repeated. A type that no stel load creates has no
+    dtype here, and stays `Null`."""
+    parts = {str(part.name): part for part in getattr(field, "fields", None) or ()}
+    if dtype == pl.Null:
+        if field is None:
+            return pl.String()
+        if field.mode == "REPEATED" and not element:
+            return pl.List(_typed_empty(dtype, field, element=True))
+        if parts:
+            return pl.Struct({name: _typed_empty(dtype, part) for name, part in parts.items()})
+        return _DTYPE_FOR_BQ_TYPE.get(str(field.field_type).upper(), dtype)
+    if isinstance(dtype, pl.List):
+        return pl.List(_typed_empty(cast("pl.DataType", dtype.inner), field, element=True))
+    if isinstance(dtype, pl.Struct):
+        return pl.Struct(
+            {
+                part.name: _typed_empty(cast("pl.DataType", part.dtype), parts.get(part.name))
+                for part in dtype.fields
+            }
+        )
+    return dtype
 
 
 class BigQueryWarehouseOptions(BaseModel):
@@ -3980,7 +4038,7 @@ class BigQueryAdapter(WarehouseAdapter):
             return 0
         # The table is rebuilt from `df`, so an all-null column is typed
         # STRING rather than whatever the loader infers (issue #907).
-        df = null_columns_as_string(df, only=None)
+        df = _typed_empty_columns(df, ())
         bigquery = _bigquery()
         job_config = bigquery.LoadJobConfig(
             source_format=bigquery.SourceFormat.PARQUET,
@@ -4105,7 +4163,7 @@ class BigQueryAdapter(WarehouseAdapter):
         existing_table = self._existing_table(table)
         if existing_table is None:
             # A first batch's all-null column is created STRING (issue #907).
-            load_df = null_columns_as_string(load_df, only=None)
+            load_df = _typed_empty_columns(load_df, ())
             if is_iceberg:
                 assert layout is not None
                 self._create_iceberg_table(table, load_df, layout)
@@ -4145,6 +4203,7 @@ class BigQueryAdapter(WarehouseAdapter):
         allow_field_addition = plan.allow_field_addition
         if plan.columns_to_load != list(df.columns):
             load_df = df.select(plan.columns_to_load)
+        load_df = _typed_empty_columns(load_df, existing_table.schema)
 
         job_labels = layout.labels if layout is not None else None
         insert_overwrite = (
@@ -4173,14 +4232,7 @@ class BigQueryAdapter(WarehouseAdapter):
                         bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION
                     ],
                 )
-                self._load_parquet(
-                    table,
-                    null_columns_as_string(
-                        load_df.head(0),
-                        only=[c for c in load_df.columns if c not in existing],
-                    ),
-                    schema_config,
-                )
+                self._load_parquet(table, load_df.head(0), schema_config)
 
         staging = staging_table_name(table)
         staging_config = bigquery.LoadJobConfig(
@@ -4322,8 +4374,13 @@ class BigQueryAdapter(WarehouseAdapter):
                     job_config.schema_update_options = [
                         bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION
                     ]
-                if first:
-                    df = null_columns_as_string(df, only=None)
+                untyped = df
+                df = _typed_empty_columns(df, ())
+                if not first and df.schema != untyped.schema:
+                    # The first chunk decided what these columns are.
+                    staged = self._existing_table(staging)
+                    assert staged is not None
+                    df = _typed_empty_columns(untyped, staged.schema)
                 self._load_parquet(staging, df, job_config)
                 first = False
                 total += df.height
@@ -4714,13 +4771,13 @@ SELECT deleted_count;
             validate_incremental_keys(new_rows, child_key)
         bigquery = _bigquery()
 
-        existing = self._table_columns(table)
+        target = self._existing_table(table)
 
         # First run: create an empty table from the schema so the transactional
         # MERGE path below can run for both children and state in one script,
         # eliminating the gap where a failed state merge leaves committed children
         # without state (issue #229 P1).
-        if existing is None:
+        if target is None:
             if new_rows.width > 0:
                 create_config = bigquery.LoadJobConfig(
                     source_format=bigquery.SourceFormat.PARQUET,
@@ -4728,10 +4785,10 @@ SELECT deleted_count;
                 )
                 self._apply_layout_to_load(create_config, options)
                 self._load_parquet(
-                    table, null_columns_as_string(new_rows.head(0), only=None), create_config
+                    table, _typed_empty_columns(new_rows.head(0), ()), create_config
                 )
                 self._apply_post_create_options(table, options)
-                existing = self._table_columns(table)
+                target = self._existing_table(table)
             else:
                 # No schema available; only state needs advancing (no children to be
                 # inconsistent with when the table does not exist yet).
@@ -4740,7 +4797,8 @@ SELECT deleted_count;
                 return new_rows.height
 
         # Existing table: build one atomic multi-statement script.
-        assert existing is not None
+        assert target is not None
+        existing = [field.name for field in target.schema]
         load_df = new_rows
         if new_rows.height > 0:
             plan = plan_schema_change(
@@ -4748,13 +4806,12 @@ SELECT deleted_count;
                 list(new_rows.columns),
                 on_schema_change,
                 table,
-                type_drift=self._dataframe_type_drift(
-                    self._existing_table(table), new_rows
-                ),
+                type_drift=self._dataframe_type_drift(target, new_rows),
                 key_col=child_key,
             )
             if plan.columns_to_load != list(new_rows.columns):
                 load_df = new_rows.select(plan.columns_to_load)
+            load_df = _typed_empty_columns(load_df, target.schema)
             if plan.allow_field_addition:
                 schema_config = bigquery.LoadJobConfig(
                     source_format=bigquery.SourceFormat.PARQUET,
@@ -4763,14 +4820,7 @@ SELECT deleted_count;
                         bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION
                     ],
                 )
-                self._load_parquet(
-                    table,
-                    null_columns_as_string(
-                        load_df.head(0),
-                        only=[c for c in load_df.columns if c not in existing],
-                    ),
-                    schema_config,
-                )
+                self._load_parquet(table, load_df.head(0), schema_config)
 
         # Stage the child rows, and any large parent-id / state-record set, into
         # temp tables the transaction references — so the request never carries an

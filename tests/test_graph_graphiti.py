@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -35,7 +36,9 @@ from stel.graph_export import (
 )
 from stel.graph_graphiti import (
     _FIELDS,
+    _OLDEST_GRAPHITI,
     _STAMPED,
+    _SUPPORTED_GRAPHITI,
     GraphitiModelError,
     _models,
     check_models,
@@ -401,6 +404,13 @@ def _drifted(
     return create_model(model.__name__, __config__=config, **{**fields, **change})
 
 
+class _Untouched:
+    """A driver for a load that must be refused first."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the load reached the store: {name}")
+
+
 @pytest.mark.parametrize("renamed", [False, True], ids=["removed", "renamed"])
 @pytest.mark.parametrize(("kind", "path", "field"), _DRIFT)
 def test_a_field_the_installed_model_lacks_is_refused_before_any_write(
@@ -436,12 +446,40 @@ def test_a_field_the_installed_model_lacks_is_refused_before_any_write(
         _two_documents(earlier)
     assert _snapshot(earlier) == before
 
-    class _Untouched:
-        def __getattr__(self, name: str) -> Any:
-            raise AssertionError(f"the load reached the store: {name}")
-
     with pytest.raises(GraphLoadError, match=named):
         asyncio.run(load_graphiti_export(earlier, _Untouched(), loaded_at=_LOADED_AT))
+
+
+@pytest.mark.parametrize(("kind", "path"), [(kind, path) for kind, path, _ in _DRIFT])
+def test_a_model_that_cannot_save_is_refused_by_the_load_and_not_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, path: str
+) -> None:
+    """#1148: graphiti-core 1.0 kept every field and removed `save`, so the load
+    failed with an AttributeError that was blamed on the connection. The export
+    writes files and never saves."""
+    model = _drifted(kind, {}, without="")  # `create_model` copies fields, not methods
+    assert not hasattr(model, "save")
+    monkeypatch.setattr(path, model)
+    out = tmp_path / "g"
+    _two_documents(out)
+    (out / GRAPH_MANIFEST_FILENAME).write_text("not JSON", encoding="utf-8")  # never read
+
+    with pytest.raises(GraphLoadError) as raised:
+        asyncio.run(load_graphiti_export(out, _Untouched(), loaded_at=_LOADED_AT))
+
+    message = str(raised.value)
+    assert f"does not have {model.__name__}.save(), which `stel graph-load` calls" in message
+    assert f"pip install 'stel[graphiti]' 'graphiti-core=={_OLDEST_GRAPHITI}'" in message
+
+
+def test_the_supported_range_in_the_errors_is_the_one_the_extras_install() -> None:
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    extras = project["project"]["optional-dependencies"]
+    for extra in ("graphiti", "all"):
+        assert [r for r in extras[extra] if r.startswith("graphiti-core")] == [
+            _SUPPORTED_GRAPHITI
+        ]
 
 
 def test_both_commands_exit_2_naming_the_field_they_would_lose(
@@ -721,6 +759,34 @@ def test_a_failed_neo4j_connection_does_not_echo_the_credentials(
     assert "RuntimeError" in message
     assert all(text not in message for text in ("hunter2-secret", "someone", "db.internal"))
     assert raised.value.__cause__ is None and raised.value.__suppress_context__
+
+
+def test_an_attribute_error_inside_a_driver_is_still_the_stores_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only models that cannot save are refused up front; the same exception type
+    from a driver at work is reported by type, as any other."""
+    out = tmp_path / "g"
+    _two_documents(out)
+
+    class _Broken(_FakeNeo4j):
+        def __init__(self, **connection: str) -> None:
+            super().__init__()
+
+        async def execute_query(self, query: str, **params: Any) -> Any:
+            raise AttributeError("secret detail")
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("graphiti_core.driver.neo4j_driver.Neo4jDriver", _Broken)
+
+    with pytest.raises(GraphLoadError) as raised:
+        load_into_neo4j(out, uri="bolt://x:7687", user="u", password="p", database=None)
+
+    message = str(raised.value)
+    assert "the load into Neo4j failed (AttributeError); check the URI" in message
+    assert "secret detail" not in message
 
 
 _NEO4J = {

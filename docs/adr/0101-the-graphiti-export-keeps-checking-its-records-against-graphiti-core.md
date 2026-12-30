@@ -69,7 +69,9 @@ the extra has no upper bound, and a user's version can be newer.
   fields, so an optional field it renames or removes is dropped without an
   error, at export and at load alike. **Closed by #1148:** both commands now
   compare the fields stel writes with the installed models' fields first, and
-  refuse. The extra still has no upper bound.
+  refuse. #1148 also gave the extra an upper bound, `<1`: graphiti-core 1.0
+  removed the models' `save`, so `stel graph-load` cannot use it and refuses it
+  before reading the export. The export still accepts it, as it never saves.
 - **Revisit if the loader checks first.** If `stel graph-load` validated every
   record of an export before its first write, the reason above would be gone and
   the export could drop the extra. #1106 kept the loader out of scope, so that

@@ -46,6 +46,7 @@ from .graph_export import (
 from .graph_graphiti import (
     GraphitiModelError,
     check_models,
+    check_saves,
     read_records,
     require_graphiti,
     to_model,
@@ -69,10 +70,11 @@ class GraphLoadResult:
 
 def check_loadable() -> None:
     """Refuse before any file is read when the extra is missing, or when the
-    installed graphiti-core has no place for a field the export holds."""
+    installed graphiti-core lacks a field the export holds or cannot save."""
     try:
         require_graphiti("`stel graph-load`")
         check_models()
+        check_saves()
     except (OptionalDependencyError, GraphitiModelError) as error:
         raise GraphLoadError(str(error)) from error
 

@@ -7122,8 +7122,17 @@ graph and report nothing. If a field is missing, the command exits 2 naming the
 model, the field and the installed version, before any shard or graph write. An
 alias that the model accepts counts as having the field, and the names inside
 `attributes` are stel's own and are not checked. The check covers what the models
-accept, not what graphiti-core then stores. The extra sets no upper version limit
-because of this check: a release that still has the fields keeps working. The layout is unchanged except for the extension
+accept, not what graphiti-core then stores.
+
+**`stel graph-load` does not work with graphiti-core 1.0 or later**, which removed
+the `save` methods it calls, so the extra installs a release below 1.0
+(`graphiti-core>=0.31.2,<1`). With a newer one in the environment, `graph-load`
+exits 2 naming the missing methods, before it reads the export or connects.
+`graph-export` only writes files and does not call `save`, so it accepts any release
+whose models have the fields; load its files from an environment with a supported
+one.
+
+The layout is unchanged except for the extension
 (`.graphiti.jsonl`); each line is one record with a `record` field:
 
 - `nodes/` holds, per document, an `entity_node` for each linked entity (`name`

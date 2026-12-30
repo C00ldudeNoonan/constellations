@@ -16,6 +16,8 @@ three steps later. Those models ignore a field they do not know, so validation
 alone would let a renamed or removed one drop out of the graph in silence.
 `check_models` closes that: before an export or a load starts it compares the
 fields stel writes (`_FIELDS`) with the fields each installed model takes (#1148).
+`check_saves` does the same for the `save` the loader calls, which graphiti-core
+1.0 removed. Only the load needs it: the export writes files.
 
 **Each document is one episode.** A document's nodes shard holds its entity
 nodes, one `episodic_node` and a `mentions` edge from the episode to each
@@ -70,6 +72,11 @@ SOURCE_DESCRIPTION = "stel graph export"
 _VALIDATION_TIME = datetime(1970, 1, 1, tzinfo=UTC)
 _GROUP_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 
+# The `graphiti` extra's range in pyproject.toml, for the errors below. They
+# suggest its first release, which is known to work whichever one is refused.
+_OLDEST_GRAPHITI = "0.31.2"
+_SUPPORTED_GRAPHITI = f"graphiti-core>={_OLDEST_GRAPHITI},<1"
+
 # Every field a record of each kind has. `to_model` refuses a record with any
 # other, so a field added to a builder and not here fails every export, and
 # `check_models` can vouch for all records without reading one.
@@ -101,7 +108,7 @@ _STAMPED = {
 
 
 class GraphitiModelError(Exception):
-    """The installed graphiti-core has no place for a field stel writes."""
+    """The installed graphiti-core lacks a field or a method stel needs."""
 
 
 def require_graphiti(feature: str) -> Any:
@@ -151,6 +158,17 @@ def _missing_fields(kind: str, model: Any) -> tuple[str, ...]:
     return tuple(sorted((_FIELDS[kind] | _STAMPED[kind]) - known))
 
 
+def _lacks(missing: Sequence[str]) -> str:
+    installed = optional_dependency_version("graphiti-core")
+    return f"the installed graphiti-core {installed} does not have {', '.join(missing)}"
+
+
+_INSTALL_HINT = (
+    f"stel supports {_SUPPORTED_GRAPHITI}; install a release that works with: "
+    f"pip install 'stel[graphiti]' 'graphiti-core=={_OLDEST_GRAPHITI}'"
+)
+
+
 def check_models() -> None:
     """Refuse a graphiti-core whose models lack a field stel writes.
 
@@ -165,13 +183,26 @@ def check_models() -> None:
     ]
     if not missing:
         return
-    installed = optional_dependency_version("graphiti-core")
     raise GraphitiModelError(
-        f"the installed graphiti-core {installed} does not have {', '.join(missing)}, "
-        "which stel writes; graphiti-core would leave the value out of the graph "
-        "without an error, so nothing was written. Install a release that has it, "
-        f"for example: pip install 'stel[graphiti]' 'graphiti-core<{installed}'"
+        f"{_lacks(missing)}, which stel writes; graphiti-core would leave the value out "
+        f"of the graph without an error, so nothing was written. {_INSTALL_HINT}"
     )
+
+
+def check_saves() -> None:
+    """Refuse a graphiti-core whose models cannot save themselves, which is how
+    `stel graph-load` writes them. Called before an export is read or a store is
+    touched; otherwise it fails at the first record as if the store had."""
+    missing = [
+        f"{model.__name__}.save()"
+        for model in _models().values()
+        if not callable(getattr(model, "save", None))
+    ]
+    if missing:
+        raise GraphitiModelError(
+            f"{_lacks(missing)}, which `stel graph-load` calls to write the graph, so "
+            f"nothing was written. {_INSTALL_HINT}"
+        )
 
 
 def group_id_for(project: str) -> str:

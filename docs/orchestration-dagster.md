@@ -23,7 +23,7 @@ pip install "dagster-stel @ git+https://github.com/C00ldudeNoonan/constellations
 ```
 
 `dagster-stel` is not on PyPI yet; that line installs it from this repository.
-It needs Python 3.10 or later and Dagster 1.11 or later, below 2. It reads
+It needs Python 3.11 or later and Dagster 1.11 or later, below 2. It reads
 `run_results` `schema_version: 2` and `manifest_version` 6 and 7, which stel
 writes from the release after 0.35.0, and refuses any other rather than guess.
 

@@ -2,7 +2,7 @@
 
 Both manifests stel writes give the graph in one shape (`dag.nodes` and
 `dag.edges`, by unique id), so a project with a search model and one without
-are read the same way. Nothing here imports Dagster or stel.
+are read the same way. Nothing here imports an orchestrator or stel.
 """
 
 from __future__ import annotations

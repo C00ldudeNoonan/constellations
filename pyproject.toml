@@ -1,6 +1,6 @@
 [project]
 name = "stel"
-version = "0.35.0"
+version = "0.36.0"
 description = "Tested, governed context for AI agents, built from your documents: declarative pipelines from files to search indexes served over MCP"
 readme = "README.md"
 license = { text = "MIT" }

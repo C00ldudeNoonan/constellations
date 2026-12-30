@@ -10,7 +10,7 @@ the `stel` package.
 
 It must be an **environment** secret on the `pypi` environment, not a plain
 repository secret: the publish job declares `environment: name: pypi`
-(`release.yml:72`), so it resolves secrets from that environment. A token stored
+in `release.yml`, so it resolves secrets from that environment. A token stored
 only at the repository level is not visible to it.
 
 - Repository settings -> Environments -> `pypi` -> Environment secrets
@@ -44,16 +44,18 @@ it — which is precisely the person this redirect is for.
 
 ## The orchestrator integrations
 
-`integrations/dagster-stel/` is its own distribution, `dagster-stel`, with its
-own version, `pyproject.toml` and lock file (ADR-0096). It does not depend on
-`stel`, so it is not released with it: the tag `v*` and the `release` workflow
-build and publish `stel` only. CI's `integrations` job lints, type-checks,
-audits, tests and builds it on every pull request.
+`integrations/dagster-stel/` and `integrations/prefect-stel/` are distributions of
+their own, `dagster-stel` and `prefect-stel`, each with its own version,
+`pyproject.toml` and lock file (ADR-0096). Neither depends on `stel`, so neither
+is released with it: the tag `v*` and the `release` workflow build and publish
+`stel` only. CI's `integrations` job lints, type-checks, audits, tests and builds
+each of them on every pull request.
 
-It has not been published. **Before the first publish, a person has to create
-the `dagster-stel` project's publisher on PyPI**, as a trusted publisher or a
-token scoped to `dagster-stel` (the `stel` token cannot publish it). Until a
-workflow exists for it, a release is by hand:
+Neither has been published. **Before the first publish of each, a person has to
+create that project's publisher on PyPI**, as a trusted publisher or a token
+scoped to that one project (the `stel` token cannot publish either). Until a
+workflow exists for them, a release is by hand. The steps are the same for both;
+write `prefect` for `dagster` below to release the other:
 
 1. Check that the range it states still holds: `SUPPORTED_SCHEMA_VERSIONS` in
    `src/dagster_stel/result.py` against `RUN_RESULTS_SCHEMA_VERSION` in stel,
@@ -79,7 +81,9 @@ workflow exists for it, a release is by hand:
 A change to a result or to the manifest that an integration reads is a change to
 the contract: raise the payload's `schema_version` or the `manifest_version` in
 stel, update the recordings (`tests/test_conformance_recordings.py`), and widen
-the integration's supported set in the same pull request.
+the supported set in both integrations in the same pull request. They read the
+contract with the same three files (`manifest.py`, `process.py`, `result.py`), and
+`tests/test_integration_copies.py` fails when the copies differ.
 
 ## Cut a release
 
@@ -173,14 +177,27 @@ the integration's supported set in the same pull request.
    without a live test fails, and the operations still lacking one are listed
    explicitly rather than being invisible. That list may only shrink.
 
-6. Commit the release prep, then tag and push. The tag must match the package
-   version in `pyproject.toml` with a leading `v`:
+6. Merge the release prep to `master` and wait for every job of the `ci` run on
+   that commit, `serial` included. `serial` runs only on `master`, not on pull
+   requests, and takes about 13 minutes. It runs the suite in one process, which
+   finds a test that depends on what an earlier file left behind; the release
+   workflow runs the suite in parallel and would not (issue #1128). **Do not tag
+   a commit whose `serial` job failed or has not finished**; nothing enforces
+   this:
 
    ```bash
-   git tag v0.2.7
-   git push origin master
+   gh run list --workflow ci --branch master --limit 1
+   gh run watch <run-id> --exit-status
+   ```
+
+7. Tag that commit and push the tag. It must match the package version in
+   `pyproject.toml` with a leading `v`:
+
+   ```bash
+   git tag v0.2.7 <commit>
    git push origin v0.2.7
    ```
 
-The `release` workflow builds the distributions, publishes them to PyPI, and
+The `release` workflow repeats the audit, lint, type check and whole test suite
+(in parallel, as CI does), builds the distributions, publishes them to PyPI, and
 creates the matching GitHub Release with the built artifacts attached.

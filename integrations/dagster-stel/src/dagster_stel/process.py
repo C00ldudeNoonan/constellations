@@ -7,7 +7,7 @@ process group of its own, and a stop signals the group: SIGINT once, then
 SIGTERM, then a kill, and it does not return while any of the group is running.
 On Windows the group is a job object and the polite signal is Ctrl+Break.
 
-Nothing here imports Dagster or stel.
+Nothing here imports an orchestrator or stel.
 """
 
 from __future__ import annotations

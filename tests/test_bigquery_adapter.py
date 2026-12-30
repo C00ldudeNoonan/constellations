@@ -68,7 +68,7 @@ from stel.adapters.bigquery import (
     _coalesced_batches,
     to_query_parameters,
 )
-from stel.adapters.bigquery_writer import BigQueryWriterClaim
+from stel.adapters.bigquery_writer import BigQueryWriterClaim, release_writer_claim
 from stel.adapters.duckdb import DuckDBAdapter
 from stel.adapters.errors import WarehouseBusyError, WriterClaimRetainedError
 from stel.adapters.serialized import SerializedAdapter
@@ -1295,6 +1295,141 @@ def test_writer_claim_never_deletes_another_owner_or_accepts_a_lost_acquisition(
                 owner.append_rows("docs", pl.DataFrame({"document_id": ["a"]}))
             assert not client.loads
     assert next(iter(client.claims.values())).labels["stel_writer"] == "replacement-owner"
+
+
+def _rate_limited() -> Exception:
+    from google.api_core.exceptions import Forbidden
+
+    return Forbidden(
+        "sensitive: too many table update operations",
+        errors=[{"reason": "rateLimitExceeded"}],
+    )
+
+
+class _RefusingClient(_FakeClient):
+    """Refuses the first `len(refusals)` deletes of the claim, one error each."""
+
+    def __init__(self, refusals: list[Exception]) -> None:
+        super().__init__()
+        self.refusals = refusals
+        self.attempts = 0
+
+    def delete_table(self, table_id: str, not_found_ok: bool = False, **kwargs: Any) -> None:
+        assert kwargs == {"retry": None}, "the client's own retry covers a lost response too"
+        self.attempts += 1
+        if self.refusals:
+            raise self.refusals.pop(0)
+        super().delete_table(table_id, not_found_ok)
+
+
+def test_writer_claim_release_retries_a_rate_limited_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1123: several short writes in a few seconds exceed BigQuery's limit on
+    changes to one table. The refused delete left the claim, blocking later writes."""
+    _fake_clock(monkeypatch)
+    client = _RefusingClient([_rate_limited(), _rate_limited()])
+    adapter = _adapter(client)
+    with adapter.writer_claim():
+        pass
+    assert client.attempts == 3
+    assert not client.claims
+    with adapter.writer_claim():
+        pass
+
+
+def test_writer_claim_release_stops_retrying_a_rate_limited_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_clock(monkeypatch)
+    client = _RefusingClient([_rate_limited() for _ in range(1000)])
+    with pytest.raises(WriterClaimRetainedError, match="claim retained") as error:
+        with _adapter(client).writer_claim():
+            pass
+    assert "sensitive" not in str(error.value)
+    assert 1 < client.attempts < 20
+    assert client.claims
+
+
+def _errors_that_are_not_a_refusal() -> list[Exception]:
+    from google.api_core.exceptions import Forbidden, InternalServerError
+
+    return [
+        TimeoutError("lost response"),
+        InternalServerError("maybe done", errors=[{"reason": "rateLimitExceeded"}]),
+        Forbidden("denied", errors=[{"reason": "accessDenied"}]),
+        Forbidden("no reason given"),
+    ]
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_writer_claim_release_never_retries_any_other_delete_error(
+    monkeypatch: pytest.MonkeyPatch, index: int
+) -> None:
+    """#741: after a lost response the name may belong to a new writer."""
+    _fake_clock(monkeypatch)
+    client = _RefusingClient([_errors_that_are_not_a_refusal()[index]])
+    with pytest.raises(WriterClaimRetainedError):
+        with _adapter(client).writer_claim():
+            pass
+    assert client.attempts == 1
+    assert client.claims
+
+
+def test_writer_claim_release_checks_ownership_before_each_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1123: an operator can clear the claim and a new writer take it during the wait."""
+    client = _RefusingClient([_rate_limited()])
+
+    def replace_owner(seconds: float) -> None:
+        next(iter(client.claims.values())).labels = {"stel_writer": "f" * 32}
+
+    monkeypatch.setattr(
+        "stel.adapters.bigquery_writer.time",
+        SimpleNamespace(monotonic=lambda: 0.0, sleep=replace_owner),
+    )
+    with pytest.raises(WriterClaimRetainedError):
+        with _adapter(client).writer_claim():
+            pass
+    assert client.attempts == 1
+    assert next(iter(client.claims.values())).labels["stel_writer"] == "f" * 32
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_writer_claim_recovery_retries_a_rate_limited_delete(
+    monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """#1123: the operator's release deletes the same way, under its own marker."""
+    from google.cloud import bigquery
+
+    class RecoveryClient(_RefusingClient):
+        def create_table(self, table: Any, exists_ok: bool = False) -> Any:
+            table._properties.update(etag="e", creationTime=1_700_000_000_000)
+            return super().create_table(table, exists_ok)
+
+        def list_jobs(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(pages=[])
+
+    client = RecoveryClient([_rate_limited()])
+    claim = BigQueryWriterClaim(client, bigquery, "proj", "ds", None, execution_project="proj")
+    claim.acquire()
+
+    def wait(seconds: float) -> None:
+        if replaced:
+            client.claims[claim.table_id].labels = {"stel_writer": "f" * 32}
+
+    monkeypatch.setattr(
+        "stel.adapters.bigquery_writer.time",
+        SimpleNamespace(monotonic=lambda: 0.0, sleep=wait),
+    )
+    if replaced:
+        with pytest.raises(AdapterError, match="could not be confirmed"):
+            release_writer_claim(client, claim.table_id, run_id=claim.owner)
+        assert client.attempts == 1 and client.claims
+    else:
+        release_writer_claim(client, claim.table_id, run_id=claim.owner)
+        assert client.attempts == 2 and not client.claims
 
 
 def test_writer_claim_tracks_jobs_without_transparent_retries_or_completed_job_growth() -> None:

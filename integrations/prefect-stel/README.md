@@ -34,7 +34,7 @@ The design, and why the package is a thin client of a command contract, is
 
 | | |
 |---|---|
-| Python | 3.10 or later |
+| Python | 3.11 or later |
 | Prefect | 3.7 or later, below 4 |
 | stel result (`run_results` `schema_version`) | 2 |
 | stel `manifest_version` | 6 and 7 |

@@ -87,7 +87,7 @@ jobs:
         with:
           version: latest
       - name: Set up Python
-        run: uv python install 3.12 3.10
+        run: uv python install 3.12 3.11
       - name: Sync stel
         run: uv sync --locked --no-dev
       - name: Sync the integration
@@ -110,12 +110,12 @@ jobs:
           STEL_CONFORMANCE_STEL: uv run --project ../.. --no-sync stel
         run: uv run pytest -q -rs
       # The oldest Python and orchestrator the package says it supports.
-      - name: Pytest on the floor (Python 3.10, ${{ matrix.floor }})
+      - name: Pytest on the floor (Python 3.11, ${{ matrix.floor }})
         working-directory: integrations/${{ matrix.package }}
         env:
           FLOOR: ${{ matrix.floor }}
         run: |
-          uv venv --python 3.10 "$RUNNER_TEMP/floor"
+          uv venv --python 3.11 "$RUNNER_TEMP/floor"
           uv pip install --python "$RUNNER_TEMP/floor/bin/python" -e . $FLOOR pytest
           "$RUNNER_TEMP/floor/bin/python" -m pytest -q
       - name: Build

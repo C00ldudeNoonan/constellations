@@ -15,7 +15,6 @@ import os
 import re
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -34,6 +33,8 @@ from anyio import to_thread
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
+
+from tests.support_ports import start_on_free_port
 
 # Builds whole projects and opens their retrieval stores, so it belongs to the
 # `e2e` tier (issue #518).
@@ -87,24 +88,6 @@ def _stel(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
         encoding="utf-8",
         check=False,
     )
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
-def _wait_for_port(port: int, process: subprocess.Popen[Any]) -> None:
-    deadline = time.monotonic() + STARTUP_SECONDS
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            pytest.fail("the group `stel mcp serve` exited before listening")
-        with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                return
-        time.sleep(0.2)
-    pytest.fail("the group `stel mcp serve` never listened")
 
 
 def _stdio_parameters(entry: dict[str, Any], project: Path) -> StdioServerParameters:
@@ -231,7 +214,6 @@ def outcome(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Outcome]:
     notes, group = root / "notes", root / "group"
     (note,) = _blocks(section, "markdown")
     personal_config, group_config = (json.loads(block) for block in _blocks(section, "json"))
-    port = _free_port()
     group_entry = group_config["mcpServers"]["group"]
     assert f":{DOCUMENTED_PORT}/" in group_entry["url"]
 
@@ -259,15 +241,19 @@ def outcome(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Outcome]:
             future.result()
 
     assert STEL is not None
-    server = subprocess.Popen(
-        [STEL, *(str(port) if arg == DOCUMENTED_PORT else arg for arg in serve)],
-        cwd=root,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    executable = STEL
+    port, server = start_on_free_port(
+        lambda port, stderr: subprocess.Popen(
+            [executable, *(str(port) if arg == DOCUMENTED_PORT else arg for arg in serve)],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+        ),
+        root / "server.log",
+        seconds=STARTUP_SECONDS,
     )
     try:
-        _wait_for_port(port, server)
         personal_titles, group_titles, personal_tools, group_tools, rebuild = anyio.run(
             _ask_both,
             _stdio_parameters(personal_config["mcpServers"]["notes"], notes),

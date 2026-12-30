@@ -14,19 +14,25 @@ Three rules hold throughout:
 - A missing fact never loosens the result. A `deny` or `hold` it leaves
   undecided applies, an `allow` permits nothing, and the limits that `allow`
   carries (its audience and redactions) are kept.
+
+A session can have worked in several repositories and run several workflows
+(ADR-0107). A `deny` or `hold` applies when it names any of them. An `allow`
+permits only when it names all of them: the rest of the session is in the
+share too, and nothing allowed it.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from ..config.sharing import (
     DEFAULT_CONTENT,
     AccessGroup,
+    MatchField,
     NoticeRecipient,
     PolicyLayer,
     PolicyProblem,
@@ -36,6 +42,10 @@ from ..config.sharing import (
     SharingPolicy,
     SharingRule,
 )
+from ..transcripts.contract import REPOSITORY_IDENTITY_PATTERN, WORKFLOW_NAME_PATTERN
+
+RepositoryIdentity = Annotated[str, StringConstraints(pattern=REPOSITORY_IDENTITY_PATTERN)]
+WorkflowName = Annotated[str, StringConstraints(pattern=WORKFLOW_NAME_PATTERN)]
 
 Decision = Literal["allow", "hold", "deny"]
 # `no_allow`: nothing refused it, and nothing permitted it either.
@@ -68,7 +78,7 @@ _MESSAGES: dict[RefusalCode, str] = {
     "policy_unreadable": "the sharing policy on this side could not be read",
     "denied_by_rule": (
         "a `deny` rule applies; one also applies when a fact it matches on is not "
-        "known, as a document's session never is"
+        "known, as a document's session, repository and workflow never are"
     ),
     "no_consent": "the person has not shared this, and no rule of theirs allows it",
     "no_permission": (
@@ -132,6 +142,12 @@ class ShareFacts(_Fact):
     # None is no match, not an unknown: every Claude Code session has None here,
     # so reading it as unknown would let a `deny` on one session refuse them all.
     session_group_id: SessionId | None
+    # Every repository the session and its subagents worked in, and every workflow
+    # they ran. A list that may be short is None, never the part that is known.
+    # No workflows is an answer; no repository is not one. Always None for a
+    # document.
+    repositories: Annotated[tuple[RepositoryIdentity, ...], Field(min_length=1)] | None
+    workflows: tuple[WorkflowName, ...] | None
     # The person shared exactly this: this item, this `content`, this audience.
     # Choosing findings is not consent to the transcript.
     explicit_consent: bool
@@ -147,8 +163,10 @@ class ShareFacts(_Fact):
             self.content is not None
             or self.session_id is not None
             or self.session_group_id is not None
+            or self.repositories is not None
+            or self.workflows is not None
         ):
-            raise ValueError("a document has no session id and no session content")
+            raise ValueError("a document has no session id, content, repository or workflow")
         return self
 
 
@@ -183,6 +201,51 @@ class Refusal:
         return _MESSAGES[self.code]
 
 
+_FIELD_NAMES: dict[MatchField, str] = {
+    "kind": "kind",
+    "session": "session",
+    "repo": "repository",
+    "workflow": "workflow",
+}
+
+
+@dataclass(frozen=True)
+class RuleFinding:
+    """Why one rule bears on the share: what it matches on, field by field."""
+
+    policy_ref: str
+    action: Literal["allow", "hold", "deny"]
+    matched: tuple[MatchField, ...]
+    # The fact is missing, or does not settle whether the rule matches.
+    unchecked: tuple[MatchField, ...]
+    # An `allow` that names some of the session's values and not all.
+    partly: tuple[MatchField, ...]
+    # False for an `allow` of findings when the transcript is what is shared.
+    permits_content: bool
+
+    @property
+    def message(self) -> str:
+        if self.action != "allow":
+            if self.unchecked:
+                return f"applies, because its {_named(self.unchecked)} cannot be checked"
+            return f"applies: {self._what_matched}"
+        if self.unchecked:
+            return f"permits nothing: its {_named(self.unchecked)} cannot be checked"
+        if self.partly:
+            return f"permits nothing: not every {_named(self.partly)} of the session is in it"
+        if not self.permits_content:
+            return "permits findings only"
+        return f"permits this: {self._what_matched}"
+
+    @property
+    def _what_matched(self) -> str:
+        return f"{_named(self.matched)} matched" if self.matched else "it has no `match`"
+
+
+def _named(fields: tuple[MatchField, ...]) -> str:
+    return " and ".join(_FIELD_NAMES[field] for field in fields)
+
+
 @dataclass(frozen=True)
 class LayerVerdict:
     outcome: LayerOutcome
@@ -212,6 +275,8 @@ class ShareVerdict:
     # False when a document declares no source: the reviewer has to be told
     # that nothing checked the audience against what its author read.
     sources_recorded: bool
+    # Every rule that matches or cannot be checked, the person's first.
+    rules: tuple[RuleFinding, ...]
 
 
 def evaluate_share(
@@ -252,12 +317,15 @@ def evaluate_share(
         sources_recorded=(
             facts.sources is not None if facts.kind == "session" else bool(facts.sources)
         ),
+        rules=(*person_side.findings, *org_side.findings),
     )
 
 
 class _Match(Enum):
     YES = "yes"
     NO = "no"
+    # An `allow` that names some of the session's values: it permits nothing.
+    PARTLY = "partly"
     UNKNOWN = "unknown"
 
 
@@ -269,6 +337,7 @@ class _Side:
     applicable: tuple[SharingRule, ...] = ()
     # The groups every applicable `allow` lists. None when no `allow` applies.
     audience_limit: frozenset[str] | None = None
+    findings: tuple[RuleFinding, ...] = ()
 
 
 def _require_layer(
@@ -290,7 +359,8 @@ def _evaluate_side(
         code = _UNAVAILABLE_CODES[policy.problem]
         return _Side(LayerVerdict("unknown", None, (), ()), (Refusal(code, layer, ()),))
 
-    matches = [(rule, _match(rule, facts)) for rule in policy.rules]
+    fields = [(rule, _match_fields(rule, facts)) for rule in policy.rules]
+    matches = [(rule, _combine(found.values())) for rule, found in fields]
     applicable = tuple(rule for rule, match in matches if match is not _Match.NO)
 
     denies = _refs(policy, (rule for rule in applicable if rule.action == "deny"))
@@ -317,7 +387,15 @@ def _evaluate_side(
         verdict = LayerVerdict("hold", policy.policy_version, holds, allows)
     else:
         verdict = LayerVerdict("allow", policy.policy_version, allows, allows)
-    return _Side(verdict, refusals, applicable, _audience_limit(applicable))
+    findings = sorted(
+        (
+            _finding(policy.policy_ref(rule), rule, found, facts)
+            for rule, found in fields
+            if _combine(found.values()) is not _Match.NO
+        ),
+        key=lambda finding: finding.policy_ref,
+    )
+    return _Side(verdict, refusals, applicable, _audience_limit(applicable), tuple(findings))
 
 
 _UNAVAILABLE_CODES: dict[PolicyProblem, RefusalCode] = {
@@ -328,14 +406,45 @@ _UNAVAILABLE_CODES: dict[PolicyProblem, RefusalCode] = {
 }
 
 
-def _match(rule: SharingRule, facts: ShareFacts) -> _Match:
+def _match_fields(rule: SharingRule, facts: ShareFacts) -> dict[MatchField, _Match]:
+    return {
+        "kind": _match_kind(rule, facts),
+        "session": _match_session(rule, facts),
+        "repo": _match_names(rule, rule.repositories, facts.repositories, _match_repository),
+        "workflow": _match_names(rule, rule.workflows, facts.workflows, _match_workflow),
+    }
+
+
+def _combine(results: Iterable[_Match]) -> _Match:
     """AND over the fields: one that is known not to match settles it, even
     beside an unknown one. That is what lets `kind: [session]` keep a rule
     about a session away from documents."""
-    results = (_match_kind(rule, facts), _match_session(rule, facts))
-    if _Match.NO in results:
-        return _Match.NO
-    return _Match.UNKNOWN if _Match.UNKNOWN in results else _Match.YES
+    found = set(results)
+    for result in (_Match.NO, _Match.UNKNOWN, _Match.PARTLY):
+        if result in found:
+            return result
+    return _Match.YES
+
+
+def _finding(
+    policy_ref: str, rule: SharingRule, found: Mapping[MatchField, _Match], facts: ShareFacts
+) -> RuleFinding:
+    def named(result: _Match) -> tuple[MatchField, ...]:
+        return tuple(
+            field
+            for field, match in found.items()
+            # A field the rule does not name matches, and is no reason for anything.
+            if match is result and (result is not _Match.YES or _names_field(rule, field))
+        )
+
+    return RuleFinding(
+        policy_ref=policy_ref,
+        action=rule.action,
+        matched=named(_Match.YES),
+        unchecked=named(_Match.UNKNOWN),
+        partly=named(_Match.PARTLY),
+        permits_content=_permits_content(rule, facts),
+    )
 
 
 def _match_kind(rule: SharingRule, facts: ShareFacts) -> _Match:
@@ -354,6 +463,60 @@ def _match_session(rule: SharingRule, facts: ShareFacts) -> _Match:
     if rule.action != "allow" and facts.session_group_id in rule.sessions:
         return _Match.YES
     return _Match.UNKNOWN if facts.session_id is None else _Match.NO
+
+
+def _names_field(rule: SharingRule, field: MatchField) -> bool:
+    return rule.match is not None and getattr(rule.match, field) is not None
+
+
+def _match_names(
+    rule: SharingRule,
+    patterns: tuple[str, ...] | None,
+    names: tuple[str, ...] | None,
+    match_one: Callable[[str, str], _Match],
+) -> _Match:
+    """One field that a session can have several values of."""
+    if patterns is None:
+        return _Match.YES
+    if names is None:
+        return _Match.UNKNOWN
+    results = {_any_of(match_one(pattern, name) for pattern in patterns) for name in names}
+    if rule.action != "allow":
+        return _any_of(results)
+    # Not `all()`: a session that ran nothing is not one that ran only this.
+    if results == {_Match.YES}:
+        return _Match.YES
+    if _Match.UNKNOWN in results:
+        return _Match.UNKNOWN
+    return _Match.PARTLY if _Match.YES in results else _Match.NO
+
+
+def _any_of(results: Iterable[_Match]) -> _Match:
+    found = set(results)
+    return next(
+        (result for result in (_Match.YES, _Match.UNKNOWN) if result in found), _Match.NO
+    )
+
+
+def _match_repository(pattern: str, identity: str) -> _Match:
+    if _covers(pattern, identity):
+        return _Match.YES
+    pattern_host, _, pattern_path = pattern.partition("/")
+    host, _, path = identity.partition("/")
+    # `git@github-work:acme/platform` names a `Host` of the person's SSH config,
+    # which can stand for any server. Only the path can settle that it differs.
+    is_alias = "." not in host or "." not in pattern_host
+    return _Match.UNKNOWN if is_alias and _covers(pattern_path, path) else _Match.NO
+
+
+def _match_workflow(pattern: str, name: str) -> _Match:
+    return _Match.YES if _covers(pattern, name.lower()) else _Match.NO
+
+
+def _covers(pattern: str, value: str) -> bool:
+    if pattern.endswith("*"):
+        return value.startswith(pattern[:-1])
+    return value == pattern
 
 
 def _permits_content(rule: SharingRule, facts: ShareFacts) -> bool:

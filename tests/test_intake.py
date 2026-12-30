@@ -37,6 +37,7 @@ from stel.sharing.submission import (
     MAX_FILE_BYTES,
     MAX_TEXT_BYTES,
     ShareFileError,
+    StatedFacts,
     parse_share_file,
     session_share_content_hash,
     share_content_hash,
@@ -300,9 +301,22 @@ def _session(**changes: Any) -> dict[str, Any]:
             body=fields["body"],
             access_groups=tuple(fields["access_groups"]),
             source_context_ids=tuple(fields["source_context_ids"]),
+            stated=(
+                StatedFacts.model_validate_json(json.dumps(fields["stated"]))
+                if "stated" in fields
+                else None
+            ),
         ),
     )
     return fields
+
+
+def _stating(
+    repositories: list[str] | None = None, workflows: list[str] | None = None, **changes: Any
+) -> dict[str, Any]:
+    """The same with what an org rule asked about (issue #1137, ADR-0107)."""
+    stated = {"repositories": repositories, "workflows": workflows}
+    return _session(version="share_submission/v4", stated=stated, **changes)
 
 
 def _session_withdrawal(**changes: Any) -> dict[str, Any]:
@@ -361,6 +375,94 @@ def test_the_org_decides_about_a_session_as_a_session(
     group.write(_session(**file))
     _refused(group.run(), reason)
     assert group.rows() == []
+
+
+PLATFORM, BILLING = "github.com/acme/platform", "github.com/acme/billing"
+
+
+def _on(action: str, **match: list[str]) -> dict[str, Any]:
+    return {
+        "id": f"{action}-it", "direction": "out", "action": action,
+        "match": {"kind": ["session"], **match},
+    }
+
+
+def test_the_org_checks_what_the_sender_stated_and_the_row_keeps_it(group: GroupProject) -> None:
+    group.policy(_session_rule(), _on("deny", repo=[PLATFORM]), _on("hold", workflow=["release"]))
+    group.write(_stating([PLATFORM], []))
+    _refused(group.run(), "a `deny` rule applies", "(org:deny-it)")
+
+    group.write(_stating([BILLING], ["release"]))
+    shown = group.run()
+    assert shown.exit_code == 0, shown.output
+    assert f"Repository: {BILLING} (the sender says so; nothing here can check it)" in shown.output
+    assert "org:hold-it (hold) applies: kind and workflow matched" in shown.output
+    assert "On hold:    org:hold-it" in shown.output
+    assert group.rows() == []
+
+    group.accept()
+    (row,) = group.rows()
+    assert json.loads(row["session_facts"]) == {
+        "repositories": [BILLING], "workflows": ["release"]
+    }
+
+
+def test_a_sender_who_skipped_the_check_is_refused_here(group: GroupProject) -> None:
+    """A file that states nothing, as an older stel or an edited one writes it.
+    A sender who states something false is not caught, and the review says so."""
+    group.policy(_session_rule(), _on("deny", repo=[PLATFORM]))
+    group.write(_session())
+    refused = group.run()
+    _refused(refused, "a `deny` rule applies")
+    assert "Repository: not stated" in refused.output
+    assert "org:deny-it (deny) applies, because its repository cannot be checked" in refused.output
+
+    # Stating the other fact does not stand in for the one that was asked.
+    group.write(_stating(workflows=["release"]))
+    _refused(group.run(), "a `deny` rule applies")
+
+    group.policy(_session_rule(match={"kind": ["session"], "workflow": ["release"]}))
+    group.write(_session())
+    _refused(group.run(), "no org rule allows this")
+    assert group.rows() == []
+
+
+def test_what_is_stated_is_covered_by_the_hash_and_held_to_its_shape(group: GroupProject) -> None:
+    group.policy(_session_rule())
+    file = _stating([PLATFORM], ["release"])
+    for stated, reason in (
+        ({"repositories": [BILLING], "workflows": ["release"]}, "content_hash does not match"),
+        ({"repositories": [], "workflows": []}, "`stated.repositories`"),
+        ({"repositories": ["C:\\work"], "workflows": None}, "`stated.repositories.0`"),
+        ({"repositories": None, "workflows": None}, "states neither"),
+    ):
+        group.write(file | {"stated": stated})
+        _refused(group.run(), reason)
+    # A v3 file cannot carry them: a stel that reads v3 would not check them.
+    group.write(file | {"version": "share_submission/v3"})
+    _refused(group.run(), "a key that this kind of file does not have")
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_landing_relation_from_an_earlier_stel_keeps_its_rows(
+    group: GroupProject, asked: bool
+) -> None:
+    """It gains the column only when a row needs it."""
+    group.policy(_session_rule(), _rule())
+    group.accept(_submission())
+    with duckdb.connect(str(group.database)) as connection:
+        connection.execute(f"ALTER TABLE {LANDING_RELATION} DROP COLUMN session_facts")
+
+    group.accept(_stating([PLATFORM]) if asked else _session())
+
+    rows = {row["kind"]: row for row in group.rows()}
+    assert set(rows) == {"document", "findings"}
+    assert ("session_facts" in rows["document"]) is asked
+    if asked:
+        assert rows["document"]["session_facts"] is None
+        assert PLATFORM in rows["findings"]["session_facts"]
+    group.accept(_session_withdrawal())
+    assert [row["kind"] for row in group.rows()] == ["document"]
 
 
 def test_a_sessions_sources_are_checked_and_none_is_an_answer(group: GroupProject) -> None:
@@ -565,6 +667,7 @@ def test_accepting_lands_every_column(group: GroupProject) -> None:
         "prepared_at": datetime(2026, 12, 24, 7, 30, tzinfo=UTC),
         "accepted_at": NOW,
         "accepted_by": "operator-1",
+        "session_facts": None,
     }
     assert list(row) == list(landing_schema())
 

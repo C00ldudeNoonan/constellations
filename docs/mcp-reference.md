@@ -331,7 +331,8 @@ An unusable `sharing.yml` does not stop the server. The caller gets only the
 always answers `missing`, because its `sharing.yml` is that person's own rules.
 
 **What it reveals.** The whole policy: every rule's `id`, its action, the access
-groups and entity types it names, and any session ids it matches on. Comments
+groups and entity types it names, and any session ids, repositories and workflows
+it matches on. Comments
 are not included. It goes to every caller who may read at least one context model
 on this server, so on a server with a public model, to every caller it
 authenticates. Anyone else gets `not_found_or_denied`, or `missing_principal`

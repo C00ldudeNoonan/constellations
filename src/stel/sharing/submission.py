@@ -1,8 +1,9 @@
-"""The files a share travels in: `share_submission/v1`, `v2` or `v3`, and
+"""The files a share travels in: `share_submission/v1` to `v4`, and
 `share_withdrawal/v1` or `v2` (issue #1064, ADR-0087, ADR-0095; issue #1115,
-ADR-0093).
+ADR-0093; issue #1137, ADR-0107).
 
-A note travels as v1 or v2. A session travels as v3, and is taken back with a
+A note travels as v1 or v2. A session travels as v3, or as v4 when the group's
+rules match on its repositories or workflows, and is taken back with a
 `share_withdrawal/v2`.
 
 `stel share` writes them on the person's machine and the group's side reads
@@ -28,7 +29,9 @@ from pydantic import (
 
 from ..config.sharing import AccessGroup, SessionContent, SessionId
 from ..hashing import canonical_fingerprint
+from .evaluate import RepositoryIdentity, WorkflowName
 from .findings import FindingsError, parse_findings
+from .session_facts import MAX_FACTS
 
 SUBMISSION_VERSION = "share_submission/v1"
 # Written only for a share whose sender cleared a credential finding. A stel that
@@ -37,6 +40,9 @@ CLEARED_SUBMISSION_VERSION = "share_submission/v2"
 # A session: its findings or its transcript. A new version, so a stel that
 # knows only notes says it cannot read the file and does not call it malformed.
 SESSION_SUBMISSION_VERSION = "share_submission/v3"
+# A session with what the group's rules asked about it. A stel that cannot check
+# those rules cannot read the file either.
+SESSION_FACTS_SUBMISSION_VERSION = "share_submission/v4"
 WITHDRAWAL_VERSION = "share_withdrawal/v1"
 # Takes back every kind that was shared of one session.
 SESSION_WITHDRAWAL_VERSION = "share_withdrawal/v2"
@@ -57,6 +63,27 @@ _CONTENT_HASH_DOMAIN = "stel-share-content"
 
 # A random id, 128 bits as lowercase hex. Context ids have the same shape.
 HexId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
+
+
+class StatedFacts(BaseModel):
+    """What the sender's stel read from the session's transcripts, sent because
+    a rule of the group matches on it. The group cannot check it.
+
+    None is "not stated", because no rule asked or because it is not known."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+
+    repositories: (
+        Annotated[tuple[RepositoryIdentity, ...], Field(min_length=1, max_length=MAX_FACTS)]
+        | None
+    )
+    workflows: Annotated[tuple[WorkflowName, ...], Field(max_length=MAX_FACTS)] | None
+
+    @model_validator(mode="after")
+    def _states_something(self) -> Self:
+        if self.repositories is None and self.workflows is None:
+            raise ValueError("it states neither the repositories nor the workflows")
+        return self
 
 
 def share_content_hash(
@@ -95,14 +122,24 @@ def session_share_content_hash(
     body: str,
     access_groups: tuple[str, ...],
     source_context_ids: tuple[str, ...],
+    stated: StatedFacts | None,
 ) -> str:
     """What a person accepts when they share a session.
 
     It covers which session and which form of it, so the hash of a session's
     findings cannot be used to send its transcript, or another session's. The
     sources are always a set here: a session whose sources are not known is
-    not shared.
+    not shared. What is stated of the session is covered too, because it leaves
+    with the share. Without any the hash is what it was before facts existed.
     """
+    facts = (
+        {}
+        if stated is None
+        else {
+            "repositories": _sorted_or_none(stated.repositories),
+            "workflows": _sorted_or_none(stated.workflows),
+        }
+    )
     return canonical_fingerprint(
         {
             "kind": content,
@@ -112,9 +149,14 @@ def session_share_content_hash(
             "body": body,
             "access_groups": sorted(set(access_groups)),
             "source_context_ids": sorted(set(source_context_ids)),
+            **facts,
         },
         domain=_CONTENT_HASH_DOMAIN,
     )
+
+
+def _sorted_or_none(values: tuple[str, ...] | None) -> list[str] | None:
+    return None if values is None else sorted(set(values))
 
 
 def text_problem(title: str, body: str) -> str | None:
@@ -200,10 +242,9 @@ class ClearedShareSubmission(_Submission):
 Submission = ShareSubmission | ClearedShareSubmission
 
 
-class SessionShareSubmission(_File):
+class SessionSubmission(_File):
     """A session's findings, or its transcript (ADR-0093)."""
 
-    version: Literal["share_submission/v3"] = SESSION_SUBMISSION_VERSION
     kind: SessionContent
     # The session's id, which is why this is not a `HexId`.
     origin_id: SessionId
@@ -219,6 +260,10 @@ class SessionShareSubmission(_File):
     content_hash: str
     # The sender's claim, or None. It clears nothing on the group's side.
     not_a_credential: ClearedFindings | None
+
+    def stated_facts(self) -> StatedFacts | None:
+        """What the sender said of the session, or None when nothing was said."""
+        return None
 
     @model_validator(mode="after")
     def _content_is_whole(self) -> Self:
@@ -238,10 +283,23 @@ class SessionShareSubmission(_File):
             body=self.body,
             access_groups=self.access_groups,
             source_context_ids=self.source_context_ids,
+            stated=self.stated_facts(),
         )
         if self.content_hash != expected:
             raise ValueError("content_hash does not match the content")
         return self
+
+
+class SessionShareSubmission(SessionSubmission):
+    version: Literal["share_submission/v3"] = SESSION_SUBMISSION_VERSION
+
+
+class SessionFactsSubmission(SessionSubmission):
+    version: Literal["share_submission/v4"] = SESSION_FACTS_SUBMISSION_VERSION
+    stated: StatedFacts
+
+    def stated_facts(self) -> StatedFacts | None:
+        return self.stated
 
 
 class ShareWithdrawal(_ShareFile):
@@ -256,12 +314,19 @@ class SessionWithdrawal(_File):
     origin_id: SessionId
 
 
-ShareFile = Submission | SessionShareSubmission | ShareWithdrawal | SessionWithdrawal
+ShareFile = (
+    Submission
+    | SessionShareSubmission
+    | SessionFactsSubmission
+    | ShareWithdrawal
+    | SessionWithdrawal
+)
 
 _MODELS: dict[str, type[ShareFile]] = {
     SUBMISSION_VERSION: ShareSubmission,
     CLEARED_SUBMISSION_VERSION: ClearedShareSubmission,
     SESSION_SUBMISSION_VERSION: SessionShareSubmission,
+    SESSION_FACTS_SUBMISSION_VERSION: SessionFactsSubmission,
     WITHDRAWAL_VERSION: ShareWithdrawal,
     SESSION_WITHDRAWAL_VERSION: SessionWithdrawal,
 }

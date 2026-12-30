@@ -15,6 +15,7 @@ is reported by position only.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +34,11 @@ from pydantic import (
 
 from ..hashing import canonical_fingerprint
 from ..paths import is_link
-from ..transcripts.contract import SESSION_ID_PATTERN
+from ..transcripts.contract import (
+    REPOSITORY_IDENTITY_PATTERN,
+    SESSION_ID_PATTERN,
+    WORKFLOW_NAME_PATTERN,
+)
 from .loader import ConfigError, _validate_config_file
 from .yaml_diagnostics import (
     YAML_LOAD_FAILURES,
@@ -57,13 +62,23 @@ ShareKind = Literal["session", "document"]
 SessionContent = Literal["findings", "transcript"]
 NoticeRecipient = Literal["person", "admin"]
 PolicyProblem = Literal["missing", "invalid", "stale", "unreadable"]
+MatchField = Literal["kind", "session", "repo", "workflow"]
 
 DEFAULT_CONTENT: SessionContent = "findings"
 
 _MAX_PROBLEMS_SHOWN = 20
 
-# In the contract, and not implemented yet (ALE-1166).
-_UNIMPLEMENTED_MATCHERS = ("repo", "workflow", "topic")
+# Why a matcher a reader may expect is refused by name (ADR-0107).
+_REFUSED_MATCHERS = {
+    "topic": "this version of stel does not implement matching on `topic`",
+    "project": (
+        "stel does not match on `project`: a landed transcript keeps only the first folder "
+        "a session worked in, so a rule about another one would miss it. Use `repo`"
+    ),
+}
+
+_REPOSITORY = re.compile(REPOSITORY_IDENTITY_PATTERN)
+_WORKFLOW = re.compile(WORKFLOW_NAME_PATTERN)
 
 
 def _in_canonical_order[T: str](values: tuple[T, ...]) -> tuple[T, ...]:
@@ -75,6 +90,44 @@ type _AnyOf[T: str] = Annotated[
     tuple[T, ...], Field(min_length=1), AfterValidator(_in_canonical_order)
 ]
 
+
+def _repository_pattern(value: str) -> str:
+    """`github.com/acme/platform`, or a beginning of one and a `*`.
+
+    Everything that could never equal a recorded identity is refused, because a
+    `deny` that matches nothing looks like one that works."""
+    text = value.lower()
+    host, _, path = text.partition("/")
+    # Whatever the `*` stands for, one more letter has to make an identity.
+    identity = f"{text[:-1]}x" if text.endswith("*") else text
+    if (
+        not value.isascii()
+        or _REPOSITORY.fullmatch(identity) is None
+        or text.endswith(".git")
+        # `acme/platform` would be read as the host `acme`.
+        or ("." not in host and "/" not in path)
+    ):
+        raise ValueError(
+            "name a repository as `host/owner/name`, such as `github.com/acme/platform`: "
+            "not a URL, a folder or a name without its host. It may end in `*`"
+        )
+    return text
+
+
+def _workflow_pattern(value: str) -> str:
+    text = value.lower()
+    if not value.isascii() or (
+        text != "*" and _WORKFLOW.fullmatch(text.removesuffix("*")) is None
+    ):
+        raise ValueError(
+            "name a workflow as a transcript does, such as `release` or `acme:release`, "
+            "without a leading `/`. It may end in `*`"
+        )
+    return text
+
+
+RepositoryPattern = Annotated[str, AfterValidator(_repository_pattern)]
+WorkflowPattern = Annotated[str, AfterValidator(_workflow_pattern)]
 RuleId = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 ]
@@ -110,26 +163,29 @@ class RuleMatch(_PolicyModel):
 
     session: _AnyOf[SessionId] | None = None
     kind: _AnyOf[ShareKind] | None = None
+    # A trailing `*` stands for any ending, `/` included. Lowercase: an identity
+    # is recorded that way, and a workflow's case is not compared.
+    repo: _AnyOf[RepositoryPattern] | None = None
+    workflow: _AnyOf[WorkflowPattern] | None = None
 
     @model_validator(mode="before")
     @classmethod
     def _only_implemented_matchers(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            named = [name for name in _UNIMPLEMENTED_MATCHERS if name in data]
-            if named:
+            reasons = [reason for name, reason in _REFUSED_MATCHERS.items() if name in data]
+            if reasons:
                 raise ValueError(
-                    f"this version of stel does not implement matching on {_quoted(named)}; "
-                    "it matches on `session` and `kind` only, and refuses the policy "
-                    "rather than ignore the rule"
+                    f"{'; '.join(reasons)}. The policy is refused rather than read without "
+                    "the rule"
                 )
         return data
 
     @model_validator(mode="after")
     def _names_something(self) -> Self:
-        if self.session is None and self.kind is None:
+        if all(getattr(self, name) is None for name in type(self).model_fields):
             raise ValueError(
-                "`match` names nothing; name a `session` or a `kind`, or remove "
-                "`match` for a rule that applies to everything"
+                "`match` names nothing; name a `session`, `kind`, `repo` or `workflow`, or "
+                "remove `match` for a rule that applies to everything"
             )
         return self
 
@@ -151,8 +207,8 @@ class SharingRule(_PolicyModel):
             return data
         if data.get("action") == "require":
             raise ValueError(
-                "this version of stel does not implement the action `require`; "
-                "it must name a `repo` or `workflow`, which cannot be matched yet"
+                "this version of stel does not implement the action `require`: it holds only "
+                "for a session whose person was shown the rule first, and nothing records that"
             )
         if data.get("direction") == "in":
             raise ValueError(
@@ -194,6 +250,14 @@ class SharingRule(_PolicyModel):
         """The sessions this rule names, or None when it covers any."""
         return None if self.match is None else self.match.session
 
+    @property
+    def repositories(self) -> tuple[str, ...] | None:
+        return None if self.match is None else self.match.repo
+
+    @property
+    def workflows(self) -> tuple[str, ...] | None:
+        return None if self.match is None else self.match.workflow
+
 
 class SharingPolicyDocument(_PolicyModel):
     version: Literal["sharing_policy/v1"]
@@ -213,6 +277,15 @@ class SharingPolicy:
 
     def policy_ref(self, rule: SharingRule) -> str:
         return f"{self.layer}:{rule.id}"
+
+    def sessions_matched_on(self, field: Literal["repo", "workflow"]) -> bool:
+        """Whether a rule that covers sessions needs this fact about one."""
+        return any(
+            rule.match is not None
+            and getattr(rule.match, field) is not None
+            and "session" in rule.kinds
+            for rule in self.rules
+        )
 
 
 class SharingPolicyError(ConfigError):

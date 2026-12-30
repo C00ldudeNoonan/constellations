@@ -18,6 +18,7 @@ from stel.sharing import redaction
 from stel.sharing.ledger import LEDGER_PATH, Ledger, read_ledger
 from stel.sharing.submission import (
     SESSION_SUBMISSION_VERSION,
+    SessionFactsSubmission,
     SessionShareSubmission,
     SessionWithdrawal,
     ShareFileError,
@@ -492,6 +493,110 @@ def test_a_ledger_of_notes_cannot_hold_a_session(sessions: Sessions) -> None:
         Ledger.model_validate(older, strict=False)
 
 
+# --- rules on its repositories and workflows (issue #1137, ADR-0107) -----------------
+
+_PLATFORM, _BILLING = "github.com/acme/platform", "github.com/acme/billing"
+
+
+def _worked(identity: str | None, *workflows: str, status: str = "known") -> dict[str, Any]:
+    return {
+        "repository": {"identity": identity, "status": status, "source": "checkout"},
+        "workflows": [
+            {"kind": "slash_command", "name": name, "exchange_ordinal": 0} for name in workflows
+        ],
+    }
+
+
+def _on(action: str, **match: list[str]) -> dict[str, Any]:
+    return {
+        "id": f"{action}-it", "direction": "out", "action": action,
+        "match": {"kind": ["session"], **match},
+    }
+
+
+def test_the_dry_run_says_which_rule_applies_and_only_what_is_asked_is_sent(
+    sessions: Sessions, clock: Clock
+) -> None:
+    sessions.land(sessions.session(**_worked(_BILLING, "Release", "hiring-plan")))
+    write_policy(sessions.project.dir / "sharing.yml", _on("hold", workflow=["hiring-*"]))
+    write_policy(sessions.project.org, _allow(), _on("deny", repo=[_PLATFORM]))
+
+    shown = sessions.accept()
+
+    assert f"Repository: {_BILLING} (sent, because an org rule matches on it)" in shown
+    assert "Workflows:  hiring-plan, release (not sent)" in shown
+    assert "person:hold-it (hold) applies: kind and workflow matched" in shown
+    assert "org:sessions-findings (allow) permits this: kind matched" in shown
+    assert "org:deny-it" not in shown
+    clock.now = AFTER_HOLD
+    assert_refused(sessions.send(), "a `hold` rule applies (person:hold-it)", sessions.project)
+    sent = sessions.send("--release-hold")
+    assert sent.exit_code == 0, sent.output
+    file = sessions.project.out.read_text(encoding="utf-8")
+    submission = parse_share_file(file.encode("utf-8"))
+    assert isinstance(submission, SessionFactsSubmission)
+    assert submission.stated.repositories == (_BILLING,)
+    assert submission.stated.workflows is None
+    assert "hiring" not in file
+
+
+@pytest.mark.parametrize(
+    ("worked", "said"),
+    [
+        (_worked(_PLATFORM), "applies: kind and repository matched"),
+        # Its folder, on Windows or not, was gone when the transcript was converted.
+        (
+            {**_worked(None, status="missing_directory"), "project_path": "C:\\work\\platform"},
+            "applies, because its repository cannot be checked",
+        ),
+        ({}, "applies, because its repository cannot be checked"),
+    ],
+    ids=["matched", "folder-gone", "older-transcript"],
+)
+@pytest.mark.parametrize("side", ["person", "org"])
+def test_a_deny_on_a_repository_stops_the_share_on_this_machine(
+    sessions: Sessions, worked: dict[str, Any], said: str, side: str
+) -> None:
+    sessions.land(sessions.session(**worked))
+    deny = _on("deny", repo=[_PLATFORM])
+    if side == "person":
+        write_policy(sessions.project.dir / "sharing.yml", deny)
+    else:
+        write_policy(sessions.project.org, _allow(), deny)
+
+    refused = sessions.propose()
+
+    assert_refused(refused, "a `deny` rule applies", sessions.project)
+    assert f"{side}:deny-it (deny) {said}" in refused.output
+    if not worked:
+        assert "Repository: not known: a landed transcript was converted before" in refused.output
+
+
+def test_a_subagent_in_another_repository_counts(sessions: Sessions) -> None:
+    sessions.land(sessions.session(involved_session_ids=[AGENT], **_worked(_BILLING)))
+    sessions.land(document(AGENT, parent_session_id=SESSION, **_worked(_PLATFORM)))
+    write_policy(sessions.project.org, _allow(), _on("deny", repo=[_PLATFORM]))
+    assert_refused(sessions.propose(), "a `deny` rule applies", sessions.project)
+
+    write_policy(
+        sessions.project.org, {**_allow(), "match": {"kind": ["session"], "repo": [_BILLING]}}
+    )
+    refused = sessions.propose()
+    assert_refused(refused, "no org rule allows this", sessions.project)
+    assert "permits nothing: not every repository of the session is in it" in refused.output
+
+
+def test_a_group_that_starts_to_ask_during_the_hold_needs_a_new_proposal(
+    sessions: Sessions, clock: Clock
+) -> None:
+    """What would now leave was not in the dry run the person accepted."""
+    sessions.land(sessions.session(**_worked(_BILLING)))
+    sessions.accept()
+    write_policy(sessions.project.org, _allow(), _on("deny", repo=[_PLATFORM]))
+    clock.now = AFTER_HOLD
+    assert_refused(sessions.send(), "now ask for other facts", sessions.project)
+
+
 # --- the file ------------------------------------------------------------------
 
 
@@ -499,7 +604,7 @@ def _file(**changes: Any) -> dict[str, Any]:
     content: dict[str, Any] = {
         "content": "findings", "session_id": SESSION, "session_group_id": None,
         "title": "T", "body": _FINDINGS, "access_groups": ("eng",),
-        "source_context_ids": (_GROUP_ID,),
+        "source_context_ids": (_GROUP_ID,), "stated": None,
     }
     content.update({key: changes.pop(key) for key in list(changes) if key in content})
     return {

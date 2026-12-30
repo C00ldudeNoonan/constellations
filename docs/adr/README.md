@@ -110,6 +110,7 @@ history (issue #311).
 | [0101](0101-the-graphiti-export-keeps-checking-its-records-against-graphiti-core.md) | The Graphiti export keeps checking its records against graphiti-core, and so keeps the `graphiti` extra: the loader saves record by record, so without the check a drifted model leaves a partly written store | accepted; confirms 0065 |
 | [0102](0102-a-transcript-document-names-the-threads-it-involved-or-says-it-cannot.md) | Every transcript document lists the other threads its transcript involved, as `transcript/v1.8`; a launch that names no thread makes the list null, and Codex's automatic reviews are flagged, not listed | accepted |
 | [0103](0103-a-revoke-leaves-a-tombstone-and-is-finished-only-when-nothing-is-found.md) | Taking a share back writes a tombstone before anything is deleted, which blocks it for good; `stel revoke` finishes what is due by building every model downstream, and only when a search for the share's ids then finds nothing | accepted |
+| [0107](0107-a-rule-matches-a-sessions-recorded-facts-and-the-sender-states-only-what-is-asked.md) | A sharing rule matches the repositories and workflows of the whole session, an `allow` only when it names all of them; the sender's file states only the facts the group's rules ask for, and the group cannot check them | proposed |
 
 ## When to write one
 

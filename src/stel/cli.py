@@ -77,8 +77,10 @@ if TYPE_CHECKING:
     from .runner import BuildResult, ModelRunResult, RunError
     from .search import SearchFilter, SearchResult
     from .sharing.credentials import CredentialFinding
+    from .sharing.evaluate import ShareVerdict
     from .sharing.intake import SessionWithdrawalReview, SubmissionReview, WithdrawalReview
-    from .sharing.submission import ClearedFindings
+    from .sharing.session_facts import SessionFacts
+    from .sharing.submission import ClearedFindings, StatedFacts
 
 # Click declarations run at import, so these constants are literals here rather
 # than imports from modules that load the heavy stack. Each is pinned to its
@@ -4979,12 +4981,15 @@ def _echo_share_preview(preview: SharePreview) -> None:
     click.echo(f"Title:      {title}")
     click.echo(f"Audience:   {audience}")
     _echo_share_sources(preview)
+    if preview.session is not None:
+        _echo_session_facts(preview.session.facts, preview.stated)
     for label, side in (("You:", verdict.person), ("Org:", verdict.org)):
         refs = f" ({', '.join(side.policy_refs)})" if side.policy_refs else ""
         version = f", policy {side.policy_version}" if side.policy_version else ""
         click.echo(f"{label:<12}{side.outcome.replace('_', ' ')}{refs}{version}")
     policy_source, _ = _visible_on_stdout(preview.org_policy_source)
     click.echo(f"Org policy: {policy_source}")
+    _echo_rules(verdict)
     replaced = ", ".join(f"{count} {kind}" for kind, count in preview.replaced.items())
     click.echo(f"Redacted:   {replaced or 'nothing was found'}")
     _echo_cleared(
@@ -5024,6 +5029,34 @@ def _echo_share_sources(preview: SharePreview) -> None:
         f"Sources:    {', '.join(ids)} (every group record in {read_from}; checked by the "
         "group on arrival)"
     )
+
+
+def _echo_session_facts(facts: SessionFacts, stated: StatedFacts | None) -> None:
+    for label, values, gap, sent in (
+        (
+            "Repository:",
+            facts.repositories,
+            facts.repository_gap,
+            stated is not None and stated.repositories is not None,
+        ),
+        (
+            "Workflows:",
+            facts.workflows,
+            facts.workflow_gap,
+            stated is not None and stated.workflows is not None,
+        ),
+    ):
+        if values is None:
+            click.echo(f"{label:<12}not known: {gap}")
+            continue
+        where = "sent, because an org rule matches on it" if sent else "not sent"
+        click.echo(f"{label:<12}{', '.join(values) or 'none'} ({where})")
+
+
+def _echo_rules(verdict: ShareVerdict) -> None:
+    for number, rule in enumerate(verdict.rules):
+        label = "" if number else "Rules:"
+        click.echo(f"{label:<12}{rule.policy_ref} ({rule.action}) {rule.message}")
 
 
 def _echo_share_body(visible: str) -> None:
@@ -5135,12 +5168,14 @@ def _echo_submission_review(review: SubmissionReview) -> None:
             f"Sources:    {listed} (as the sender's stel read them from the session's "
             "transcript)"
         )
+        _echo_stated_facts(review.stated)
     elif row.source_context_ids is None:
         click.echo("Sources:    not recorded, so nothing checked the audience against them")
     else:
         click.echo(f"Sources:    {', '.join(row.source_context_ids)}")
     click.echo(f"Allowed by: {row.policy_ref or 'no rule'}")
     click.echo(f"Policy:     {row.policy_version or 'none'}")
+    _echo_rules(review.verdict)
     if org.outcome == "hold":
         click.echo(f"On hold:    {', '.join(org.policy_refs)}. Accepting it releases the hold")
     replaced = ", ".join(f"{count} {kind}" for kind, count in review.replaced.items())
@@ -5168,6 +5203,18 @@ def _echo_submission_review(review: SubmissionReview) -> None:
     click.echo(f"Share:      {row.share_id} ({row.kind} {row.origin_id})")
     click.echo(f"Submitted:  content {row.submitted_content_hash}")
     click.echo(f"Lands as:   content {row.content_hash}")
+
+
+def _echo_stated_facts(stated: StatedFacts | None) -> None:
+    for label, values in (
+        ("Repository:", None if stated is None else stated.repositories),
+        ("Workflows:", None if stated is None else stated.workflows),
+    ):
+        if values is None:
+            click.echo(f"{label:<12}not stated")
+        else:
+            said = ", ".join(sorted(set(values))) or "none"
+            click.echo(f"{label:<12}{said} (the sender says so; nothing here can check it)")
 
 
 def _echo_sender_claim(claim: ClearedFindings) -> None:

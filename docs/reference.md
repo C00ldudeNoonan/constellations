@@ -8562,7 +8562,8 @@ that the exchange exists, not that the finding is true.
 
 **All of a session's findings are one share.** They travel in one file under the
 session's id, so sharing again replaces what the group has, and a finding you
-removed is gone. The file is a `share_submission/v3`. It holds the redacted
+removed is gone. The file is a `share_submission/v3`, or a `v4` when it
+[states a repository or workflow](#rules-on-a-repository-or-workflow). It holds the redacted
 findings, the audience, the session's id and its `session_group_id`, and the
 sources. It holds nothing of the transcript and no path.
 
@@ -8802,9 +8803,9 @@ soon, and then run [`stel revoke`](#delete-what-was-taken-back): the text can be
 found until that ends. A withdrawal for a share that never landed is refused:
 delete the share's own file.
 
-**A session** arrives as a `share_submission/v3`, and the review has a `Session:`
-line with its id and whether it is `findings` or a `transcript`. It differs from
-a note in four ways:
+**A session** arrives as a `share_submission/v3` or `v4`, and the review has a
+`Session:` line with its id and whether it is `findings` or a `transcript`. It
+differs from a note in five ways:
 
 - The org rule has to be one for `kind: [session]`, and for a transcript one
   with `content: transcript`. A `deny` or `hold` that names the session's id, or
@@ -8812,6 +8813,10 @@ a note in four ways:
 - Its sources are always listed, and each is checked as above. `none` means the
   sender's stel found that the session used no group record. The list is the
   sender's: you cannot check that nothing is missing from it.
+- `Repository:` and `Workflows:` show what a `v4` file states, for your rules
+  that [match on them](#rules-on-a-repository-or-workflow). stel cannot check
+  either. A file that does not state what a `deny` or `hold` asks is refused or
+  held by that rule.
 - Findings land as one row with `kind` `findings`, and a transcript as another
   with `kind` `transcript`. `origin_id` is the session's id. A newer file
   replaces the row, so a finding the sender removed is gone.
@@ -8979,6 +8984,14 @@ add it, a session's row is left out and the run says why. A rule that names only
 the id a Codex session's threads share is checked on arrival and not at a build,
 because the row does not keep that id.
 
+**Rules on a repository or workflow** are asked again with what the sender
+stated, which the row keeps in `session_facts`. Your `raw_shares` has to read
+that field; a project scaffolded before it existed needs it added to the
+`fields` of the extraction and of the model. A share accepted before a rule
+asked holds nothing to ask about, so a new `deny` on a repository takes out
+**every** session that does not state one. The run names each. Their senders can
+send them again.
+
 **Who can find a share.** Rows are never public, and the index filters on
 `access_groups`, so a reader needs one of the share's groups. `stel search` has
 no verified reader and refuses the index: search it through
@@ -8993,9 +9006,8 @@ not been run.
 
 A `sharing.yml` decides what may leave a personal project for a group.
 [`stel share`](#share-a-note-with-a-group) and
-[`stel intake`](#accept-a-share-into-a-group) read it for notes. Agent sessions
-cannot be shared yet, so rules about them have no effect today, except that a
-`deny` or `hold` that names a session also covers notes (see "The decision").
+[`stel intake`](#accept-a-share-into-a-group) read it, for notes and for agent
+sessions.
 
 The design is [ADR-0083](adr/0083-a-share-needs-the-persons-consent-and-the-orgs-permission-checked-on-each-side.md),
 and [ADR-0087](adr/0087-a-share-lands-through-a-group-side-command-not-an-mcp-write-tool.md)
@@ -9026,14 +9038,24 @@ rules:
       session: [3f2a7c1e-5b0d-4c7e-9a55-0d5b1f7f2c11]
       kind: [session]
     action: deny
+  - id: release-review
+    direction: out
+    match:
+      kind: [session]
+      repo: [github.com/acme/platform]
+      workflow: [release, "release-*"]
+    action: hold
 ```
 
 **Rules.** `id`, `direction` and `action` are required. `match` takes `session`
-(session ids) and `kind` (`session`, `document`); the fields combine with AND, a
+(session ids), `kind` (`session`, `document`), and
+[`repo` and `workflow`](#rules-on-a-repository-or-workflow); the fields combine with AND, a
 field's values with OR, and a rule with no `match` applies to everything its
 action covers. `content` and `access_groups` belong on an `allow`: an org
 `allow` must list `access_groups`, and a personal policy cannot. `redact` adds
-entity types to the baseline redaction and never removes any.
+entity types to the baseline redaction and never removes any. `notify` prints who
+to tell; stel tells nobody. Both go on an `allow`, `hold` or `deny`, and are not
+actions themselves.
 
 **The decision.**
 
@@ -9058,15 +9080,78 @@ entity types to the baseline redaction and never removes any.
 
 **What the loader refuses.** Unknown keys, any other `version`, a setting left
 empty, a setting with no effect where it is written, a repeated rule `id`, YAML
-aliases, and anything but a regular, non-symlink file. The matchers `repo`,
-`workflow` and `topic`, the action `require` and `direction: in` are part of the
-design but not of this version, and a policy that uses one is refused rather
-than read without it. Errors give the file, line and setting, never the file's
+aliases, and anything but a regular, non-symlink file. The matcher `topic`, the
+action `require` and `direction: in` are part of the design but not of this
+version, and a policy that uses one is refused rather than read without it. So
+is one with a `repo` or `workflow` read by stel 0.36.0 or earlier: upgrade
+everyone who shares before adding such a rule. Errors give the file, line and setting, never the file's
 own text.
 
 `policy_version` is a hash of what the policy says: layout, comments, line
 endings and the order of keys, rules and list values do not change it. A rule is
 referred to as `<layer>:<rule id>`, such as `org:platform-sessions`.
+
+### Rules on a repository or workflow
+
+A rule can match on where a session worked (`repo`) and what it ran
+(`workflow`). Both are read from the landed transcript, as
+[`repository` and `workflows`](#agent-transcripts), of the session and of every
+subagent or thread it involved. Nothing in the text is looked at. The design is
+[ADR-0107](adr/0107-a-rule-matches-a-sessions-recorded-facts-and-the-sender-states-only-what-is-asked.md).
+
+| | `repo` | `workflow` |
+| --- | --- | --- |
+| Names | `host/owner/name`, such as `github.com/acme/platform` | A slash command, skill or scheduled task, such as `release` or `acme:release`, without the `/` |
+| Upper and lower case | The same | The same |
+| A `*` at the end | Any ending, so `github.com/acme/*` covers every repository of `acme`, in subgroups too | Any ending. `"*"` alone is any workflow |
+
+There is no other pattern. A URL, a folder such as `C:\work\platform` and a name
+without its host are refused, because a rule that can match nothing looks like
+one that works. There is no matcher for a project folder: a transcript keeps
+only the first folder a session worked in.
+
+**A session can have several.** A `deny` or `hold` applies if it names one of
+them. An `allow` permits only if it names all of them, in one rule, because what
+was done in the others is in the share too. Commands such as `/clear` count.
+
+**A fact that is not known goes the strict way.** The `deny` or `hold` applies and
+the `allow` permits nothing. A repository is not known when a folder has no
+remote, is not in git or was gone when the transcript was converted, when the
+session's folders are not all in one repository, or when the document is older
+than `transcript/v1.3`. A session that ran no workflow is known to have run none:
+a `deny` on a workflow does not apply to it, and an `allow` does not permit it.
+A note has neither, so put `kind: [session]` on a `deny` or `hold` that should
+leave notes alone.
+
+**The dry run says why.** `Repository:` and `Workflows:` show the facts, or what is
+missing. `Rules:` lists each rule that bears on the share, yours and the org's:
+
+```text
+Repository: github.com/acme/platform (sent, because an org rule matches on it)
+Workflows:  release, triage (not sent)
+You:        hold (person:release-review), policy 3f0c...
+Org:        allow (org:platform-sessions), policy 91be...
+Rules:      person:release-review (hold) applies: kind and workflow matched
+            org:platform-sessions (allow) permits this: kind and repository matched
+```
+
+**What the group learns.** The file states a fact only if a rule in the org's
+policy matches on it, and then states all of that fact: every repository, or
+every workflow. The dry run marks which, and the hash you accept covers them.
+Your own rules never leave your machine.
+
+**What the group can check.** The same decision is made again by `stel intake`,
+with the org's policy as it is then. The facts in the file are the sender's
+word. A file without them is refused by a `deny`, so skipping the check does not
+help, but a file that states something false is not caught. A name is also only
+as good as the record:
+
+- A Claude Code session's repository is the `origin` of its folder when the
+  transcript was converted, not when the session ran.
+- A fork is another repository, and so is the same one under another host name.
+- A host that is an alias in someone's SSH config, such as
+  `github-work/acme/platform`, can be any server. If the rest of the name fits, the
+  rule cannot be checked, and goes the strict way.
 
 **Serving it.** `stel mcp serve` reads the `sharing.yml` of the project it serves
 once, at startup, and hands it out through the read-only

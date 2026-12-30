@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from ..transcripts.contract import TranscriptDocument, TranscriptExchange
+from .session_facts import SessionFacts, session_facts
 
 _CONTEXT_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -35,6 +36,8 @@ class SessionSources:
     context_ids: tuple[str, ...]
     # How many landed documents the ids were read from, the session's included.
     documents: int
+    # Where the same documents say it worked, and what they say it ran.
+    facts: SessionFacts
 
 
 def session_sources(
@@ -84,7 +87,11 @@ def session_sources(
             "a landed transcript records a source whose id is not a context id, so the "
             "group could not look it up"
         )
-    return SessionSources(context_ids=tuple(sorted(context_ids)), documents=len(documents))
+    return SessionSources(
+        context_ids=tuple(sorted(context_ids)),
+        documents=len(documents),
+        facts=session_facts(documents.values()),
+    )
 
 
 def _involved(document: TranscriptDocument) -> tuple[str, ...]:

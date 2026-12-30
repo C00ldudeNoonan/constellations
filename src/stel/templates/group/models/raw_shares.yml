@@ -18,6 +18,7 @@ models:
           - policy_version
           - prepared_at
           - accepted_at
+          - session_facts
     materialization: incremental
     fields:
       - {name: share_id, data_type: string}
@@ -33,6 +34,10 @@ models:
       - {name: policy_version, data_type: string}
       - {name: prepared_at, data_type: string}
       - {name: accepted_at, data_type: string}
+      # What a session's sender said of its repositories and workflows, as JSON
+      # text. Rules in `sharing.yml` that match on `repo` or `workflow` need it
+      # at every build. Empty for a note, and when no rule asked.
+      - {name: session_facts, data_type: string}
     tests:
       - not_null: [share_id, kind, owner_subject, title, body, access_groups]
       - unique: share_id

@@ -2427,41 +2427,48 @@ def test_a_served_query_does_not_wait_for_its_own_log_write() -> None:
     39.7s to 13.7s. `test_a_slow_log_write_cannot_time_out_a_served_answer`
     proves the write is outside the *deadline*; this proves the caller does
     not wait for it at all.
+
+    The proof is the order of events, not a wall-clock bound, which failed on a
+    busy machine with nothing wrong (issue #1147): the write cannot end until
+    `submit` has returned, because only the line after it lets the write go on.
     """
     from stel.mcp_server.query_log import BufferedQueryLog
 
-    released = threading.Event()
-    written: list[Mapping[str, Any]] = []
+    submit_returned = threading.Event()
+    events: list[str] = []
 
     def slow_write(rows: list[Mapping[str, Any]]) -> None:
-        released.wait(timeout=5)
-        written.extend(rows)
+        # The timeout is only reached when the caller waits for this write. It
+        # turns that deadlock into a wrong order.
+        submit_returned.wait(timeout=10)
+        events.extend(f"wrote {row['logged_at']}" for row in rows)
 
     buffer = BufferedQueryLog(
         slow_write, max_rows_per_flush=1, flush_interval_seconds=0.05
     )
-    started = time.monotonic()
     buffer.submit({"logged_at": "now"})
-    submit_seconds = time.monotonic() - started
+    events.append("submit returned")
+    submit_returned.set()
+    buffer.close(timeout_seconds=10)
 
-    # The writer is still blocked, so anything but a near-instant return means
-    # the caller is waiting on the warehouse.
-    assert submit_seconds < 0.1
-    assert written == []
-
-    released.set()
-    buffer.close(timeout_seconds=5)
-    assert len(written) == 1
+    assert events == ["submit returned", "wrote now"]
 
 
 def test_a_full_query_log_queue_drops_rows_rather_than_blocking() -> None:
-    """A log line must never cost an answer, including in latency."""
+    """A log line must never cost an answer, including in latency.
+
+    No write can end before all 50 rows are submitted, so a `submit` that waited
+    for room in the queue could not return until the writer gave up (issue
+    #1147: this was a wall-clock bound too).
+    """
     from stel.mcp_server.query_log import BufferedQueryLog
 
-    release = threading.Event()
+    all_submitted = threading.Event()
+    gave_up = threading.Event()
 
     def blocked_write(rows: list[Mapping[str, Any]]) -> None:
-        release.wait(timeout=5)
+        if not gave_up.is_set() and not all_submitted.wait(timeout=10):
+            gave_up.set()
 
     buffer = BufferedQueryLog(
         blocked_write,
@@ -2470,14 +2477,15 @@ def test_a_full_query_log_queue_drops_rows_rather_than_blocking() -> None:
         max_pending=2,
     )
     try:
-        started = time.monotonic()
         for index in range(50):
             buffer.submit({"logged_at": str(index)})
-        assert time.monotonic() - started < 1.0
-        assert buffer.dropped_rows > 0
     finally:
-        release.set()
-        buffer.close(timeout_seconds=5)
+        all_submitted.set()
+        buffer.close(timeout_seconds=10)
+
+    assert not gave_up.is_set(), "submit waited for the writer to make room"
+    # Two rows fit in the queue, and the blocked writer holds one at most.
+    assert buffer.dropped_rows >= 47
 
 
 def test_a_quiet_server_still_flushes_its_last_query() -> None:

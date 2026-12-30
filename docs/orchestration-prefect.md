@@ -19,7 +19,7 @@ pip install "prefect-stel @ git+https://github.com/C00ldudeNoonan/constellations
 ```
 
 `prefect-stel` is not on PyPI yet; that line installs it from this repository.
-It needs Python 3.10 or later and Prefect 3.7 or later, below 4. It reads
+It needs Python 3.11 or later and Prefect 3.7 or later, below 4. It reads
 `run_results` `schema_version: 2` and `manifest_version` 6 and 7, which stel
 writes from 0.36.0, and refuses any other rather than guess.
 

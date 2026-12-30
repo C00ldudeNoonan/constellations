@@ -68,7 +68,13 @@ from .agent_context import canonical_entity_key, make_entity_id
 from .config import load_project
 from .config.class_hierarchy import ClassDeclaration, class_ancestors, class_parents
 from .config.vocabulary import Vocabulary, VocabularyTerm, declared_terms
-from .graph_graphiti import group_id_for, require_graphiti, serialize_document
+from .graph_graphiti import (
+    GraphitiModelError,
+    check_models,
+    group_id_for,
+    require_graphiti,
+    serialize_document,
+)
 from .graph_rdf import RDF_FORMATS, require_rdflib, serialize_rows
 from .optional_dependencies import OptionalDependencyError
 from .paths import is_link
@@ -131,7 +137,8 @@ class GraphExportError(Exception):
 
 
 def check_format(graph_format: str) -> None:
-    """Refuse an unknown format, or an RDF one whose extra is not installed.
+    """Refuse an unknown format, one whose extra is not installed, or a
+    graphiti-core whose models lack a field stel writes.
 
     Called before a project, profile or warehouse is read, so a setup error is
     never discovered at the first shard.
@@ -145,7 +152,8 @@ def check_format(graph_format: str) -> None:
             require_rdflib(f"The `{graph_format}` graph export format")
         elif graph_format == "graphiti":
             require_graphiti("The `graphiti` graph export format")
-    except OptionalDependencyError as error:
+            check_models()
+    except (OptionalDependencyError, GraphitiModelError) as error:
         raise GraphExportError(str(error)) from error
 
 

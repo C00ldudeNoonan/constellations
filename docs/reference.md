@@ -561,6 +561,7 @@ stel share draft --session LANDED --output NOTE [--model M]  # copy a model's dr
 stel share status                                        # what you proposed and shared, and whether each note changed
 stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --output writes a withdrawal for what was shared; NOTE can be a session id
 stel intake FILE --from SUBJECT --target T [--accept HASH] [--not-a-credential HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
+stel revoke --target T [--json]                          # group side: delete everything built from shares that were taken back, and check that it is gone
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
 stel source freshness [--json]                           # mtime vs warn_after/error_after
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
@@ -8558,8 +8559,10 @@ note has changed or gone since.
 
 **`stel share withdraw NOTE`** cancels a proposal. If a file was already
 written, add `--output FILE` to write a withdrawal for the group. The group
-keeps its copy until they process it and their next build finishes. `NOTE` can
-also be the id that `status` shows.
+keeps its copy until they process it and run [`stel revoke`](#delete-what-was-taken-back).
+`NOTE` can also be the id that `status` shows. Taking a share back is final: the
+group refuses it from then on, and `propose` refuses that note. To share what you
+know now, write a new note.
 
 stel remembers your shares in `.stel/shares.json`, in the project. It holds note
 paths, hashes, any `--title` and times, never a note's text. `stel clean` leaves
@@ -8664,7 +8667,8 @@ Transcripts are where credentials get pasted, and the
 
 **`stel share withdraw SESSION_ID`**, with the id that `status` shows, cancels
 what is on hold. With `--output` it writes one `share_withdrawal/v2` that takes
-back the findings and the transcript, whichever were sent.
+back the findings and the transcript, whichever were sent. The group then refuses
+both forms of that session for good.
 
 #### A model's first draft
 
@@ -8845,10 +8849,9 @@ Hidden characters are shown as escapes. Errors never quote the file.
   by their groups alone. With none declared, only you check this.
 - The time. A file older than what has landed is refused, so an old one cannot
   bring back an earlier version. So is one dated over an hour ahead.
-
-**Not checked: revoked content.** stel does not record what was revoked or
-withdrawn, so a withdrawn share can be accepted again from its old file. The
-output says so each time. Delete files you have dealt with.
+- That nobody took it back. A withdrawn share is refused for good, from its old
+  file or a newer one, and so is the same text from another sender. The text is
+  not shown.
 
 **`--accept HASH`** covers the text, the audience, the declared sources, the
 sender and the policy version. If any of them changed since the review, it is
@@ -8857,7 +8860,9 @@ review shows as `On hold`. Accepting the same file twice changes nothing.
 
 **A withdrawal file** goes through the same two steps. It removes the row only if
 the person named by `--from` owns it. There is nothing to approve, so process it
-soon: the group keeps the text until you do.
+soon, and then run [`stel revoke`](#delete-what-was-taken-back): the text can be
+found until that ends. A withdrawal for a share that never landed is refused:
+delete the share's own file.
 
 **A session** arrives as a `share_submission/v3`, and the review has a `Session:`
 line with its id and whether it is `findings` or a `transcript`. It differs from
@@ -8893,6 +8898,91 @@ empty `source_context_ids`. Snowflake is refused: its adapter cannot write yet.
 
 Like `stel share`, this is a command and not an MCP tool.
 
+### Delete what was taken back
+
+```bash
+stel intake withdrawal.json --from ana --target prod --accept HASH
+stel revoke --target prod
+```
+
+Accepting a withdrawal records it in `stel_share_revocations` and removes the
+landed row. `stel revoke` deletes the rest. stel knows what is due, so it takes no
+list, and with nothing due it exits 0 and builds nothing. You can run it on a
+schedule. For each share taken back it:
+
+1. checks that the record and the row belong to the same owner;
+2. builds every model that is built from `stel_shares`, with its tests. Rows and
+   index entries of the share go, and a summary of several shares is made again
+   without it;
+3. looks for the share's ids in the tables of those models, in stored test failures
+   and staging tables, and in every collection of their search indexes;
+4. writes a notice, and only then marks the share finished.
+
+**It is finished only when nothing is found.** If the build fails, a copy is found or
+the notice cannot be written, it exits 1 and the share stays due. If it is stopped,
+run it again. Shares of other people are not touched.
+
+**Until it ends, the text can still be found.** Accepting the withdrawal does not
+hide it from search.
+
+**What a person has to look at** is listed and not undone:
+
+| Listed | Why |
+| --- | --- |
+| `citing_share` | Another landed share says it used this one |
+| `same_content` | Another sender landed the same text. It stays |
+| `golden_query` | A query of a [promoted golden set](#promoting-candidates-into-a-golden-set) judges its records, or came from the session. Edit the file |
+| `golden_set_unreadable` | That file could not be checked |
+| `downstream` | Each [declared asset](#downstream-assets) that reads a model this built |
+
+stel has no record of pull requests, proposals or documents that used the share.
+
+**A refresh is not a deletion.** A dashboard extract or a dbt snapshot that kept a
+row keeps it after it is refreshed. stel names who reads its tables and cannot
+prove their copy is gone.
+
+**What stel cannot reach, and for how long it stays:**
+
+| Copy | Kept |
+| --- | --- |
+| Share files, clones and exports | Until someone deletes them |
+| BigQuery time travel, then fail-safe | 2 to 7 days, as the dataset is set, then 7 more |
+| Free pages of a DuckDB file | Until the file reuses them or is written out again |
+| Old versions of a LanceDB index | 7 days, and then until the next build that changes that index |
+| A mirror of a search store, and warehouse backups | As long as you set |
+| Embedding and extraction caches, query logs, transcripts | Until you delete them |
+| What a model provider keeps | By its own terms |
+| Answers already read, and what was done with them | For good |
+
+stel also cannot find a copy that an earlier profile left in another schema or in a
+search store it no longer names, a model
+that copies the text of a share and none of its ids, or one that is not built from
+`stel_shares` through `ref()`. Keep `document_id` or `share_id` in your own models.
+
+**The notice** for the person is a text file in `.stel/revocations/`. It names the
+note or session by its id and never quotes it. stel sends it to nobody: hand it
+over the way the withdrawal reached you.
+
+**`--json`** prints one result, as described under [JSON results](#json-results).
+It names a share by `share_id`, with no owner, session id, title or text:
+
+```json
+{"metadata": {"counts": {"due": 1, "finished": 1, "unfinished": 0, "unverified": 0}, "...": "..."},
+ "revocations": [{"share_id": "<id>", "kind": "findings", "status": "finished",
+                  "found": {"raw_shares": 1, "document_chunks": 3}, "left": {},
+                  "review": [{"type": "golden_query", "name": "promoted_goldens", "query_id": "q-1"}]}],
+ "downstream": []}
+```
+
+`found` counts the rows that held the share, and `left` those that still do; it is
+null when they were not looked for. `error.code` can be `revocation_incomplete`,
+when the build passed and a copy is left, or `revocation_unverified`, when a row
+names an owner its key does not belong to and so was left alone. Neither is
+retryable. A build that fails gives the codes `stel build` does.
+
+Like `stel intake`, this is a command and not an MCP tool. It is tested on a DuckDB
+warehouse only, with the index in DuckDB and in LanceDB.
+
 ### Publish accepted shares
 
 `stel init <name> --template group` scaffolds a group's project: a
@@ -8902,7 +8992,7 @@ against the policy, and a governed search index over what is left.
 **Before anyone shares, tell them this:**
 
 - **Withdrawing waits for the operator.** The text stays readable until they
-  process the withdrawal file and the next build ends.
+  accept the withdrawal file and `stel revoke` ends.
 - **Submission files must be deleted by hand.** Each one holds the full text, and
   stel cannot reach the copies.
 - **Redaction misses things.** Someone has to read the text.
@@ -8934,7 +9024,7 @@ the policy has stopped allowing.
 | `sharing.yml` is missing or not valid | Nothing is published, and the run warns. It does not fail, because that would leave the old index in use |
 | `redact` names a new type | It is applied to shares accepted under an older policy too, which needs the `pii` extra. A share it cannot run on is left out |
 | A new `hold` | Nothing. Accepting a share released its hold |
-| A withdrawal was accepted | The share leaves the index |
+| A withdrawal was accepted | The share leaves the index. Use [`stel revoke`](#delete-what-was-taken-back), which also checks |
 
 A run with `--select` or `--source-filter` may not do any of this.
 
@@ -9048,8 +9138,8 @@ server to publish a change.
 ## JSON results
 
 `stel build --json`, `stel run --json`, `stel plan --json`, `stel plan --pending
---json`, `stel test --json`, `stel source freshness --json` and `stel transcripts
-sync --json` print exactly one JSON document to stdout however they end, unless the
+--json`, `stel test --json`, `stel source freshness --json`, `stel transcripts
+sync --json` and [`stel revoke --json`](#delete-what-was-taken-back) print exactly one JSON document to stdout however they end, unless the
 process is killed (ADR-0096). A bad option, a project that does not load, a locked
 warehouse and a signal all give one. Without `--json` nothing changes: the same
 text on stderr and the same exit codes. `run --watch` has no end to report and
@@ -9637,7 +9727,7 @@ src/stel/
 ├── backends/              # json, markdown, pdf, html, email, llm
 ├── transforms/runner.py   # loads user Python transform modules + TransformContext
 ├── checks/                # schema tests + custom Python tests + severity
-├── sharing/               # `stel share` and `stel intake`: the policy decision, redaction, the share file, the landed row
+├── sharing/               # `stel share`, `stel intake` and `stel revoke`: the policy decision, redaction, the share file, the landed row, the tombstone
 ├── synth/                 # synthetic data generators per shape
 └── templates/             # init scaffolds for {json,pdf,markdown,html,demo}
 ```

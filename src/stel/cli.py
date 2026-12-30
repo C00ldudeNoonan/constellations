@@ -65,8 +65,10 @@ if TYPE_CHECKING:
     from .adapters import AdapterError
     from .adapters.bigquery import BigQueryAdapter
     from .checks import TestResult
+    from .cli_services.revoke import RevokeRun
     from .cli_services.share import OrgPolicyOptions
     from .cli_services.share import Preview as SharePreview
+    from .command_result import Verdict
     from .concept_cloud import ConceptCloudExport
     from .config.model import ModelConfig
     from .config.project import ProjectConfig
@@ -5096,14 +5098,18 @@ def intake(
         if isinstance(review, SubmissionReview) and review.cleared
         else ""
     )
+    is_share = isinstance(review, SubmissionReview)
     done = {
         "reviewed": "\nNothing was written. To accept exactly this, run the same command with:\n"
         f"{cleared_flag}  --accept {review.review_hash}",
-        "unchanged": "\nThis has already landed. Nothing was written.",
+        "unchanged": "\nThis has already landed. Nothing was written."
+        if is_share
+        else "\nThis was already taken back. Nothing was written.",
         "landed": "\nLanded. It becomes visible when the group's next build succeeds.\nDelete "
         "the file: it is a copy of the text, and a withdrawal cannot reach it.",
-        "removed": "\nRemoved. The group's next complete build drops it from the index.\nDelete "
-        "the submission file too: nothing stops it from being accepted again.",
+        "removed": "\nRemoved from `stel_shares`, and blocked: the same share cannot be accepted "
+        "again.\nIt can still be found until everything built from it is deleted. Do that now:\n"
+        f"  stel revoke --target {report.target}\nDelete the submission file too.",
     }
     click.echo(done[review.outcome])
 
@@ -5147,7 +5153,7 @@ def _echo_submission_review(review: SubmissionReview) -> None:
         click.echo(
             f"Tell:       {', '.join(review.verdict.notify)} (a rule asks for it; stel does not)"
         )
-    click.echo("Revoked:    not checked. stel does not record revoked content yet")
+    click.echo("Revoked:    no. Nobody has taken this share or this content back")
     click.echo(f"Prepared:   {format_time(row.prepared_at)}")
     if review.previous is not None:
         click.echo(
@@ -5207,6 +5213,93 @@ def _echo_session_withdrawal_review(review: SessionWithdrawalReview) -> None:
             f"Removes:    its {form.kind}, share {form.share_id}, landed "
             f"{format_time(form.landed.accepted_at)}, content {form.landed.content_hash}"
         )
+
+
+def _empty_revoke(_flags: frozenset[str]) -> dict[str, Any]:
+    from .cli_services.revoke import empty_payload
+
+    return empty_payload()
+
+
+@cli.command("revoke", cls=ResultCommand, empty_result=_empty_revoke)
+@click.option("--json", "json_output", is_flag=True, help=_JSON_RESULT_HELP)
+@_verbose_option
+@_project_context_options
+@click.pass_context
+def revoke(
+    ctx: click.Context, json_output: bool, verbose: int, diagnostics_file: Path | None
+) -> None:
+    """Delete everything built from shares that people have taken back.
+
+    Run it in the group's project after `stel intake` accepts a withdrawal, or on
+    a schedule: stel knows what is due, and with nothing due it exits 0 and
+    changes nothing. It builds every model that reads the shares, then searches
+    for what was taken back and finishes only when it finds nothing. If it is
+    stopped, run it again.
+    """
+    from .adapters import AdapterError
+    from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
+    from .cli_services.context import ConfigClickError
+    from .cli_services.revoke import RevokeRun
+    from .cli_services.revoke import revoke as run_revoke
+    from .retrieval import RetrievalError
+    from .runner import RunError
+    from .sharing.landing import LandingError
+    from .sharing.warehouse_access import ShareWarehouseError
+
+    session = result_session(ctx)
+    run = RevokeRun(session.invocation_id)
+    session.on_failure = run.payload
+    _configure_output(verbose, diagnostics_file=diagnostics_file, json_output=json_output)
+    try:
+        verdict = run_revoke(
+            ctx.obj["project_dir"],
+            target=ctx.obj["target"],
+            profiles_dir=ctx.obj["profiles_dir"],
+            run=run,
+            now=datetime.now(UTC),
+        )
+    except _CONFIG_ERRORS as error:
+        raise ConfigClickError(str(error)) from error
+    except (RunError, AdapterError) as error:
+        raise _run_failure(error) from error
+    except (LandingError, RetrievalError, ShareWarehouseError) as error:
+        raise click.ClickException(str(error)) from error
+    _note_diagnostics()
+    exit_code = 0 if verdict.error is None else 1
+    session.finish(run.payload(verdict), exit_code=exit_code)
+    if not json_output:
+        _echo_revoke(run, verdict)
+    if exit_code:
+        ctx.exit(exit_code)
+
+
+def _echo_revoke(run: RevokeRun, verdict: Verdict) -> None:
+    from .cli_services.revoke import LIMITS, describe
+
+    if not run.shares:
+        click.echo("Nothing to delete: every share that was taken back is finished.")
+        return
+    for share in run.shares:
+        revocation = share.revocation
+        owner, _ = _visible_on_stdout(revocation.owner_subject)
+        click.echo(f"{share.status.upper()}  {revocation.kind} {revocation.origin_id} from {owner}")
+        click.echo(f"  share {revocation.share_id}")
+        for relation, count in revocation.found.items():
+            click.echo(f"  held by {count} row(s) of {relation}")
+        for relation, count in (share.left or {}).items():
+            click.echo(f"  STILL in {relation}: {count}", err=True)
+        for item in share.derived:
+            click.echo(f"  look at: {_visible_on_stdout(describe(item))[0]}")
+    for entry in run.downstream():
+        click.echo(f"May hold a copy: {entry['name']} ({entry['type']})")
+    for path in run.notices:
+        click.echo(f"Notice for the person: {path}. stel sends it to nobody; hand it over")
+    click.echo("stel cannot reach:")
+    for limit in LIMITS:
+        click.echo(f"  {limit}")
+    if verdict.error is not None:
+        click.echo(f"\nNot finished: {verdict.error.message}\n{verdict.error.action}", err=True)
 
 
 @cli.group()

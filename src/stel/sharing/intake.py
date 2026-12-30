@@ -8,12 +8,12 @@ The default writes nothing and returns what would land. Landing takes a second
 call that names the review hash of exactly that. The checks run again on that
 call, under the adapter's writer claim, so what is written is what was checked.
 
-Revoked content is not refused: nothing records a revocation until ALE-1165.
+A withdrawal leaves a tombstone, and what has one is refused (ADR-0103).
 """
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import TypeAdapter, ValidationError
 
-from ..adapters import AdapterError, create_adapter
+from ..adapters import create_adapter
 from ..config.sharing import AccessGroup, SharingPolicy
 from ..dag import DAGError
 from ..hashing import canonical_fingerprint
@@ -40,14 +40,20 @@ from .group_sources import context_indexes, resolve_sources
 from .landing import (
     REQUIRED_CAPABILITIES,
     LandedShare,
-    LandingError,
     LandingRow,
     land,
     read_landed,
     remove,
     share_id_for,
 )
+from .reach import Found, reach_of, trace
 from .redaction import RedactedText, ShareRedactionError, redact_share
+from .revocations import (
+    Revocation,
+    blocking,
+    read_revocations,
+    write_revocations,
+)
 from .submission import (
     MAX_SOURCES,
     ClearedFindings,
@@ -62,6 +68,7 @@ from .submission import (
     share_content_hash,
     text_problem,
 )
+from .warehouse_access import ShareWarehouseError, reading, writing
 
 if TYPE_CHECKING:
     from ..adapters.base import WarehouseAdapter
@@ -81,7 +88,7 @@ CLOCK_SKEW = timedelta(hours=1)
 _SUBJECT: TypeAdapter[str] = TypeAdapter(AccessGroup)
 
 
-class IntakeError(Exception):
+class IntakeError(ShareWarehouseError):
     """The file could not be reviewed. The message never quotes it."""
 
 
@@ -167,6 +174,8 @@ class SessionWithdrawalReview:
     outcome: Outcome
 
 
+_STILL_WAITING = "If the share's own file has not been accepted yet, delete that file"
+
 # Every `kind` a session lands as. A withdrawal of the session covers them all.
 SESSION_KINDS = ("findings", "transcript")
 
@@ -197,10 +206,12 @@ def receive_share(
         raise IntakeError(f"this is not a usable share file: {error}") from None
     if isinstance(document, SessionWithdrawal):
         return _receive_session_withdrawal(
-            document, sender=sender, group=group, accept=accept, now=now
+            document, sender=sender, group=group, accept=accept, accepted_by=accepted_by, now=now
         )
     if isinstance(document, ShareWithdrawal):
-        return _receive_withdrawal(document, sender=sender, group=group, accept=accept, now=now)
+        return _receive_withdrawal(
+            document, sender=sender, group=group, accept=accept, accepted_by=accepted_by, now=now
+        )
     return _receive_submission(
         document,
         sender=sender,
@@ -271,6 +282,7 @@ def _receive_withdrawal(
     sender: Sender,
     group: Group,
     accept: str | None,
+    accepted_by: str,
     now: datetime,
 ) -> WithdrawalReview:
     """Needs no policy and no redaction: a person can always take a share back."""
@@ -288,7 +300,17 @@ def _receive_withdrawal(
         current = review(adapter)
         if current.outcome != "reviewed":
             return current
-        remove(adapter, current.share_id)
+        assert current.previous is not None
+        _take_back(
+            adapter,
+            group,
+            {current.share_id: current.previous},
+            kinds=(withdrawal.kind,),
+            owner_subject=sender.subject,
+            origin_id=withdrawal.origin_id,
+            revoked_by=accepted_by,
+            now=now,
+        )
     return replace(current, outcome="removed")
 
 
@@ -298,6 +320,7 @@ def _receive_session_withdrawal(
     sender: Sender,
     group: Group,
     accept: str | None,
+    accepted_by: str,
     now: datetime,
 ) -> SessionWithdrawalReview:
     """One file takes back the findings and the transcript, whichever landed."""
@@ -315,9 +338,77 @@ def _receive_session_withdrawal(
         current = review(adapter)
         if current.outcome != "reviewed":
             return current
-        for form in current.forms:
-            remove(adapter, form.share_id)
+        _take_back(
+            adapter,
+            group,
+            {form.share_id: form.landed for form in current.forms},
+            kinds=SESSION_KINDS,
+            owner_subject=sender.subject,
+            origin_id=withdrawal.origin_id,
+            revoked_by=accepted_by,
+            now=now,
+        )
     return replace(current, outcome="removed")
+
+
+def _take_back(
+    adapter: WarehouseAdapter,
+    group: Group,
+    landed: Mapping[str, LandedShare],
+    *,
+    kinds: Iterable[str],
+    owner_subject: str,
+    origin_id: str,
+    revoked_by: str,
+    now: datetime,
+) -> None:
+    """Record what is taken back, then remove its landed rows.
+
+    In that order: a command that stops between the two leaves a request that
+    `stel revoke` finishes, and never a removal that nothing remembers. A
+    tombstone is written for every kind, so a transcript that is still on its
+    way does not land after the findings were taken back.
+    """
+    shares = {share_id: Found({share_id}) for share_id in landed}
+    try:
+        reach = reach_of(group.sources, group.models)
+    except DAGError as error:
+        raise IntakeError(f"what was built from the share cannot be found: {error}") from error
+    trace(adapter, reach, shares)
+    earlier = {revocation.share_id: revocation for revocation in read_revocations(adapter)}
+    tombstones: list[Revocation] = []
+    for kind in kinds:
+        share_id = share_id_for(owner_subject=owner_subject, kind=kind, origin_id=origin_id)
+        row = landed.get(share_id)
+        known = earlier.get(share_id)
+        if row is None and known is not None:
+            continue
+        tombstone = Revocation(
+            share_id=share_id,
+            kind=kind,
+            owner_subject=owner_subject,
+            origin_id=origin_id,
+            submitted_content_hash=None if row is None else row.submitted_content_hash,
+            content_hash=None if row is None else row.content_hash,
+            traced_ids=() if known is None else known.traced_ids,
+            rows_found="{}" if known is None else known.rows_found,
+            revoked_at=now,
+            revoked_by=revoked_by,
+            # There is nothing to delete of a kind that never landed.
+            completed_at=now if row is None else None,
+        )
+        found = shares.get(share_id)
+        tombstones.append(
+            tombstone if found is None else tombstone.with_trace(found.ids, found.rows)
+        )
+    write_revocations(adapter, tombstones)
+    for share_id in landed:
+        remove(adapter, share_id)
+
+
+def _taken_back(adapter: WarehouseAdapter | None, share_ids: Iterable[str]) -> bool:
+    known = set() if adapter is None else {item.share_id for item in read_revocations(adapter)}
+    return not known.isdisjoint(share_ids)
 
 
 def _review_session_withdrawal(
@@ -329,10 +420,13 @@ def _review_session_withdrawal(
     now: datetime,
 ) -> SessionWithdrawalReview:
     forms: list[LandedForm] = []
-    for kind in SESSION_KINDS:
-        share_id = share_id_for(
+    share_ids = {
+        kind: share_id_for(
             owner_subject=sender.subject, kind=kind, origin_id=withdrawal.origin_id
         )
+        for kind in SESSION_KINDS
+    }
+    for kind, share_id in share_ids.items():
         landed = None if adapter is None else read_landed(adapter, share_id)
         if landed is not None:
             forms.append(LandedForm(kind=kind, share_id=share_id, landed=landed))
@@ -345,9 +439,14 @@ def _review_session_withdrawal(
         policy_version="",
     )
     prepared_at = _in_utc(withdrawal.prepared_at)
-    if not forms:
-        refusals: tuple[str, ...] = (
-            "this sender has no landed share of that session, so there is nothing to remove",
+    refusals: tuple[str, ...]
+    outcome: Outcome = "reviewed"
+    if not forms and _taken_back(adapter, share_ids.values()):
+        refusals, outcome = (), "unchanged"
+    elif not forms:
+        refusals = (
+            "this sender has no landed share of that session, so there is nothing to remove. "
+            f"{_STILL_WAITING}",
         )
     else:
         refusals = (
@@ -364,7 +463,7 @@ def _review_session_withdrawal(
         forms=tuple(forms),
         review_hash=review_hash,
         refusals=refusals,
-        outcome="refused" if refusals else "reviewed",
+        outcome="refused" if refusals else outcome,
     )
 
 
@@ -410,6 +509,7 @@ def _review_submission(
         accepted_at=now,
         accepted_by=accepted_by,
     )
+    _refuse_what_was_taken_back(adapter, row)
     previous = None if adapter is None else read_landed(adapter, row.share_id)
     claim = None if isinstance(submission, ShareSubmission) else submission.not_a_credential
     # The owner is in `share_id`. The policy is here so that a rule added after
@@ -453,6 +553,28 @@ def _review_submission(
     )
 
 
+def _refuse_what_was_taken_back(adapter: WarehouseAdapter | None, row: LandingRow) -> None:
+    """Raised, and not a refusal in the review, so that the text is not shown."""
+    if adapter is None:
+        return
+    revocation = blocking(
+        read_revocations(adapter),
+        share_id=row.share_id,
+        content_hashes=(row.submitted_content_hash, row.content_hash),
+    )
+    if revocation is None:
+        return
+    what = (
+        "its sender took this share back"
+        if revocation.share_id == row.share_id
+        else "it holds what another sender took back"
+    )
+    raise IntakeError(
+        f"this share cannot be accepted: {what} on {revocation.revoked_at:%Y-%m-%d}, and that "
+        "is final. Delete the file"
+    )
+
+
 def _review_withdrawal(
     withdrawal: ShareWithdrawal,
     *,
@@ -471,10 +593,15 @@ def _review_withdrawal(
         content=() if previous is None else (previous.content_hash,),
         policy_version="",
     )
-    if previous is None:
+    refusals: tuple[str, ...]
+    outcome: Outcome = "reviewed"
+    if previous is None and _taken_back(adapter, (share_id,)):
+        refusals, outcome = (), "unchanged"
+    elif previous is None:
         # Another person's row has another `share_id`, so it is not found either.
-        refusals: tuple[str, ...] = (
-            "this sender has no landed share with that id, so there is nothing to remove",
+        refusals = (
+            "this sender has no landed share with that id, so there is nothing to remove. "
+            f"{_STILL_WAITING}",
         )
     else:
         refusals = (
@@ -488,7 +615,7 @@ def _review_withdrawal(
         previous=previous,
         review_hash=review_hash,
         refusals=refusals,
-        outcome="refused" if refusals else "reviewed",
+        outcome="refused" if refusals else outcome,
     )
 
 
@@ -664,37 +791,9 @@ def _in_utc(moment: datetime) -> datetime:
         raise IntakeError("this is not a usable share file: its time is out of range") from None
 
 
-@contextmanager
-def _reading(group: Group) -> Iterator[WarehouseAdapter | None]:
-    """The warehouse, with nothing created in it. None if its file is not there
-    yet, because opening DuckDB would make it."""
-    local_path = group.warehouse.local_path()
-    # Joined as the adapter joins it: an inline `duckdb:` path is relative.
-    if local_path is not None and not (group.project_dir / local_path).exists():
-        yield None
-        return
-    with (
-        _content_free_errors("read"),
-        create_adapter(group.warehouse, project_dir=group.project_dir).preflight_reads() as adapter,
-    ):
-        yield adapter
+def _reading(group: Group) -> AbstractContextManager[WarehouseAdapter | None]:
+    return reading(group.warehouse, group.project_dir)
 
 
-@contextmanager
-def _writing(group: Group) -> Iterator[WarehouseAdapter]:
-    adapter = create_adapter(group.warehouse, project_dir=group.project_dir)
-    with _content_free_errors("write to"), adapter.writer_claim(), adapter:
-        yield adapter
-
-
-@contextmanager
-def _content_free_errors(doing: str) -> Iterator[None]:
-    """A driver's own message can quote the row it failed on."""
-    try:
-        yield
-    except (AdapterError, LandingError, IntakeError):
-        raise
-    except Exception as error:
-        raise IntakeError(
-            f"could not {doing} the group's warehouse ({type(error).__name__})"
-        ) from None
+def _writing(group: Group) -> AbstractContextManager[WarehouseAdapter]:
+    return writing(group.warehouse, group.project_dir)

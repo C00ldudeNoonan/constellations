@@ -259,6 +259,7 @@ def propose_share(
         _save(project_dir, ledger.with_session(session_record))
         return session_record
     known = ledger.find(preview.note.id)
+    _refuse_withdrawn(known)
     record = ShareRecord(
         origin_id=secrets.token_hex(16) if known is None else known.origin_id,
         source=preview.note.id.source,
@@ -270,8 +271,18 @@ def propose_share(
     return record
 
 
+def _refuse_withdrawn(known: ShareRecord | SessionRecord | None) -> None:
+    """The group would refuse it on arrival, after the hold (ADR-0103)."""
+    if known is not None and known.sent is not None and known.sent.withdrawn_at is not None:
+        raise ShareRefused(
+            "you have taken this back, and the group does not accept the same share again. To "
+            "share what you know now, write it in a new note"
+        )
+
+
 def _session_record(ledger: Ledger, session: SessionShare, proposal: Proposal) -> SessionRecord:
     known = ledger.find_session(session.session_id, session.content)
+    _refuse_withdrawn(known)
     findings = session.findings
     return SessionRecord(
         session_id=session.session_id,

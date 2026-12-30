@@ -31,7 +31,7 @@ from stel.execution.deletion_guard import exceeds_limit
 from stel.plan import plan_project
 from stel.runner import RunError, build_project, run_project
 from stel.search import SearchMode, SearchRequest, search
-from stel.sources import LocalDocumentSource, SourceRootError
+from stel.sources import LocalDocumentSource, SourceError, SourceRootError
 from stel.sources import local as local_module
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
@@ -547,9 +547,9 @@ def test_plan_reports_a_missing_folder_as_the_run_would(project: Path) -> None:
     (refusal,) = plan_project(project).source_refusals
     with pytest.raises(SourceRootUnavailable) as error:
         run_project(project)
-    assert isinstance(refusal, SourceRootUnavailable)
-    assert refusal.code == error.value.code
-    assert str(refusal) in str(error.value)
+    assert isinstance(refusal.error, SourceRootUnavailable)
+    assert refusal.error.code == error.value.code
+    assert str(refusal.error) in str(error.value)
     assert plan_project(project, select="first").source_refusals == ()
 
 
@@ -565,18 +565,82 @@ def test_plan_reports_the_refusal_and_approval_of_a_deletion(project: Path, poli
     (refusal,) = plan.source_refusals
     with pytest.raises(SourceDeletionRefused) as error:
         run_project(project)
-    assert str(refusal) in str(error.value)
-    run_project(project, deletion_approvals={"second": _token(str(refusal), "second")})
+    assert str(refusal.error) in str(error.value)
+    run_project(project, deletion_approvals={"second": _token(str(refusal.error), "second")})
     assert _count(project, "second") == 6
 
 
-def test_plan_json_keeps_the_refusal_off_stdout(project: Path) -> None:
+def _json(project: Path, command: str) -> dict[str, Any]:
+    result = CliRunner().invoke(cli, ["--project-dir", str(project), command, "--json"])
+    assert result.exit_code == (0 if command == "plan" else 1), result.output
+    return json.loads(result.stdout)
+
+
+def _as_the_build(refusal: dict[str, Any], build: dict[str, Any]) -> None:
+    """A plan's entry says what the build then ends as."""
+    metadata = build["metadata"]
+    assert refusal["outcome"] == metadata["outcome"]
+    for key in ("code", "retryable", "action"):
+        assert refusal[key] == metadata["error"][key]
+    assert refusal["message"] in metadata["error"]["message"]
+
+
+def test_plan_json_lists_a_missing_source(project: Path) -> None:
+    """It said `success` and nothing else (issue #1139). The plan was made, so it
+    still succeeds; `refusals` says that a run would not."""
     run_project(project)
+    assert _json(project, "plan")["refusals"] == []
     (project / "data" / "second").rename(project / "data" / "moved")
+
+    payload = _json(project, "plan")
+
+    assert payload["metadata"]["schema_version"] == 5
+    assert payload["metadata"]["outcome"] == "success"
+    assert payload["metadata"]["error"] is None
+    (refusal,) = payload["refusals"]
+    assert refusal["code"] == "source_root_missing"
+    assert refusal["source"] == "second_docs"
+    assert refusal["models"] == ["second", "copy"]  # both extract from it
+    _as_the_build(refusal, _json(project, "build"))
+
+
+def test_plan_json_lists_each_deletion_over_its_limit(project: Path) -> None:
+    limit = "source_deletion_limit: {max_documents: 3}"
+    _write_models(project, first=limit, second=limit)
+    run_project(project)
+    _remove_docs(project, "first", 4)
+    _remove_docs(project, "second", 3)
+
+    (refusal,) = _json(project, "plan")["refusals"]
+
+    assert refusal["code"] == "source_deletion_refused"
+    assert refusal["outcome"] == "needs_approval"
+    assert (refusal["source"], refusal["models"]) == ("first_docs", ["first"])
+    _as_the_build(refusal, _json(project, "build"))
+    (project / "data" / "second" / "d3.json").unlink()
+    assert [r["models"] for r in _json(project, "plan")["refusals"]] == [["first"], ["second"]]
+
+
+def test_plan_json_keeps_a_source_error_that_is_not_stels_own_words_out(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise SourceError("provider said: raw text sk-1")
+
+    monkeypatch.setattr(LocalDocumentSource, "check_root", refuse)
     result = CliRunner().invoke(cli, ["--project-dir", str(project), "plan", "--json"])
-    assert result.exit_code == 0
-    assert "source_root_missing" not in result.stdout and json.loads(result.stdout)
-    assert "folder does not exist" in result.stderr
+    assert result.exit_code == 0, result.output
+    refusals = json.loads(result.stdout)["refusals"]
+    assert [refusal["outcome"] for refusal in refusals] == ["failed", "failed"]
+    assert "raw text" not in result.stdout
+    assert "raw text" in result.stderr
+
+
+def test_a_plan_that_was_not_made_does_not_say_nothing_would_refuse(project: Path) -> None:
+    args = ["--project-dir", str(project), "plan", "--json", "--select", "nothing_like_it"]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 2
+    assert json.loads(result.stdout)["refusals"] is None
 
 
 def test_plan_does_not_list_a_source_no_limit_asks_about(

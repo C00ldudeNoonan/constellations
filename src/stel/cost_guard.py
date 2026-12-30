@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
+from .execution.contracts import ApprovalRequiredError
 from .plan import PRICED_RUNS, ModelPlan, format_usd
 
 
@@ -125,6 +126,18 @@ def project_cost(
         priced=priced,
         unpriced=unpriced,
         source=source,
+    )
+
+
+def cost_refused(projection: CostProjection, *, declined: bool) -> ApprovalRequiredError:
+    """The error a run over its threshold raises, and the one a plan foretells."""
+    return ApprovalRequiredError(
+        format_cost_refusal(projection, declined=declined),
+        code="cost_refused",
+        action=(
+            "Run `stel plan` to see the projected cost. To accept it, a person runs "
+            "once with --accept-cost."
+        ),
     )
 
 

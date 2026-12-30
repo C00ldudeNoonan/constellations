@@ -119,6 +119,7 @@ from .base import STATE_TABLE as _STATE_TABLE
 from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
 from .bigquery_writer import BigQueryWriterClaim, release_writer_claim, writer_claim_status
 from .data_version import DATA_VERSION_TABLE
+from .errors import RelationMissingError
 from .registry import register
 from .untyped import fill_untyped, has_untyped
 
@@ -3064,6 +3065,12 @@ class BigQueryAdapter(WarehouseAdapter):
 
     def rows(self, sql: str, params: list[Any] | None = None) -> list[tuple[Any, ...]]:
         return [tuple(row.values()) for row in self._run_query(sql, params).result()]
+
+    def _guard_relation_read(self, qualified: str, error: Exception) -> AdapterError:
+        guarded = super()._guard_relation_read(qualified, error)
+        if isinstance(error, _not_found_error()):
+            return RelationMissingError(str(guarded))
+        return guarded
 
     def query_df(self, sql: str, params: list[Any] | None = None) -> pl.DataFrame:
         arrow = self._run_query(sql, params).to_arrow()

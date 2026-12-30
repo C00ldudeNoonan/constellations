@@ -505,7 +505,6 @@ class GoogleDriveDocumentSource(DocumentSource):
         refs = self.discover(source, project_dir)
         if not refs:
             return SourceScan(
-                exists=True,
                 file_count=0,
                 newest_epoch=None,
                 newest_name=None,
@@ -522,7 +521,7 @@ class GoogleDriveDocumentSource(DocumentSource):
                 newest_epoch = epoch
                 newest_name = ref.relative_path
         return SourceScan(
-            exists=True, file_count=len(refs), newest_epoch=newest_epoch, newest_name=newest_name
+            file_count=len(refs), newest_epoch=newest_epoch, newest_name=newest_name
         )
 
 

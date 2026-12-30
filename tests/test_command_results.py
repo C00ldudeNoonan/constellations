@@ -27,6 +27,7 @@ from click.testing import CliRunner, Result
 from stel import freshness, runner
 from stel.adapters import WarehouseAdapter
 from stel.cli import cli
+from stel.cli_services.check_payloads import FRESHNESS_SCHEMA_VERSION
 from stel.manifest import RUN_RESULTS_SCHEMA_VERSION
 from stel.runner import BuildResult, RunError, build_project, run_project
 from stel.sources import SourceError, SourceRootError, SourceRootProblem
@@ -183,6 +184,7 @@ def test_plan_reports_success(project: Path) -> None:
     payload = _result(project, *_PLAN, exit_code=0)
     assert payload["metadata"]["schema_version"] == 5
     assert payload["metadata"]["outcome"] == "success"
+    assert payload["refusals"] == []
     on_disk = json.loads((project / "target" / "plan.json").read_text(encoding="utf-8"))
     assert on_disk == payload
 
@@ -744,11 +746,11 @@ def test_a_late_source_that_only_warns_is_a_success(project: Path) -> None:
 
     payload = _result(project, *_FRESHNESS, exit_code=0)
 
-    assert payload["metadata"]["schema_version"] == 1
+    assert payload["metadata"]["schema_version"] == FRESHNESS_SCHEMA_VERSION == 2
     assert payload["metadata"]["invocation"] == "source freshness"
     assert payload["metadata"]["outcome"] == "success"
     assert payload["metadata"]["counts"] == {
-        "pass": 0, "warn": 1, "fail": 0, "no_data": 0, "total": 1
+        "pass": 0, "warn": 1, "fail": 0, "no_data": 0, "missing": 0, "total": 1
     }
     (source,) = payload["sources"]
     # No document is named: the result is kept longer than the terminal's text.
@@ -757,6 +759,63 @@ def test_a_late_source_that_only_warns_is_a_success(project: Path) -> None:
     assert source["status"] == "warn"
     assert source["file_count"] == 2
     assert 7000 < source["newest_age_seconds"] < 8000
+
+
+def _second_source(project: Path) -> None:
+    """`more`, which no model reads, beside `docs`."""
+    _write(
+        project,
+        "sources/more.yml",
+        "version: 2\nsources:\n  - {name: more, path: data/more, file_pattern: '*.json'}\n",
+    )
+
+
+def test_a_missing_source_fails_and_the_other_rows_are_still_there(project: Path) -> None:
+    """Exit 0 and `no_data` told a scheduler to go ahead with a run that refuses
+    (issue #1139)."""
+    _aged(project, 60)
+    _second_source(project)
+
+    payload = _result(project, *_FRESHNESS, exit_code=1)
+
+    metadata = payload["metadata"]
+    assert metadata["outcome"] == "failed"
+    assert metadata["counts"] == {
+        "pass": 1, "warn": 0, "fail": 0, "no_data": 0, "missing": 1, "total": 2
+    }
+    assert metadata["error"]["code"] == "source_root_missing"
+    assert metadata["error"]["message"].startswith("1 source(s) are missing: more.")
+    assert metadata["error"]["retryable"] is False
+    rows = {row["source_name"]: row for row in payload["sources"]}
+    assert rows["docs"]["status"] == "pass"
+    assert rows["more"]["status"] == "missing"
+    assert rows["more"]["newest_age_seconds"] is None
+
+    text = _invoke(project, "source", "freshness")
+    assert text.exit_code == 1
+    assert "1 pass, 1 missing" in text.stdout
+
+
+def test_an_empty_source_is_still_a_success(project: Path) -> None:
+    _second_source(project)
+    (project / "data" / "more").mkdir()
+
+    payload = _result(project, *_FRESHNESS, exit_code=0)
+
+    assert payload["metadata"]["outcome"] == "success"
+    assert payload["metadata"]["counts"]["no_data"] == 1
+    assert _invoke(project, "source", "freshness").exit_code == 0
+
+
+def test_a_missing_source_and_a_stale_one_are_both_named(project: Path) -> None:
+    _aged(project, 3 * 86400)
+    _second_source(project)
+
+    error = _result(project, *_FRESHNESS, exit_code=1)["metadata"]["error"]
+
+    assert error["code"] == "source_root_missing"
+    assert "missing: more." in error["message"]
+    assert "older than `error_after`: docs." in error["message"]
 
 
 def test_a_stale_source_fails_and_is_not_worth_a_retry(project: Path) -> None:
@@ -776,8 +835,8 @@ def test_a_stale_source_fails_and_is_not_worth_a_retry(project: Path) -> None:
     ("raised", "code", "in_result"),
     [
         (
-            SourceRootError("Source 'docs': prefix is gone", problem=SourceRootProblem.MISSING),
-            "source_root_missing",
+            SourceRootError("Source 'docs': denied", problem=SourceRootProblem.UNREADABLE),
+            "source_root_unreadable",
             True,
         ),
         (SourceError("provider said: raw text sk-1"), "source_unreadable", False),

@@ -106,6 +106,28 @@ ADR-0047 rejected both: they authorize a different deletion than the one reviewe
 - On Snowflake, or any adapter without the transactional delete, a deletion over
   the limit cannot be approved. Raise the limit instead.
 
+## Amendments
+
+- **#1139 (ALE-1427), 2026-12-30: `source freshness` and `plan --json` say it too.**
+  The consequence above about `source freshness` no longer holds.
+
+  - **Freshness has a status `missing`, and exits 1.** It is raised where a run
+    raises it, `SourceRootError`, and freshness turns it into a row so that the
+    other sources are still reported. The status takes a meaning away from
+    `no_data`, so the payload's `schema_version` goes to 2. A field beside
+    `no_data` would have kept version 1, and every reader that did not know the
+    field would have gone on reading a missing source as an empty one.
+  - **`plan` still succeeds.** Its outcome says whether a plan was made (ADR-0096).
+    The plan is still wanted when a run of it would be refused, and an exit code
+    of 1 would say that the plan failed. A new `refusals` list holds what a run
+    would refuse, each described as the run's own result would describe it, the
+    reprocess and cost guards included. A list with only the source refusals would
+    be empty for a run that does not start.
+  - **A missing `warehouse://` relation is a missing root** on DuckDB, MotherDuck and
+    BigQuery, with the code `source_root_missing` instead of `command_refused`. As
+    for a folder, a run that only has the source as an ancestor now warns.
+    Snowflake does not tell "not there" from "not authorized", so it is unchanged.
+
 ## Evidence
 
 Read at d647d27e. The loss was reproduced first, as

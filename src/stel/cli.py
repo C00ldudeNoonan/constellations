@@ -1136,9 +1136,9 @@ def _empty_plan(flags: frozenset[str]) -> dict[str, Any]:
         from .pending import empty_pending
 
         return empty_pending(dry_run="--dry-run" in flags).to_dict()
-    from .plan import empty_plan
+    from .cli_services.plan_payload import empty_plan_payload
 
-    return empty_plan().to_dict()
+    return empty_plan_payload()
 
 
 @cli.command(cls=ResultCommand, empty_result=_empty_plan)
@@ -1227,6 +1227,7 @@ def plan(
     from .adapters import AdapterError
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
+    from .cli_services.plan_payload import plan_payload
     from .cost_guard import project_cost
     from .dag import SelectionError
     from .pending import format_pending_table, pending_project, write_pending_artifact
@@ -1291,13 +1292,25 @@ def plan(
         raise ConfigClickError(str(e)) from e
     except (SelectionError, PlanError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
+    refusals = guard_reprocess(result.models, reprocess_all=reprocess_all)
+    projection = None
+    if result.confirm_cost_above_usd is not None and result.cost_source is not None:
+        projection = project_cost(
+            result.models,
+            threshold_usd=result.confirm_cost_above_usd,
+            source=result.cost_source,
+        )
+    # The plan was made, so the command succeeded; `refusals` is where the
+    # payload says that a run would not start.
     payload = with_envelope(
-        result.to_dict(), invocation_id=session.invocation_id, verdict=SUCCESS
+        plan_payload(result, reprocess=refusals, cost=projection),
+        invocation_id=session.invocation_id,
+        verdict=SUCCESS,
     )
     write_plan_artifact(project_dir, payload)
     session.finish(payload, exit_code=0)
     if json_output:
-        # stdout is the payload's; the refusal is still worth seeing.
+        # The payload leaves out text stel did not write; stderr has all of it.
         for line in format_source_refusals(result):
             click.echo(line, err=True)
         return
@@ -1308,7 +1321,6 @@ def plan(
         click.echo(line)
     for line in format_source_refusals(result):
         click.echo(line)
-    refusals = guard_reprocess(result.models, reprocess_all=reprocess_all)
     if refusals:
         click.echo("")
         click.echo(
@@ -1321,20 +1333,14 @@ def plan(
             "Pass --accept-reprocess or --full-refresh, or set on_code_change: "
             "reprocess on the model."
         )
-    if result.confirm_cost_above_usd is not None and result.cost_source is not None:
-        projection = project_cost(
-            result.models,
-            threshold_usd=result.confirm_cost_above_usd,
-            source=result.cost_source,
+    if projection is not None and projection.exceeds_threshold:
+        click.echo("")
+        click.echo(
+            "`stel run` would ask before starting (and refuse without a "
+            "terminal), unless passed --accept-cost:"
         )
-        if projection.exceeds_threshold:
-            click.echo("")
-            click.echo(
-                "`stel run` would ask before starting (and refuse without a "
-                "terminal), unless passed --accept-cost:"
-            )
-            for line in projection.describe():
-                click.echo(line)
+        for line in projection.describe():
+            click.echo(line)
 
 
 @cli.command()
@@ -3597,18 +3603,19 @@ def source_freshness(ctx: click.Context, json_output: bool) -> None:
     except (SourceError, AdapterError) as e:
         raise click.ClickException(str(e)) from e
 
-    stale = any(r.status == "fail" for r in results)
+    verdict = freshness_verdict(results)
+    exit_code = 0 if verdict.error is None else 1
     session = result_session(ctx)
     session.finish(
         with_envelope(
             freshness_payload(results),
             invocation_id=session.invocation_id,
-            verdict=freshness_verdict(results),
+            verdict=verdict,
         ),
-        exit_code=1 if stale else 0,
+        exit_code=exit_code,
     )
     if json_output:
-        ctx.exit(1 if stale else 0)
+        ctx.exit(exit_code)
 
     if not results:
         click.echo("No sources defined.")
@@ -3628,6 +3635,7 @@ def source_freshness(ctx: click.Context, json_output: bool) -> None:
     failed = sum(1 for r in results if r.status == "fail")
     warned = sum(1 for r in results if r.status == "warn")
     nodata = sum(1 for r in results if r.status == "no_data")
+    missing = sum(1 for r in results if r.status == "missing")
     passed = sum(1 for r in results if r.status == "pass")
     summary = f"{passed} pass"
     if warned:
@@ -3636,9 +3644,10 @@ def source_freshness(ctx: click.Context, json_output: bool) -> None:
         summary += f", {failed} fail"
     if nodata:
         summary += f", {nodata} no_data"
+    if missing:
+        summary += f", {missing} missing"
     click.echo(summary)
-    if failed:
-        ctx.exit(1)
+    ctx.exit(exit_code)
 
 
 @cli.group()

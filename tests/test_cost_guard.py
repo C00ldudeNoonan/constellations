@@ -418,6 +418,14 @@ def test_plan_says_when_a_run_would_ask(tmp_path: Path) -> None:
     assert plan.confirm_cost_above_usd == 20
     assert plan.to_dict()["metadata"]["confirm_cost_above_usd"] == 20
 
+    planned = CliRunner().invoke(cli, ["--project-dir", str(project), "plan", "--json"])
+    (refusal,) = json.loads(planned.stdout)["refusals"]  # issue #1139
+    refused = CliRunner().invoke(cli, ["--project-dir", str(project), "run", "--json"])
+    metadata = json.loads(refused.stdout)["metadata"]
+    assert {key: refusal[key] for key in metadata["error"]} == metadata["error"]
+    assert refusal["outcome"] == metadata["outcome"] == "needs_approval"
+    assert refusal["source"] is None and refusal["models"]
+
     result = CliRunner().invoke(cli, ["--project-dir", str(project), "plan"])
     assert result.exit_code == 0, result.output
     assert "`stel run` would ask before starting" in result.output

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **A group can see which shared sessions used the same records** (#1146, ALE-1238, theme ALE-1142; ADR-0108, proposed). The group template has two new models, `session_map` and `session_links`. A search hit from a shared session names it in `entities`, and `get_entity_neighbors` walks from there to the records it used and to the other sessions that used them. A reader is told only of sessions and records they may read, and a session or record that was taken back is left out at once. Sessions are joined by the group's records and not by files, because a share does not list files. An existing group project adds it by hand: see "See which shared sessions used the same record" in the reference.
+- **A group can see which shared sessions used the same records** (#1146, ALE-1238, theme ALE-1142; ADR-0108). The group template has two new models, `session_map` and `session_links`. A search hit from a shared session names it in `entities`, and `get_entity_neighbors` walks from there to the records it used and to the other sessions that used them. A reader is told only of sessions and records they may read, and a session or record that was taken back is left out at once. Sessions are joined by the group's records and not by files, because a share does not list files. An existing group project adds it by hand: see "See which shared sessions used the same record" in the reference.
 
 - **`get_entity_neighbors` checks an end that is itself a context** (#1146; ADR-0108). An edge whose end has the namespace `stel` and the name `context_record` is returned only if the caller may read that context, as well as the one that asserts the edge. Other edges are served as before.
 

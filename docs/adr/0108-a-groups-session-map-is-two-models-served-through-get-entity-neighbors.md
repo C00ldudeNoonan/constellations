@@ -1,6 +1,6 @@
 # ADR-0108: A group's session map is two models, served through `get_entity_neighbors`
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-30
 - **Prompted by:** #1146 (ALE-1238, theme ALE-1142); builds on
   [ADR-0069](0069-entity-neighborhoods-are-served-from-a-declared-edge-grain-authorized-per-context.md),

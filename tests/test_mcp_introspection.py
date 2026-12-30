@@ -11,14 +11,19 @@ The one check with no analogue in the JWT path is the audience. RFC 7662's
 minted for this deployment — so the confused-deputy defense is entirely ours
 to perform, against a response we did not sign.
 
-Only the HTTP call is faked, at the client. Every check the verifier makes on
-the response runs for real.
+The HTTP call is faked at the client, except in the last test, which uses the
+real one. Every check the verifier makes on the response runs for real.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -125,7 +130,7 @@ class _Script:
 
 def _verifier(script: _Script, **overrides: Any) -> IntrospectionTokenVerifier:
     verifier = IntrospectionTokenVerifier(_config(**overrides))
-    verifier._httpx = script  # type: ignore[assignment]
+    verifier._httpx2 = script  # type: ignore[assignment]
     return verifier
 
 
@@ -631,3 +636,57 @@ async def test_a_non_numeric_exp_is_refused_not_raised(exp: Any) -> None:
     script = _Script(body=_body(exp=exp))
 
     assert await _verifier(script).verify_token("opaque-token") is None
+
+
+# ─── the real client, on a real socket ──────────────────────────────────────
+
+
+@pytest.mark.anyio
+async def test_the_real_client_sends_the_request_the_rfc_describes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every other test here fakes the client, so none of them would notice a
+    client that sends the form or the credentials differently (#1080)."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    received: list[tuple[str, dict[str, list[str]], str | None]] = []
+
+    class _Issuer(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            form = self.rfile.read(int(self.headers["Content-Length"])).decode("ascii")
+            received.append((self.path, parse_qs(form), self.headers["Authorization"]))
+            answer = json.dumps(_body()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+
+        def log_message(self, format: str, *args: Any) -> None: ...
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Issuer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    verifier = IntrospectionTokenVerifier(_config())
+    # Past the config's https rule, which has its own test: this is about the request.
+    object.__setattr__(
+        verifier._config,
+        "introspection_endpoint",
+        f"http://127.0.0.1:{server.server_port}/oauth2/introspect",
+    )
+    try:
+        verified = await verifier.verify_token("opaque+token/é")
+    finally:
+        if verifier._client is not None:
+            await verifier._client.aclose()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+    assert verified is not None and verified.subject == "svc-analytics"
+    basic = base64.b64encode(f"{CLIENT_ID}:{CLIENT_SECRET}".encode()).decode("ascii")
+    assert received == [
+        (
+            "/oauth2/introspect",
+            {"token": ["opaque+token/é"], "token_type_hint": ["access_token"]},
+            f"Basic {basic}",
+        )
+    ]

@@ -16,6 +16,7 @@ import pytest
 
 from stel.config import ConfigError
 from stel.config.source import SourceConfig
+from stel.freshness import check_freshness
 from stel.runner import run_project
 from stel.sources import (
     GoogleDriveDocumentSource,
@@ -692,6 +693,24 @@ def test_a_folder_that_is_gone_or_in_the_trash_is_refused(
     with pytest.raises(SourceRootError) as error:
         getattr(_source(drive), read)(_cfg(), tmp_path)
     assert error.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("root", "status"),
+    [
+        ({"id": ROOT, "mimeType": FOLDER_MIME, "trashed": True}, "missing"),
+        ({"id": ROOT, "mimeType": FOLDER_MIME, "trashed": False}, "no_data"),
+    ],
+    ids=["in-the-trash", "empty"],
+)
+def test_freshness_tells_a_missing_folder_from_an_empty_one(
+    drive_project: Path, monkeypatch: pytest.MonkeyPatch, root: dict[str, Any], status: str
+) -> None:
+    drive = FakeDrive()
+    drive.root = root
+    monkeypatch.setattr(GoogleDriveDocumentSource, "_get_api", lambda self, project=None: drive)
+    (result,) = check_freshness(drive_project)
+    assert result.status == status
 
 
 def test_a_folder_that_is_there_and_empty_is_empty(tmp_path: Path) -> None:

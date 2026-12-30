@@ -42,7 +42,7 @@ from .config.project import ProjectConfig
 from .config.source import SourceConfig
 from .cost_guard import (
     CostConfirmation,
-    format_cost_refusal,
+    cost_refused,
     full_refresh_rows,
     project_cost,
 )
@@ -91,7 +91,7 @@ from .profile import (
 )
 from .progress import get_reporter
 from .read_filters import parse_read_filters
-from .reprocess_guard import format_refusals, guard_reprocess
+from .reprocess_guard import guard_reprocess, reprocess_refused
 from .run_events import RUN_EVENTS_DIRNAME, clean_run_events, new_invocation_id
 from .search_groups import model_partition_predicates
 from .sources import DocumentRef, SourceError, SourceRootError, get_document_source
@@ -1347,14 +1347,7 @@ def _enforce_reprocess_guard(
     )
     refusals = guard_reprocess(plans, reprocess_all=reprocess_all)
     if refusals:
-        raise ApprovalRequiredError(
-            format_refusals(refusals),
-            code="reprocess_refused",
-            action=(
-                "Run `stel plan` to see what would be paid for again. To accept it, a "
-                "person runs once with --accept-reprocess."
-            ),
-        )
+        raise reprocess_refused(refusals)
     log.info(
         "reprocess guard: %d guarded model(s) within their reprocess_limit",
         len(guarded),
@@ -1434,21 +1427,10 @@ def _enforce_cost_guard(
         log.info("cost guard: %s", projection.describe()[0])
         return
     if confirm_cost is None:
-        raise _cost_refused(format_cost_refusal(projection, declined=False))
+        raise cost_refused(projection, declined=False)
     if not confirm_cost(projection):
-        raise _cost_refused(format_cost_refusal(projection, declined=True))
+        raise cost_refused(projection, declined=True)
     log.info("cost guard: confirmed. %s", projection.describe()[0])
-
-
-def _cost_refused(message: str) -> ApprovalRequiredError:
-    return ApprovalRequiredError(
-        message,
-        code="cost_refused",
-        action=(
-            "Run `stel plan` to see the projected cost. To accept it, a person runs "
-            "once with --accept-cost."
-        ),
-    )
 
 
 def _single_data_parent(model: ModelConfig, dag: ProjectDAG) -> str | None:

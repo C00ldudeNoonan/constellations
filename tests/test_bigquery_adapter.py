@@ -70,7 +70,11 @@ from stel.adapters.bigquery import (
 )
 from stel.adapters.bigquery_writer import BigQueryWriterClaim, release_writer_claim
 from stel.adapters.duckdb import DuckDBAdapter
-from stel.adapters.errors import WarehouseBusyError, WriterClaimRetainedError
+from stel.adapters.errors import (
+    RelationMissingError,
+    WarehouseBusyError,
+    WriterClaimRetainedError,
+)
 from stel.adapters.serialized import SerializedAdapter
 from stel.cli import cli
 from stel.config.identifiers import LEGACY_SCHEMA_NAME
@@ -436,6 +440,28 @@ class _FakeClient:
 
     def close(self) -> None:
         pass
+
+
+@pytest.mark.parametrize("read", ["read_relation", "relation_row_count"])
+def test_a_relation_that_is_not_there_is_told_from_one_that_is_denied(
+    monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """A run and `source freshness` report the first as a missing source (issue #1139)."""
+    from google.api_core.exceptions import Forbidden, NotFound
+
+    client = _FakeClient()
+    adapter = _adapter(client)
+    raised: list[tuple[type[Exception], bool]] = [(NotFound, True), (Forbidden, False)]
+    for native, missing in raised:
+
+        def refuse(*_args: Any, _native: type[Exception] = native, **_kwargs: Any) -> Any:
+            raise _native("proj.raw.notes for caller@example.com")
+
+        monkeypatch.setattr(client, "query", refuse)
+        with pytest.raises(AdapterError, match=r"cannot read relation 'raw\.notes'") as error:
+            getattr(adapter, read)("raw.notes")
+        assert isinstance(error.value, RelationMissingError) is missing
+        assert "caller@example.com" not in str(error.value)
 
 
 def test_materialize_full_truncating_parquet_load() -> None:

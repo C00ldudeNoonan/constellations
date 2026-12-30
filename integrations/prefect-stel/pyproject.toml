@@ -3,13 +3,12 @@ name = "prefect-stel"
 version = "0.1.0"
 description = "Run a stel project from Prefect, over stel's documented command contract."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 authors = [{ name = "Alex Noonan" }]
 keywords = ["prefect", "stel", "orchestration"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",

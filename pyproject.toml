@@ -38,7 +38,8 @@ dependencies = [
     "pyyaml>=6",
     "duckdb>=1.0",
     "polars>=1.0",
-    "pyarrow>=16",
+    # Floored past the Brotli decoder advisory CVE-2026-111497 (GHSA-9v8h-qqgm-4m35).
+    "pyarrow>=26.0.1",
     # Windows has no system IANA zone database; zoneinfo and Polars need it.
     "tzdata>=2024.1; sys_platform == 'win32'",
     "jinja2>=3.1",

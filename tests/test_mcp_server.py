@@ -22,8 +22,11 @@ from stel.adapters.base import (
     WarehouseIdentity,
 )
 from stel.agent_context import (
+    CONTEXT_RECORD_NAME,
+    CONTEXT_RECORD_NAMESPACE,
     FreshnessStatus,
     canonical_entity_key,
+    context_record_key,
     contract_descriptor,
     make_entity_id,
     project_context_entity_edge,
@@ -3502,6 +3505,42 @@ def test_the_visible_fact_is_served_when_walked_to_directly() -> None:
     response = _neighbors(_neighbor_service(), entity_id=_eid("HiddenCo"))
 
     assert [edge.relation_id for edge in response.edges] == ["r5"]
+
+
+def _record_edge(relation_id: str, subject: str, record: str) -> Mapping[str, Any]:
+    return project_context_entity_edge(
+        context_id=CONTEXT_ALLOWED_1,
+        relation_id=relation_id,
+        relation_type="used",
+        directed=True,
+        subject_namespace=_NS,
+        subject_name="instrument",
+        subject_canonical_id=subject,
+        object_namespace=CONTEXT_RECORD_NAMESPACE,
+        object_name=CONTEXT_RECORD_NAME,
+        object_canonical_id=record,
+        recorded_from=_RECORDED,
+    )
+
+
+def test_an_end_that_is_a_context_is_authorized_like_the_asserting_one() -> None:
+    """ADR-0108. The caller may read the passage that asserts all of these. One
+    names a record they may not read, one a record that is gone, and one no
+    record at all. None is served, walked through or counted against `limit`."""
+    service = _neighbor_service(
+        edges=(
+            _record_edge("hidden", "A", context_record_key(CONTEXT_HIDDEN)),
+            _record_edge("gone", "A", context_record_key("0" * 32)),
+            _record_edge("malformed", "A", CONTEXT_ALLOWED_2),
+            _record_edge("readable", "A", context_record_key(CONTEXT_ALLOWED_2)),
+            _record_edge("through-hidden", "B", context_record_key(CONTEXT_HIDDEN)),
+            _record_edge("through-readable", "C", context_record_key(CONTEXT_ALLOWED_2)),
+        )
+    )
+    response = _neighbors(service, entity_id=_eid("A"), hops=2, limit=2)
+
+    assert response.error is None and response.truncated is False
+    assert [edge.relation_id for edge in response.edges] == ["readable", "through-readable"]
 
 
 def test_as_of_is_half_open_and_leaves_out_unknown_validity() -> None:

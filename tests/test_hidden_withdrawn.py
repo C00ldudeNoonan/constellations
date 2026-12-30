@@ -9,21 +9,17 @@ digest of every note, which names the notes and is built from all of them.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, cast
 
-import duckdb
 import pyarrow as pa
 import pytest
 import yaml
 from click.testing import CliRunner
 
-from stel.adapters import create_adapter, parse_warehouse_config
 from stel.adapters.base import OPERATOR_IDENTITY
-from stel.adapters.bigquery import BigQueryAdapter
 from stel.cli import cli
 from stel.mcp_server.authorization import (
     ClaimAuthorizationProvider,
@@ -194,19 +190,6 @@ MODELS = [
 
 
 class Group(World):
-    # Set where the tables are in BigQuery.
-    warehouse: dict[str, Any] | None = None
-
-    def rows(self, sql: str) -> list[tuple[Any, ...]]:
-        if self.warehouse is None:
-            return super().rows(sql)
-        with create_adapter(parse_warehouse_config(self.warehouse)) as adapter:
-            return adapter.query_df(self._there(sql)).rows()
-
-    def _there(self, sql: str) -> str:
-        assert self.warehouse is not None
-        return sql.replace("ours.", f"{self.warehouse['dataset']}.")
-
     def configure(self) -> None:
         for name, source in TRANSFORMS.items():
             (self.group / "transforms" / f"{name}.py").write_text(source, encoding="utf-8")
@@ -229,14 +212,6 @@ class Group(World):
             ),
             encoding="utf-8",
         )
-
-    def execute(self, sql: str) -> None:
-        if self.warehouse is not None:
-            with create_adapter(parse_warehouse_config(self.warehouse)) as adapter:
-                adapter.execute(self._there(sql))
-            return
-        with duckdb.connect(str(self.group / "target" / "group.duckdb")) as connection:
-            connection.execute(sql)
 
     def chunk(self, words: str) -> dict[str, str]:
         columns = ("document_id", "document_version_id", "context_id", "chunk_id")
@@ -618,27 +593,6 @@ def test_a_tombstone_edited_to_name_another_share_does_not_hide_it(world: Group)
     assert world.titles("payments limit") == []
 
 
-_BQ_PROJECT = os.environ.get("STEL_BQ_TEST_PROJECT")
-
-
-@pytest.fixture(params=["duckdb", "bigquery"])
-def warehouse(request: pytest.FixtureRequest) -> Iterator[dict[str, Any] | None]:
-    if request.param == "duckdb":
-        yield None
-        return
-    if not _BQ_PROJECT:
-        pytest.skip("set STEL_BQ_TEST_PROJECT to run BigQuery integration")
-    config = {
-        "type": "bigquery",
-        "project": _BQ_PROJECT,
-        "dataset": "stel_it_" + os.urandom(3).hex(),
-    }
-    yield config
-    adapter = create_adapter(parse_warehouse_config(config))
-    assert isinstance(adapter, BigQueryAdapter)
-    adapter._reset_storage_for_test()
-
-
 def test_integration_a_withdrawal_on_each_warehouse(
     warehouse: dict[str, Any] | None,
     tmp_path: Path,
@@ -654,14 +608,7 @@ def test_integration_a_withdrawal_on_each_warehouse(
     clock.now = START
     world = Group(tmp_path, clock)
     world.configure()
-    world.warehouse = warehouse
-    profiles = world.group / "profiles.yml"
-    content = yaml.safe_load(profiles.read_text(encoding="utf-8"))
-    local = content["ours"]["outputs"]["local"]
-    local["retrieval"]["stores"]["local"] = {"type": "lancedb", "path": "./target/lance"}
-    if warehouse is not None:
-        local["warehouse"] = warehouse
-    profiles.write_text(yaml.safe_dump(content), encoding="utf-8")
+    world.move_to(warehouse)
     world.share("retries", RETRIES)
     world.share("rollouts", ROLLOUTS)
     world.build()

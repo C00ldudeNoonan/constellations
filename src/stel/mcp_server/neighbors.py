@@ -1,10 +1,11 @@
 """The pure rules of `get_entity_neighbors` (issue #796, ALE-424).
 
-Kept apart from `service.py`, which owns authorization and reads, so the two
-rules that decide what a walk may say are exercised without a warehouse:
+Kept apart from `service.py`, which owns authorization and reads, so the rules
+that decide what a walk may say are exercised without a warehouse:
 
 - when an edge holds at an instant, which must agree with `relations_as_of`
-  (a test pins the two against each other), and
+  (a test pins the two against each other),
+- which contexts a caller must be able to read before an edge is served, and
 - the order edges are returned in, so two calls over the same data agree.
 """
 
@@ -14,6 +15,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from ..agent_context import CONTEXT_RECORD_NAME, CONTEXT_RECORD_NAMESPACE, context_of_record_key
 from .contracts import EdgeDirection
 
 
@@ -33,6 +35,23 @@ def edge_holds_at(row: Mapping[str, Any], as_of: datetime | None) -> bool:
     end = row.get("valid_to")
     at = as_of.astimezone(UTC)
     return start <= at and (end is None or at < end)
+
+
+def edge_contexts(row: Mapping[str, Any]) -> frozenset[str]:
+    """Every context a caller must be able to read to be told of this edge: the
+    one that asserts it, and an endpoint that is a context itself (ADR-0108).
+
+    A key that names no context gives an empty id. Nothing has it, so the edge is
+    not served.
+    """
+    contexts = {str(row["context_id"])}
+    for side in ("subject", "object"):
+        if (row.get(f"{side}_entity_namespace"), row.get(f"{side}_entity_name")) == (
+            CONTEXT_RECORD_NAMESPACE,
+            CONTEXT_RECORD_NAME,
+        ):
+            contexts.add(context_of_record_key(row[f"{side}_entity_key"]) or "")
+    return frozenset(contexts)
 
 
 def edge_direction(row: Mapping[str, Any], source_id: str) -> EdgeDirection:

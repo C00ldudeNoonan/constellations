@@ -7,13 +7,19 @@ pipeline, and time is a clock the test moves.
 """
 from __future__ import annotations
 
+import os
 import re
 import shlex
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
+from stel.adapters import create_adapter, parse_warehouse_config
+from stel.adapters.bigquery import BigQueryAdapter
 from stel.sharing import redaction
 from tests.support_group_template import RETRIES, ROLLOUTS, World, offered_hash
 from tests.support_share import START, install_clock
@@ -191,3 +197,55 @@ def test_a_sessions_findings_reach_a_group_search_hit_and_leave_with_the_session
 
     assert world.landed() == []
     assert world.titles("quorum timeout") == []
+
+
+_BQ_PROJECT = os.environ.get("STEL_BQ_TEST_PROJECT")
+
+
+@pytest.fixture
+def bigquery_dataset() -> Iterator[dict[str, Any]]:
+    if not _BQ_PROJECT:
+        pytest.skip("set STEL_BQ_TEST_PROJECT to run BigQuery integration")
+    config = {
+        "type": "bigquery",
+        "project": _BQ_PROJECT,
+        "dataset": "stel_it_" + os.urandom(3).hex(),
+    }
+    yield config
+    adapter = create_adapter(parse_warehouse_config(config))
+    assert isinstance(adapter, BigQueryAdapter)
+    adapter._reset_storage_for_test()
+
+
+def test_integration_a_group_builds_and_searches_its_shares(
+    bigquery_dataset: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    blank_pipeline: str,
+) -> None:
+    """Issue #1134: it did not build. A share has no `source_uri`, and a column
+    that is empty in every row was refused. The index is a local LanceDB store."""
+    monkeypatch.setattr(redaction, "SPACY_MODEL", blank_pipeline)
+    clock = install_clock(monkeypatch)
+    clock.now = START
+    world = World(tmp_path, clock)
+    profiles = world.group / "profiles.yml"
+    content = yaml.safe_load(profiles.read_text(encoding="utf-8"))
+    content["ours"]["outputs"]["local"] = {
+        "warehouse": bigquery_dataset,
+        "retrieval": {
+            "default": "local",
+            "stores": {"local": {"type": "lancedb", "path": "./target/lance"}},
+        },
+    }
+    profiles.write_text(yaml.safe_dump(content), encoding="utf-8")
+
+    # Twice: the second build writes to tables that are there.
+    for name, text in (("retries", RETRIES), ("rollouts", ROLLOUTS)):
+        world.share(name, text)
+        world.build()
+
+    assert world.titles("payments limit") == ["Retry budgets"]
+    assert world.titles("canary region") == ["Rollout order"]
+    # `ask` answers what the policy allows, and another group is not allowed.
+    assert world.find("canary region", groups=("other",)) == []

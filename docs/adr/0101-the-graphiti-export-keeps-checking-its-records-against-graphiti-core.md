@@ -67,7 +67,9 @@ the extra has no upper bound, and a user's version can be newer.
   be rerun once the versions agree.
 - The check misses one kind of drift. graphiti-core's models ignore unknown
   fields, so an optional field it renames or removes is dropped without an
-  error, at export and at load alike.
+  error, at export and at load alike. **Closed by #1148:** both commands now
+  compare the fields stel writes with the installed models' fields first, and
+  refuse. The extra still has no upper bound.
 - **Revisit if the loader checks first.** If `stel graph-load` validated every
   record of an export before its first write, the reason above would be gone and
   the export could drop the extra. #1106 kept the loader out of scope, so that

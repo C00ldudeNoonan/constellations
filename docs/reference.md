@@ -7115,7 +7115,15 @@ take, and `stel graph-load` saves them, so an export loads into a Graphiti store
 with no hand transformation (issue #815, [ADR-0065](adr/0065-graph-export-graphiti-is-a-record-format-with-a-loader-behind-the-graphiti-extra.md)).
 It needs the `graphiti` extra, `pip install 'stel[graphiti]'`; without it either
 command exits 2 naming that install, before the project, the warehouse or the
-export is read. The layout is unchanged except for the extension
+export is read. Both commands also check that the installed graphiti-core's models
+have every field that stel writes. graphiti-core ignores a field it does not know,
+so a release that renamed `invalid_at` would leave the end of every fact out of the
+graph and report nothing. If a field is missing, the command exits 2 naming the
+model, the field and the installed version, before any shard or graph write. An
+alias that the model accepts counts as having the field, and the names inside
+`attributes` are stel's own and are not checked. The check covers what the models
+accept, not what graphiti-core then stores. The extra sets no upper version limit
+because of this check: a release that still has the fields keeps working. The layout is unchanged except for the extension
 (`.graphiti.jsonl`); each line is one record with a `record` field:
 
 - `nodes/` holds, per document, an `entity_node` for each linked entity (`name`

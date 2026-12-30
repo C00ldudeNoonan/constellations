@@ -22,6 +22,7 @@ import polars as pl
 import pytest
 from click.testing import CliRunner
 from graphiti_core.driver.kuzu_driver import KuzuDriver
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, create_model
 
 from stel.cli import cli
 from stel.graph_export import (
@@ -32,7 +33,15 @@ from stel.graph_export import (
     check_format,
     write_graph_export,
 )
-from stel.graph_graphiti import group_id_for
+from stel.graph_graphiti import (
+    _FIELDS,
+    _STAMPED,
+    GraphitiModelError,
+    _models,
+    check_models,
+    group_id_for,
+    to_model,
+)
 from stel.graph_load import (
     GraphLoadError,
     GraphLoadResult,
@@ -367,6 +376,184 @@ def test_a_neo4j_load_never_calls_the_vector_procedure_for_absent_embeddings(
     asyncio.run(load_graphiti_export(out, _EmbeddingFreeDriver(wrapped), loaded_at=_LOADED_AT))
     assert wrapped.queries
     assert not any("VectorProperty" in q for q in wrapped.queries)
+
+
+# One optional field of each model, and where graphiti-core defines the model.
+_DRIFT = [
+    ("entity_node", "graphiti_core.nodes.EntityNode", "attributes"),
+    ("episodic_node", "graphiti_core.nodes.EpisodicNode", "entity_edges"),
+    ("mentions", "graphiti_core.edges.EpisodicEdge", "group_id"),
+    ("entity_edge", "graphiti_core.edges.EntityEdge", "invalid_at"),
+]
+
+
+def _drifted(
+    kind: str, change: dict[str, Any], *, without: str, config: ConfigDict | None = None
+) -> type[BaseModel]:
+    """The installed model as another release could define it: `without` gone and
+    `change` added. Like graphiti-core's own, it ignores a field it lacks."""
+    model = _models()[kind]
+    fields: dict[str, Any] = {
+        name: (info.annotation, info)
+        for name, info in model.model_fields.items()
+        if name != without
+    }
+    return create_model(model.__name__, __config__=config, **{**fields, **change})
+
+
+@pytest.mark.parametrize("renamed", [False, True], ids=["removed", "renamed"])
+@pytest.mark.parametrize(("kind", "path", "field"), _DRIFT)
+def test_a_field_the_installed_model_lacks_is_refused_before_any_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    path: str,
+    field: str,
+    renamed: bool,
+) -> None:
+    """#1148: graphiti-core's models ignore an unknown field, so the value was
+    dropped from the graph with no error, at export and at load alike."""
+    earlier = tmp_path / "earlier"
+    _two_documents(earlier)
+    before = _snapshot(earlier)
+    change: dict[str, Any] = {f"{field}_2": (Any, None)} if renamed else {}
+    model = _drifted(kind, change, without=field)
+    monkeypatch.setattr(path, model)
+    monkeypatch.setattr(
+        "stel.graph_graphiti.optional_dependency_version", lambda name: f"{name}-9.9"
+    )
+
+    # The records themselves still validate: validation alone does not see it.
+    for record in (*_records(earlier, NODES_DIRNAME), *_records(earlier, EDGES_DIRNAME)):
+        to_model(record, _LOADED_AT)
+
+    named = rf"graphiti-core graphiti-core-9\.9 does not have {model.__name__}\.{field},"
+    out = tmp_path / "g"
+    with pytest.raises(GraphExportError, match=named):
+        _two_documents(out)
+    assert not out.exists()
+    with pytest.raises(GraphExportError, match=named):
+        _two_documents(earlier)
+    assert _snapshot(earlier) == before
+
+    class _Untouched:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"the load reached the store: {name}")
+
+    with pytest.raises(GraphLoadError, match=named):
+        asyncio.run(load_graphiti_export(earlier, _Untouched(), loaded_at=_LOADED_AT))
+
+
+def test_both_commands_exit_2_naming_the_field_they_would_lose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "g"
+    _two_documents(out)
+    model = _drifted("entity_edge", {}, without="invalid_at")
+    monkeypatch.setattr("graphiti_core.edges.EntityEdge", model)
+    monkeypatch.setenv("NEO4J_USER", "u")
+    monkeypatch.setenv("NEO4J_PASSWORD", "p")
+
+    export = [
+        "--project-dir", str(tmp_path),  # holds no project: it is never read
+        "graph-export", "--format", "graphiti",
+        "--linking-model", "l", "--relation-model", "r",
+        "--entity-name", "system", "-o", str(tmp_path / "out"),
+    ]
+    for args in (export, ["graph-load", str(out), "--neo4j-uri", "bolt://x:1"]):
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 2
+        assert "EntityEdge.invalid_at" in result.output
+
+
+@pytest.mark.parametrize(
+    ("alias", "config", "accepted"),
+    [
+        ("invalid_at", {}, True),
+        (AliasChoices("ended_at", "invalid_at"), {}, True),
+        (AliasPath("invalid_at"), {}, True),
+        (AliasPath("invalid_at", "start"), {}, False),
+        ("invalidAt", {}, False),
+        ("invalid_at", {"validate_by_alias": False, "validate_by_name": True}, False),
+    ],
+)
+def test_a_renamed_field_is_known_by_the_aliases_pydantic_reads(
+    monkeypatch: pytest.MonkeyPatch, alias: Any, config: ConfigDict, accepted: bool
+) -> None:
+    model = _drifted(
+        "entity_edge",
+        {"ended_at": (Any, Field(default=None, validation_alias=alias))},
+        without="invalid_at",
+        config=config,
+    )
+    # pydantic itself is the reference for what counts as known.
+    record = {
+        "uuid": "u", "group_id": "g", "source_node_uuid": "a", "target_node_uuid": "b",
+        "created_at": _LOADED_AT, "name": "n", "fact": "f", "invalid_at": "kept",
+    }
+    assert (cast(Any, model.model_validate(record)).ended_at == "kept") is accepted
+    monkeypatch.setattr("graphiti_core.edges.EntityEdge", model)
+
+    if accepted:
+        check_models()
+        return
+    with pytest.raises(GraphitiModelError, match=r"EntityEdge\.invalid_at"):
+        check_models()
+
+
+@pytest.mark.parametrize(
+    ("config", "accepted"),
+    [({}, False), ({"populate_by_name": True}, True), ({"validate_by_name": True}, True)],
+)
+def test_an_aliased_field_is_known_by_name_only_if_the_model_reads_the_name(
+    monkeypatch: pytest.MonkeyPatch, config: ConfigDict, accepted: bool
+) -> None:
+    model = _drifted(
+        "entity_edge",
+        {"invalid_at": (Any, Field(default=None, alias="invalidAt"))},
+        without="invalid_at",
+        config=config,
+    )
+    monkeypatch.setattr("graphiti_core.edges.EntityEdge", model)
+
+    if accepted:
+        check_models()
+        return
+    with pytest.raises(GraphitiModelError, match=r"EntityEdge\.invalid_at"):
+        check_models()
+
+
+def test_the_checked_fields_are_the_fields_stel_writes(tmp_path: Path) -> None:
+    """The check reads a fixed list, not the records, so the list has to be what
+    the builders write and what the loader stamps. The installed models have
+    every one."""
+    out = tmp_path / "g"
+    _two_documents(out)
+    written: dict[str, set[str]] = {}
+    stamped: dict[str, set[str]] = {}
+    for record in (*_records(out, NODES_DIRNAME), *_records(out, EDGES_DIRNAME)):
+        kind, fields = record["record"], record.keys() - {"record"}
+        written.setdefault(kind, set()).update(fields)
+        stamped.setdefault(kind, set()).update(
+            to_model(record, _LOADED_AT).model_fields_set - fields
+        )
+
+    assert written == _FIELDS
+    assert stamped == _STAMPED
+    check_models()
+
+
+def test_a_record_field_the_check_did_not_cover_is_refused(tmp_path: Path) -> None:
+    """A builder that writes a new field without listing it, or a shard from
+    another stel, would otherwise get past the check. The name stays out of the
+    message: a shard supplied it."""
+    out = tmp_path / "g"
+    _two_documents(out)
+    record = {**_records(out, EDGES_DIRNAME)[0], "secret_field": None}
+
+    with pytest.raises(ValueError, match="does not write") as raised:
+        to_model(record, _LOADED_AT)
+    assert "secret_field" not in str(raised.value)
 
 
 def test_without_the_graphiti_extra_the_export_names_the_install_command(

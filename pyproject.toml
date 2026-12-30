@@ -110,6 +110,8 @@ ml = ["scikit-learn>=1.3", "numpy>=1.26"]
 rdf = ["rdflib>=7.1"]
 # Graphiti graph export and load (`stel graph-export --format graphiti`, `stel graph-load`,
 # ALE-603). graphiti-core 0.31 imports httpx without declaring it, so it is named here.
+# No upper limit: `check_models` refuses a release whose models lack a field stel
+# writes, before anything is written, and a limit would also block good ones (#1148).
 graphiti = ["graphiti-core>=0.31.2", "httpx>=0.27", "certifi>=2026.10.19"]
 # Codex writes its session rollouts zstd-compressed (`rollout-*.jsonl.zst`,
 # ALE-1204). Python 3.14's standard library reads them (`compression.zstd`);

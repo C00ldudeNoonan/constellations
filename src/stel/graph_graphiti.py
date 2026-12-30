@@ -12,7 +12,10 @@ naming the install command.
 
 Every record is validated against the installed graphiti-core model before it
 is written, so a model that drifts from this shape fails the export, not a load
-three steps later.
+three steps later. Those models ignore a field they do not know, so validation
+alone would let a renamed or removed one drop out of the graph in silence.
+`check_models` closes that: before an export or a load starts it compares the
+fields stel writes (`_FIELDS`) with the fields each installed model takes (#1148).
 
 **Each document is one episode.** A document's nodes shard holds its entity
 nodes, one `episodic_node` and a `mentions` edge from the episode to each
@@ -52,10 +55,13 @@ import re
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import cache
 from typing import Any
 
+from pydantic import AliasChoices, AliasPath
+
 from .graph_rdf import DOCUMENT_IRI, ENTITY_IRI, RELATION_IRI
-from .optional_dependencies import import_optional_dependency
+from .optional_dependencies import import_optional_dependency, optional_dependency_version
 
 SOURCE_DESCRIPTION = "stel graph export"
 
@@ -64,12 +70,107 @@ SOURCE_DESCRIPTION = "stel graph export"
 _VALIDATION_TIME = datetime(1970, 1, 1, tzinfo=UTC)
 _GROUP_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 
+# Every field a record of each kind has. `to_model` refuses a record with any
+# other, so a field added to a builder and not here fails every export, and
+# `check_models` can vouch for all records without reading one.
+_FIELDS = {
+    "entity_node": frozenset(
+        {"uuid", "name", "group_id", "labels", "summary", "attributes"}
+    ),
+    "episodic_node": frozenset(
+        {
+            "uuid", "name", "group_id", "labels", "source", "source_description",
+            "content", "valid_at", "entity_edges",
+        }
+    ),
+    "mentions": frozenset({"uuid", "group_id", "source_node_uuid", "target_node_uuid"}),
+    "entity_edge": frozenset(
+        {
+            "uuid", "group_id", "source_node_uuid", "target_node_uuid", "name", "fact",
+            "episodes", "valid_at", "invalid_at", "reference_time", "attributes",
+        }
+    ),
+}
+# What `to_model` adds to a record of each kind; the file never holds these.
+_STAMPED = {
+    "entity_node": frozenset({"created_at"}),
+    "episodic_node": frozenset({"created_at"}),
+    "mentions": frozenset({"created_at"}),
+    "entity_edge": frozenset({"created_at", "expired_at"}),
+}
+
+
+class GraphitiModelError(Exception):
+    """The installed graphiti-core has no place for a field stel writes."""
+
 
 def require_graphiti(feature: str) -> Any:
     """graphiti-core, or an error naming the install command. Called before any
     project, profile or warehouse is read."""
     return import_optional_dependency(
         "graphiti_core", extra="graphiti", feature=feature, distribution="graphiti-core"
+    )
+
+
+def _models() -> dict[str, Any]:
+    from graphiti_core.edges import EntityEdge, EpisodicEdge
+    from graphiti_core.nodes import EntityNode, EpisodicNode
+
+    return {
+        "entity_node": EntityNode,
+        "episodic_node": EpisodicNode,
+        "mentions": EpisodicEdge,
+        "entity_edge": EntityEdge,
+    }
+
+
+def _input_names(name: str, alias: str | AliasPath | AliasChoices | None, config: Any) -> set[str]:
+    """The keys pydantic reads one model field from."""
+    if alias is None:
+        return {name}
+    names: set[str] = set()
+    if config.get("validate_by_alias", True):
+        choices = alias.choices if isinstance(alias, AliasChoices) else [alias]
+        for choice in choices:
+            if isinstance(choice, str):
+                names.add(choice)
+            elif len(choice.path) == 1:  # a longer path reads only part of the value
+                names.add(str(choice.path[0]))
+    if config.get("populate_by_name") or config.get("validate_by_name"):
+        names.add(name)
+    return names
+
+
+@cache
+def _missing_fields(kind: str, model: Any) -> tuple[str, ...]:
+    """Fields stel gives `model` that it does not take. Whatever the model's
+    `extra` setting, its `save` stores only fields it declares."""
+    known: set[str] = set()
+    for name, info in model.model_fields.items():
+        known |= _input_names(name, info.validation_alias, model.model_config)
+    return tuple(sorted((_FIELDS[kind] | _STAMPED[kind]) - known))
+
+
+def check_models() -> None:
+    """Refuse a graphiti-core whose models lack a field stel writes.
+
+    Called after `require_graphiti`, before a project or an export is read and
+    before a store is written. It checks every field a record can have, not the
+    records, so a field that only a later document fills is not missed.
+    """
+    missing = [
+        f"{model.__name__}.{field}"
+        for kind, model in _models().items()
+        for field in _missing_fields(kind, model)
+    ]
+    if not missing:
+        return
+    installed = optional_dependency_version("graphiti-core")
+    raise GraphitiModelError(
+        f"the installed graphiti-core {installed} does not have {', '.join(missing)}, "
+        "which stel writes; graphiti-core would leave the value out of the graph "
+        "without an error, so nothing was written. Install a release that has it, "
+        f"for example: pip install 'stel[graphiti]' 'graphiti-core<{installed}'"
     )
 
 
@@ -230,26 +331,20 @@ def to_model(record: Mapping[str, Any], loaded_at: datetime) -> Any:
     in. The export validates through this same function, so what it writes is
     what the loader will build."""
     require_graphiti("The Graphiti graph format")
-    from graphiti_core.edges import EntityEdge, EpisodicEdge
-    from graphiti_core.nodes import EntityNode, EpisodicNode
-
     fields = {key: value for key, value in record.items() if key != "record"}
     kind = record["record"]
-    if kind == "entity_node":
-        return EntityNode.model_validate({**fields, "created_at": loaded_at})
+    if kind not in _FIELDS:
+        raise ValueError(f"unknown Graphiti record kind {kind!r}")
+    if not fields.keys() <= _FIELDS[kind]:
+        # `check_models` did not vouch for it. Unnamed, as a shard supplied it.
+        raise ValueError(f"a Graphiti {kind} record has a field this stel does not write")
+    fields["created_at"] = loaded_at
     if kind == "episodic_node":
-        valid_at = fields.pop("valid_at") or loaded_at
-        return EpisodicNode.model_validate(
-            {**fields, "valid_at": valid_at, "created_at": loaded_at}
-        )
-    if kind == "mentions":
-        return EpisodicEdge.model_validate({**fields, "created_at": loaded_at})
+        fields["valid_at"] = fields["valid_at"] or loaded_at
     if kind == "entity_edge":
         superseded = "superseded_by" in fields["attributes"]
-        return EntityEdge.model_validate(
-            {**fields, "created_at": loaded_at, "expired_at": loaded_at if superseded else None}
-        )
-    raise ValueError(f"unknown Graphiti record kind {kind!r}")
+        fields["expired_at"] = loaded_at if superseded else None
+    return _models()[kind].model_validate(fields)
 
 
 def _line(record: Mapping[str, Any]) -> str:

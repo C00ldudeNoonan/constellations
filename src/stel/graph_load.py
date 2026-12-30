@@ -43,7 +43,13 @@ from .graph_export import (
     _fingerprint,
     _shard_path,
 )
-from .graph_graphiti import read_records, require_graphiti, to_model
+from .graph_graphiti import (
+    GraphitiModelError,
+    check_models,
+    read_records,
+    require_graphiti,
+    to_model,
+)
 from .optional_dependencies import OptionalDependencyError
 from .paths import is_link
 
@@ -62,10 +68,12 @@ class GraphLoadResult:
 
 
 def check_loadable() -> None:
-    """Refuse before any file is read when the extra is missing."""
+    """Refuse before any file is read when the extra is missing, or when the
+    installed graphiti-core has no place for a field the export holds."""
     try:
         require_graphiti("`stel graph-load`")
-    except OptionalDependencyError as error:
+        check_models()
+    except (OptionalDependencyError, GraphitiModelError) as error:
         raise GraphLoadError(str(error)) from error
 
 

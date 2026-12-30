@@ -7,7 +7,8 @@ holds a known id in a plain text column was built from the share, so the ids
 that row is known by are the share's too.
 
 Nothing is deleted by what is found here. The group's own build does that. The
-ids are how `stel revoke` checks afterwards that it did.
+ids are how `stel revoke` checks afterwards that it did, and how every read of
+the project leaves the share out until then (ADR-0106).
 """
 from __future__ import annotations
 
@@ -101,6 +102,10 @@ class Found:
 
     ids: set[str]
     rows: dict[str, int] = field(default_factory=dict)
+    # The ids of what was built from this share and others, such as a summary, and
+    # of what was built from that. They can stay when it is built again without the
+    # share, so they are hidden until then and are never a leftover.
+    mixed: set[str] = field(default_factory=set)
 
 
 def trace(adapter: WarehouseAdapter, reach: Reach, shares: Mapping[str, Found]) -> None:
@@ -193,6 +198,15 @@ def _collections(
     return sorted(name for name in names if store.inspect_collection(name) is not None)
 
 
+def names_any(row: Mapping[str, Any], ids: frozenset[str]) -> bool:
+    """Whether a row holds one of `ids`, by the same rule `_scan` follows."""
+    return any(
+        (isinstance(value, str) and value in ids) or any(item in ids for item in _listed(value))
+        for name, value in row.items()
+        if name != SOURCES_COLUMN
+    )
+
+
 def _portions(ids: Sequence[str]) -> Iterator[Sequence[str]]:
     for start in range(0, len(ids), _IDS_IN_ONE_QUERY):
         yield ids[start : start + _IDS_IN_ONE_QUERY]
@@ -209,43 +223,48 @@ def _scan(
     rows that are the share's own.
 
     A row that names a share only inside a list was built from several, like a
-    summary. It is counted, and its own ids are not taken: they stay when it is
-    rebuilt without the share.
+    summary. It is counted, and its ids are kept apart, in `Found.mixed`, with
+    those of any row that names it: they stay when it is rebuilt without the share.
     """
     columns = _text_columns(adapter.read_table_schema(table))
     if not columns:
         return
     # A value can be known for two shares: the same content, shared twice.
-    owners: dict[str, set[str]] = {}
-    for share_id, share in shares.items():
-        for value in share.ids:
-            owners.setdefault(value, set()).add(share_id)
+    owners = _by_id({share_id: share.ids for share_id, share in shares.items()})
+    mixed = _by_id({share_id: share.mixed for share_id, share in shares.items()})
     counted: dict[str, int] = {}
     with adapter.table_snapshot(table, columns=columns) as snapshot:
         for batch in snapshot:
-            for row in _rows_naming(batch, owners):
-                own = {
-                    share_id
-                    for value in row.values()
-                    if isinstance(value, str)
-                    for share_id in owners.get(value, ())
+            for row in _rows_naming(batch, owners.keys() | mixed.keys()):
+                plain = {value for value in row.values() if isinstance(value, str)}
+                inside = {item for value in row.values() for item in _listed(value)}
+                own = _named(owners, plain)
+                listed = _named(owners, inside)
+                row_ids = {
+                    value
+                    for name in collect & row.keys()
+                    if isinstance(value := row[name], str) and len(value) >= _SHORTEST_ID
                 }
                 for share_id in own:
-                    shares[share_id].ids.update(
-                        value
-                        for name in collect & row.keys()
-                        if isinstance(value := row[name], str) and len(value) >= _SHORTEST_ID
-                    )
-                listed = {
-                    share_id
-                    for value in row.values()
-                    for item in _listed(value)
-                    for share_id in owners.get(item, ())
-                }
+                    shares[share_id].ids |= row_ids
+                for share_id in (listed | _named(mixed, plain | inside)) - own:
+                    shares[share_id].mixed |= row_ids
                 for share_id in own | listed:
                     counted[share_id] = counted.get(share_id, 0) + 1
     for share_id, count in counted.items():
         shares[share_id].rows[table] = count
+
+
+def _by_id(ids: Mapping[str, Iterable[str]]) -> dict[str, set[str]]:
+    shares: dict[str, set[str]] = {}
+    for share_id, values in ids.items():
+        for value in values:
+            shares.setdefault(value, set()).add(share_id)
+    return shares
+
+
+def _named(shares: Mapping[str, set[str]], values: Iterable[str]) -> set[str]:
+    return {share_id for value in values for share_id in shares.get(value, ())}
 
 
 def _text_columns(empty: pl.DataFrame) -> tuple[str, ...]:

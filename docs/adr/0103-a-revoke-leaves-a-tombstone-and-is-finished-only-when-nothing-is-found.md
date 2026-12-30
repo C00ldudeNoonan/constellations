@@ -85,6 +85,8 @@ model. The check costs one read of each table.
 Better for the person, and not done here. It needs a filter in the search path, on
 every store, for a list that changes between builds. Until then the text can be
 found between `stel intake --accept` and the end of `stel revoke`, and both say so.
+[ADR-0106](0106-a-withdrawn-share-is-left-out-of-every-read-until-the-revoke-ends.md)
+proposes that filter.
 
 ### Block by `share_id` only
 

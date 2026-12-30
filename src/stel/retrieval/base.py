@@ -225,6 +225,8 @@ class RetrievalPredicateOperator(StrEnum):
     GREATER_THAN = "gt"
     GREATER_THAN_OR_EQUAL = "ge"
     IN = "in"
+    # Keeps a row whose column is null, where SQL's own NOT IN drops it.
+    NOT_IN = "not_in"
     # "this array column shares at least one element with these values"
     # (issue #397). Distinct from IN, which asks whether a *scalar* column is
     # one of several values -- the inverse relation, and not expressible for
@@ -322,7 +324,11 @@ class RetrievalPredicate:
 
 
 _TUPLE_VALUED_OPERATORS = frozenset(
-    {RetrievalPredicateOperator.IN, RetrievalPredicateOperator.ARRAY_CONTAINS_ANY}
+    {
+        RetrievalPredicateOperator.IN,
+        RetrievalPredicateOperator.NOT_IN,
+        RetrievalPredicateOperator.ARRAY_CONTAINS_ANY,
+    }
 )
 
 

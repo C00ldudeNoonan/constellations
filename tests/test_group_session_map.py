@@ -11,9 +11,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
-import duckdb
 import pytest
 
 from stel.mcp_server.authorization import (
@@ -92,10 +91,6 @@ class Group(World):
         )
         self.intake(file)
 
-    def execute(self, sql: str) -> None:
-        with duckdb.connect(str(self.group / "target" / "group.duckdb")) as connection:
-            connection.execute(sql)
-
     def context_id(self, words: str) -> str:
         [(context_id,)] = self.rows(
             f"SELECT context_id FROM ours.document_chunks WHERE text LIKE '%{words}%'"
@@ -131,11 +126,11 @@ class Reader:
         assert (entity.namespace, entity.name) == ("stel", "shared_session")
         return entity.entity_id
 
-    def walk(self, entity_id: str) -> GetEntityNeighborsResponse:
+    def walk(self, entity_id: str, *, hops: int = 3) -> GetEntityNeighborsResponse:
         """The whole neighborhood of a session: what it used, which other
         sessions used that, and what those used."""
         return self._service.get_entity_neighbors(
-            GetEntityNeighborsRequest(model=MODEL, entity_id=entity_id, hops=3)
+            GetEntityNeighborsRequest(model=MODEL, entity_id=entity_id, hops=hops)
         )
 
 
@@ -311,3 +306,59 @@ def test_a_project_from_before_the_map_can_add_it_as_the_reference_says(world: G
 
     with world.reader("team") as team:
         assert team.session("pelican") in _entities(team.walk(team.session("walrus")))
+
+
+def test_integration_a_session_map_on_each_warehouse(
+    warehouse: dict[str, Any] | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    blank_pipeline: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One sequence for both warehouses, with a LanceDB index. BigQuery stores the
+    list of a session that used no record as an empty array, and once refused a
+    column that is empty in every row (issue #1134), as `valid_from` is in the map.
+
+    Two builds are the fewest: a session can only name a record that was built, and
+    the second build then writes to tables that are there."""
+    monkeypatch.setattr(redaction, "SPACY_MODEL", blank_pipeline)
+    clock = install_clock(monkeypatch)
+    clock.now = START
+    world = Group(tmp_path, clock)
+    (world.group / "sharing.yml").write_text(POLICY, encoding="utf-8")
+    world.move_to(warehouse)
+    world.share("retries", RETRIES)
+    world.build()
+    retries = world.context_id("Marisol")
+    world.share_session(1, "walrus", "team", used=(retries,))
+    world.share_session(2, "pelican", "team", used=(retries,))
+    world.share_session(3, "heron", "team", used=())
+    world.build()
+    # It used none, which is not the same as a list that was not read.
+    assert "on the session map without the records" not in caplog.text
+
+    with world.reader("team") as team:
+        walrus, pelican, heron = map(team.session, ("walrus", "pelican", "heron"))
+        answer = team.walk(walrus, hops=2)
+        assert _records(answer) == {f"context:{retries}"}
+        assert [edge.hop for edge in answer.edges] == [1, 2]
+        assert _entities(answer) >= {walrus, pelican}
+        alone = team.walk(heron, hops=2)
+        assert (alone.error, alone.edges) == (None, ())
+    with world.reader("sales") as sales:
+        nothing = sales.walk(walrus, hops=2)
+        assert (nothing.error, nothing.edges, nothing.start) == (None, (), ())
+
+    # Neither a build nor a revoke from here on.
+    world.withdraw_session(2)
+    with world.reader("team") as team:
+        answer = team.walk(walrus, hops=2)
+        assert _records(answer) == {f"context:{retries}"}
+        assert [edge.hop for edge in answer.edges] == [1]
+        assert pelican not in _entities(answer)
+    world.withdraw("retries")
+    with world.reader("team") as team:
+        assert team.walk(walrus, hops=2) == team.walk("0" * 32, hops=2)
+        assert team.session("walrus") == walrus
+    # The rows are there, so it is the read that leaves them out.
+    assert world.rows("SELECT count(*) FROM ours.session_map") == [(2,)]

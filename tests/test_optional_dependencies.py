@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import ast
 import importlib
 import json
 import re
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 import duckdb
@@ -27,7 +28,6 @@ def _reset_optional_caches() -> None:
     html_backend._bs4.cache_clear()
     tokens._get_encoding.cache_clear()
     pii._get_analyzer.cache_clear()
-    pii._get_anonymizer.cache_clear()
     nlp._spacy_provider.cache_clear()
 
 
@@ -95,7 +95,7 @@ import builtins
 
 blocked = {
     'bs4', 'ftfy', 'langdetect', 'presidio_analyzer',
-    'presidio_anonymizer', 'pypdf', 'spacy', 'tiktoken', 'mcp',
+    'pypdf', 'spacy', 'tiktoken', 'mcp',
 }
 real_import = builtins.__import__
 
@@ -340,7 +340,6 @@ def test_heavy_dependencies_live_only_in_extras() -> None:
         "langdetect",
         "mcp",
         "presidio-analyzer",
-        "presidio-anonymizer",
         "pypdf",
         "spacy",
         "tiktoken",
@@ -408,13 +407,99 @@ def test_base_dependencies_do_not_pull_optional_packages_by_name() -> None:
 
     assert not declared & owned
 
+
+# Import name -> distribution, where the two differ. The longest prefix wins.
+_DISTRIBUTIONS = {
+    "bs4": "beautifulsoup4",
+    "backports.zstd": "backports-zstd",
+    "fastmcp": "fastmcp-slim",
+    "google.auth": "google-auth",
+    "google.cloud.bigquery": "google-cloud-bigquery",
+    "google.cloud.bigquery_storage": "google-cloud-bigquery-storage",
+    "google.cloud.storage": "google-cloud-storage",
+    "google.genai": "google-genai",
+    "google.oauth2": "google-auth",
+    "jwt": "pyjwt",
+    "sklearn": "scikit-learn",
+    "snowflake.connector": "snowflake-connector-python",
+    "yaml": "pyyaml",
+}
+# Imported on another package's account, with the reason it is not declared.
+_UNDECLARED = {
+    "compression": "the standard library from Python 3.14; `backports-zstd` serves earlier ones",
+    "_typeshed": "a type checker's stub module, never imported at run time",
+    "google.api_core": "holds the exceptions google-cloud-bigquery raises; not used without it",
+    "pydantic_core": "pydantic pins its exact version, so a floor here could only conflict",
+}
+
+
+def _imported_modules(source: str) -> set[str]:
+    """Every module a file names in an import statement or a lazy import of a literal name."""
+    modules: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            # `from google.cloud import bigquery` names the module in the alias.
+            modules.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif (
+            isinstance(node, ast.Call)
+            and ast.unparse(node.func).endswith(("import_module", "import_optional_dependency"))
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+        ):
+            modules.add(str(node.args[0].value))
+    return modules
+
+
+def _longest_prefix(module: str, names: Collection[str]) -> str | None:
+    matches = [name for name in names if module == name or module.startswith(f"{name}.")]
+    return max(matches, key=len, default=None)
+
+
+def test_every_imported_package_is_declared() -> None:
+    """stel imported `httpx2`, `httpcore2`, `mcp_types` and `starlette` on the strength of
+    `mcp` pulling them, on the path that authenticates callers (#1080).
+
+    A module named through a variable is not seen, and "declared" means in some
+    extra: this does not check that it is the extra of the feature that imports it.
+    """
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    declared = {
+        canonicalize_name(Requirement(item).name)
+        for items in (project["dependencies"], *project["optional-dependencies"].values())
+        for item in items
+    }
+    modules = {
+        module
+        for path in (root / "src" / "stel").rglob("*.py")
+        for module in _imported_modules(path.read_text(encoding="utf-8"))
+        if module.split(".", 1)[0] not in {*sys.stdlib_module_names, "stel"}
+    }
+
+    undeclared = set()
+    for module in modules:
+        if _longest_prefix(module, _UNDECLARED):
+            continue
+        prefix = _longest_prefix(module, _DISTRIBUTIONS)
+        name = _DISTRIBUTIONS[prefix] if prefix else module.split(".", 1)[0]
+        if canonicalize_name(name) not in declared:
+            undeclared.add(module)
+
+    assert not undeclared, (
+        f"stel imports {sorted(undeclared)}, which pyproject.toml does not declare. Add the "
+        "package to the extra of the feature that imports it, and to `all`."
+    )
+
+
 def test_cryptography_security_floor_is_declared_on_affected_extras() -> None:
     """Keep published extras past CVE-2026-69247 without burdening base installs (ALE-626)."""
     pyproject_path = Path(__file__).parents[1] / "pyproject.toml"
     extras = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"][
         "optional-dependencies"
     ]
-    for extra in ("bigquery", "gcs", "gdrive", "vertex", "mcp", "pii", "all"):
+    for extra in ("bigquery", "gcs", "gdrive", "vertex", "mcp", "all"):
         assert "cryptography>=50.0.0" in extras[extra]
 
 

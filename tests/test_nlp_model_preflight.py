@@ -247,7 +247,7 @@ try:
     cli.main(args=json.loads(sys.argv[1]), prog_name="stel", standalone_mode=False)
 except click.ClickException as exc:
     error = exc.format_message()
-extras = ("spacy", "thinc", "presidio_analyzer", "presidio_anonymizer")
+extras = ("spacy", "thinc", "presidio_analyzer")
 loaded = sorted(
     name for name in extras
     if any(m == name or m.startswith(name + ".") for m in sys.modules)

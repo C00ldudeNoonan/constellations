@@ -26,7 +26,6 @@ from .spacy_models import missing_spacy_model_message, spacy_model_available
 
 if TYPE_CHECKING:
     from presidio_analyzer import AnalyzerEngine
-    from presidio_anonymizer import AnonymizerEngine
 
 
 class PIIError(OptionalDependencyError):
@@ -111,17 +110,6 @@ def _require_spacy_model(model: str) -> None:
     raise PIIError(
         missing_spacy_model_message(model)
     )
-
-
-@functools.lru_cache(maxsize=1)
-def _get_anonymizer() -> AnonymizerEngine:
-    try:
-        module = import_optional_dependency(
-            "presidio_anonymizer", extra="pii", feature="PII redaction"
-        )
-    except OptionalDependencyError as error:
-        raise PIIError(str(error)) from error
-    return cast("AnonymizerEngine", module.AnonymizerEngine())
 
 
 def supported_entity_types(spacy_model: str = "en_core_web_sm") -> frozenset[str]:

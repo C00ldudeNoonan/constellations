@@ -53,8 +53,8 @@ Issues = "https://github.com/C00ldudeNoonan/constellations/issues"
 
 [project.optional-dependencies]
 # HTTP clients accept older CA bundles; floor certifi past PYSEC-2026-4320.
-# anyio is not imported by stel. Declared for its floor (here, in `mcp` and in
-# `vertex`): `anthropic`, `mcp` and `google-genai` pull it and do not require a version past the IDNA 2003
+# anyio is declared here and in `vertex` for its floor alone (the `mcp` extra also
+# imports it): `anthropic`, `mcp` and `google-genai` pull it and do not require a version past the IDNA 2003
 # TLS certificate-spoofing advisory (CVE-2026-63374). uv.lock fixes that for
 # this repo and for CI; it has no effect on a published wheel, whose
 # Requires-Dist comes from here (Codex review, #593).
@@ -64,8 +64,7 @@ anthropic = ["anthropic>=0.103.1", "anyio>=4.14.2", "certifi>=2026.10.19"]
 # Python objects before Arrow assembly — the load-phase multiplier behind
 # the OOM in issue #383 — and warns only with a UserWarning from deep
 # inside google-cloud.
-# These extras pull cryptography through google-auth, pyjwt[crypto], or
-# presidio-anonymizer. Floor it past CVE-2026-69247 in published wheels; the
+# These extras pull cryptography through google-auth or pyjwt[crypto]. Floor it past CVE-2026-69247 in published wheels; the
 # transitive requirements alone do not enforce that floor.
 bigquery = ["google-cloud-bigquery>=3.25", "google-cloud-bigquery-storage>=2.25", "cryptography>=50.0.0", "certifi>=2026.10.19"]
 gcs = ["google-cloud-storage>=2.16", "cryptography>=50.0.0", "certifi>=2026.10.19"]
@@ -79,23 +78,25 @@ vertex = ["google-genai>=1.28", "anyio>=4.14.2", "cryptography>=50.0.0", "certif
 snowflake = ["snowflake-connector-python>=3.12", "cryptography>=50.0.0", "certifi>=2026.10.19"]
 lancedb = ["lancedb>=0.34,<0.35"]
 # pyjwt[crypto] is for the network transport's JWT/JWKS token verifier
-# (issue #392), httpx for the RFC 7662 introspection verifier beside it
-# (issue #464). Both present transitively today; declared because a feature
+# (issue #392), httpx2 for the RFC 7662 introspection verifier beside it
+# (issue #464) and for the call to a group's server (ADR-0082), which also
+# imports httpcore2, mcp-types and anyio; starlette is the resource server's
+# routes. All present transitively through `mcp`; declared because a feature
 # that authenticates callers must not depend on someone else's dependency
 # graph.
 # fastmcp-slim[server] is the server half of `fastmcp` (same import name, no
 # client stack): the server is a `fastmcp.FastMCP` so the FastMCP Gateway can
 # deploy it (ALE-960). 4.x is the line on the `mcp` 2.x SDK; 3.x pulls 1.x.
-mcp = ["mcp>=2.3.0,<3", "fastmcp-slim[server]>=4.2.7,<5", "anyio>=4.14.2", "pyjwt[crypto]>=2.15.0", "httpx>=0.27", "cryptography>=50.0.0", "certifi>=2026.10.19"]
-# soupsieve is beautifulsoup4's selector engine, not a stel import. Declared
-# for the same reason as anyio above: bs4 requires only `soupsieve>1.2`, so
+mcp = ["mcp>=2.3.0,<3", "fastmcp-slim[server]>=4.2.7,<5", "anyio>=4.14.2", "pyjwt[crypto]>=2.15.0", "httpx2>=2.10.0", "httpcore2>=2.10.0", "mcp-types>=2.3.0,<3", "starlette>=1.0.1", "cryptography>=50.0.0", "certifi>=2026.10.19"]
+# soupsieve is beautifulsoup4's selector engine; stel also imports it to check
+# a configured selector. Declared for its floor too: bs4 requires only `soupsieve>1.2`, so
 # nothing else floors it past the two polynomial-ReDoS advisories, one of
 # which triggers on valid selectors (CVE-2026-86000).
 html = ["beautifulsoup4>=4.12", "soupsieve>=2.9.0"]
 # Synthetic PDFs are written by stel's own writer (ALE-629), so the extra is
 # the extraction parser alone.
 pdf = ["pypdf>=7.2.0"]
-pii = ["presidio-analyzer>=2.2", "presidio-anonymizer>=2.2", "cryptography>=50.0.0", "certifi>=2026.10.19"]
+pii = ["presidio-analyzer>=2.2", "tldextract>=5.3", "certifi>=2026.10.19"]
 text = ["tiktoken>=0.7", "ftfy>=6.2", "langdetect>=1.0", "certifi>=2026.10.19"]
 nlp = ["spacy>=3.8,<4", "certifi>=2026.10.19"]
 # scikit-learn>=1.3 ships HDBSCAN natively, so clustering/topic modeling needs
@@ -129,12 +130,15 @@ all = [
     "mcp>=2.3.0,<3",
     "fastmcp-slim[server]>=4.2.7,<5",
     "pyjwt[crypto]>=2.15.0",
-    "httpx>=0.27",
+    "httpx2>=2.10.0",
+    "httpcore2>=2.10.0",
+    "mcp-types>=2.3.0,<3",
+    "starlette>=1.0.1",
     "beautifulsoup4>=4.12",
     "soupsieve>=2.9.0",
     "pypdf>=7.2.0",
     "presidio-analyzer>=2.2",
-    "presidio-anonymizer>=2.2",
+    "tldextract>=5.3",
     "tiktoken>=0.7",
     "ftfy>=6.2",
     "langdetect>=1.0",

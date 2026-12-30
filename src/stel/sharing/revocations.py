@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     import polars as pl
 
     from ..adapters.base import WarehouseAdapter
+    from .reach import Found
 
 # Frozen: under another name every tombstone would be gone, and what was taken
 # back could land again. Pinned in tests/test_frozen_names.py.
@@ -45,11 +46,15 @@ class Revocation:
     # Found while the rows were still there: once they are gone, nothing says
     # which vectors and index entries were the share's.
     traced_ids: tuple[str, ...]
+    # The ids of what was built from it and other shares. Hidden while this is due,
+    # and not looked for afterwards: a summary keeps its id when it is made again.
+    mixed_ids: tuple[str, ...]
     # Rows that held it, by relation, as JSON.
     rows_found: str
     revoked_at: datetime
     revoked_by: str
-    # Null until `stel revoke` has looked everywhere and found nothing.
+    # Null until `stel revoke` has looked everywhere and found nothing. Until then
+    # every read of the project leaves the share out (`hidden.py`).
     completed_at: datetime | None
 
     @property
@@ -63,15 +68,16 @@ class Revocation:
             owner_subject=self.owner_subject, kind=self.kind, origin_id=self.origin_id
         )
 
-    def with_trace(self, ids: Iterable[str], found: Mapping[str, int]) -> Revocation:
+    def with_trace(self, found_now: Found) -> Revocation:
         """Add what a trace found. Nothing found before is dropped: a build may
         have removed the rows that led there since."""
         rows = dict(self.found)
-        for relation, count in found.items():
+        for relation, count in found_now.rows.items():
             rows[relation] = max(count, rows.get(relation, 0))
         return dataclasses.replace(
             self,
-            traced_ids=tuple(sorted({*self.traced_ids, *ids})),
+            traced_ids=tuple(sorted({*self.traced_ids, *found_now.ids})),
+            mixed_ids=tuple(sorted({*self.mixed_ids, *found_now.mixed})),
             rows_found=json.dumps(rows, sort_keys=True),
         )
 
@@ -81,6 +87,7 @@ def revocation_schema() -> dict[str, pl.DataType]:
 
     types: dict[str, pl.DataType] = {
         "traced_ids": pl.List(pl.String),
+        "mixed_ids": pl.List(pl.String),
         "revoked_at": pl.Datetime("us", "UTC"),
         "completed_at": pl.Datetime("us", "UTC"),
     }
@@ -101,7 +108,8 @@ def read_revocations(adapter: WarehouseAdapter) -> tuple[Revocation, ...]:
         for batch in snapshot:
             rows.extend(batch.to_pylist())
     for row in rows:
-        row["traced_ids"] = tuple(row["traced_ids"] or ())
+        for column in ("traced_ids", "mixed_ids"):
+            row[column] = tuple(row[column] or ())
     revocations = [Revocation(**row) for row in rows]
     return tuple(sorted(revocations, key=lambda item: (item.revoked_at, item.share_id)))
 
@@ -115,7 +123,10 @@ def write_revocations(adapter: WarehouseAdapter, revocations: Iterable[Revocatio
             field.name: getattr(revocation, field.name)
             for field in dataclasses.fields(revocation)
         }
-        | {"traced_ids": list(revocation.traced_ids)}
+        | {
+            "traced_ids": list(revocation.traced_ids),
+            "mixed_ids": list(revocation.mixed_ids),
+        }
         for revocation in revocations
     ]
     if not rows:

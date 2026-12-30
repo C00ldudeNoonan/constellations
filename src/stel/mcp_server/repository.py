@@ -291,6 +291,10 @@ class WarehouseContextRepository:
         if max_rows < 1:
             raise ValueError("max_rows must be positive")
         rows: list[Mapping[str, Any]] = []
+        # Every governed row this server returns is read here, so what was taken
+        # back is dropped here (ADR-0106), before it can count towards `max_rows`:
+        # the limit's own error would otherwise say that something is there.
+        withdrawn = self._session.withdrawn(None)
         try:
             with self._session.warehouse(None, identity=identity) as adapter:
                 if relation not in adapter.list_tables():
@@ -302,7 +306,9 @@ class WarehouseContextRepository:
                     predicate=predicates,
                 ) as snapshot:
                     for batch in snapshot:
-                        batch_rows = batch.to_pylist()
+                        batch_rows = [
+                            row for row in batch.to_pylist() if not withdrawn.hides(row)
+                        ]
                         admitted = batch_rows if admit is None else admit(batch_rows)
                         rows.extend(admitted)
                         if len(rows) > max_rows:

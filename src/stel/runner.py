@@ -94,6 +94,10 @@ from .read_filters import parse_read_filters
 from .reprocess_guard import guard_reprocess, reprocess_refused
 from .run_events import RUN_EVENTS_DIRNAME, clean_run_events, new_invocation_id
 from .search_groups import model_partition_predicates
+from .sharing.hidden import RebuiltRows
+from .sharing.landing import LandingError
+from .sharing.reach import reach_of
+from .sharing.warehouse_access import ShareWarehouseError
 from .sources import DocumentRef, SourceError, SourceRootError, get_document_source
 from .star_map import STAR_MAP_DIRNAME, clean_star_maps
 from .versioning import compute_model_code_version
@@ -464,6 +468,7 @@ def run_project(
     models_by_name = {m.name: m for m in models}
 
     run_budget = _run_budget_ledger(resolved)
+    rebuilt = RebuiltRows(reach_of(sources, models))
 
     def _run(name: str, adapter: WarehouseAdapter) -> ModelRunResult:
         model_started_at = datetime.now(UTC).isoformat()
@@ -471,6 +476,7 @@ def run_project(
         versioned = VersionedAdapter(adapter, name)
         try:
             result = _dispatch(name, cast(WarehouseAdapter, versioned))
+            _follow_withdrawn(rebuilt, adapter, name)
         except RunError as e:
             e.model_name = name
             failed = _failed_model_result(
@@ -758,6 +764,7 @@ def build_project(
         [model for model in models if model.name in set(selected)], resolved
     )
     run_budget = _run_budget_ledger(resolved)
+    rebuilt = RebuiltRows(reach_of(sources, models))
     blocked: set[str] = set()
     skipped_results: list[ModelRunResult] = []
 
@@ -830,6 +837,7 @@ def build_project(
                     deletion_approval=(deletion_approvals or {}).get(name),
                     read_predicates=read_predicates,
                 )
+                _follow_withdrawn(rebuilt, adapter, name)
             except RunError as e:
                 e.model_name = name
                 release_frames(e)
@@ -918,6 +926,18 @@ def build_project(
     if manifest is not None:
         manifest.write()
     return out
+
+
+def _follow_withdrawn(rebuilt: RebuiltRows, adapter: WarehouseAdapter, name: str) -> None:
+    """Fails the model, which keeps its descendants, an index above all, from
+    publishing rows that nothing would hide."""
+    try:
+        rebuilt.after(adapter, name)
+    except (AdapterError, LandingError, ShareWarehouseError) as error:
+        raise RunError(
+            f"Could not check '{name}' against the record of withdrawn shares, so nothing is "
+            f"built from it: {error}"
+        ) from error
 
 
 def _skipped_result(model: ModelConfig) -> ModelRunResult:

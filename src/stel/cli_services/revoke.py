@@ -231,14 +231,16 @@ def _start(adapter: WarehouseAdapter, reach: Reach, run: RevokeRun) -> None:
             landed.add(share_id)
     ours = [share for share in run.shares if share.status != "unverified"]
     found = {
-        share.revocation.share_id: Found({share.revocation.share_id, *share.revocation.traced_ids})
+        share.revocation.share_id: Found(
+            {share.revocation.share_id, *share.revocation.traced_ids},
+            mixed=set(share.revocation.mixed_ids),
+        )
         for share in ours
     }
     if found:
         trace(adapter, reach, found)
     for share in ours:
-        traced = found[share.revocation.share_id]
-        share.revocation = share.revocation.with_trace(traced.ids, traced.rows)
+        share.revocation = share.revocation.with_trace(found[share.revocation.share_id])
     write_revocations(adapter, [share.revocation for share in ours])
     for share_id in sorted(landed):
         remove(adapter, share_id)

@@ -101,18 +101,23 @@ def test_the_readme_states_the_limits_before_its_first_command(world: World) -> 
         assert limit in before
 
 
-def test_a_withdrawn_share_leaves_search_after_the_next_build(world: World) -> None:
+def test_a_withdrawn_share_leaves_search_at_once_and_tables_at_the_next_build(
+    world: World,
+) -> None:
     world.share("retries", RETRIES)
     world.share("rollouts", ROLLOUTS)
     world.build()
     assert world.titles("canary region") == ["Rollout order"]
 
     world.withdraw("rollouts")
-    # Taken out of the landing relation, and still served: the docs say so.
+    # Taken out of the landing relation. What was built from it is there, and hidden.
     assert world.landed() == ["Retry budgets"]
-    assert world.titles("canary region") == ["Rollout order"]
+    built = "SELECT DISTINCT title FROM ours.document_chunks ORDER BY 1"
+    assert world.rows(built) == [("Retry budgets",), ("Rollout order",)]
+    assert world.titles("canary region") == []
 
     world.build()
+    assert world.rows(built) == [("Retry budgets",)]
     assert world.titles("canary region") == []
     assert world.titles("payments limit") == ["Retry budgets"]
 

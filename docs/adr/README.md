@@ -111,6 +111,7 @@ history (issue #311).
 | [0102](0102-a-transcript-document-names-the-threads-it-involved-or-says-it-cannot.md) | Every transcript document lists the other threads its transcript involved, as `transcript/v1.8`; a launch that names no thread makes the list null, and Codex's automatic reviews are flagged, not listed | accepted |
 | [0103](0103-a-revoke-leaves-a-tombstone-and-is-finished-only-when-nothing-is-found.md) | Taking a share back writes a tombstone before anything is deleted, which blocks it for good; `stel revoke` finishes what is due by building every model downstream, and only when a search for the share's ids then finds nothing | accepted |
 | [0105](0105-a-shared-signal-is-shown-only-when-enough-people-share-it-and-its-absence-is-not-reported.md) | `stel suggest opportunities` shows a group's zero-result question only when 3 or more people had it, reads the same whether or not something was left out, and writes query text only to a file on request; one person's signals appear only in a report marked personal | proposed |
+| [0106](0106-a-withdrawn-share-is-left-out-of-every-read-until-the-revoke-ends.md) | From the moment a withdrawal is accepted, every search and MCP read leaves out the share and any summary built from it, from a list at most 5 seconds old; if the list cannot be read, the project's reads are refused | accepted |
 
 ## When to write one
 

@@ -165,8 +165,8 @@ def test_a_revoke_deletes_every_copy_and_a_second_one_has_nothing_to_do(world: G
     )
 
     world.withdraw("retries")
-    # Still found until the revoke, which the docs say.
-    assert world.titles("payments limit") == ["Retry budgets"]
+    # Still in the index, and already hidden from search.
+    assert world.titles("payments limit") == []
     code, payload, result = world.revoke()
 
     assert code == 0, everything_printed(result)

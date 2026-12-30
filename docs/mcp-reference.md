@@ -132,6 +132,24 @@ arrive JSON-shaped: a `date` or `timestamp` attribute is an ISO string.
 `stel search`. It is the only control over what leaves the governed boundary,
 so an attribute declared for filtering alone should say so.
 
+## A share that was taken back
+
+In a project built from [shares](reference.md#publish-accepted-shares), every tool
+leaves out what a person has taken back, from the moment the operator accepts the
+withdrawal and before [`stel revoke`](reference.md#delete-what-was-taken-back) has
+deleted it. That includes any summary built from it.
+
+- **A server that is already running needs no restart.** It reads the record of
+  withdrawals again when its copy is 5 seconds old. A request that starts 5 seconds
+  or more after `stel intake` ended does not return the share.
+- **Nothing says that something was left out.** A search is filled up with the next
+  results, and the document is answered like one that does not exist.
+- **If the record cannot be read, every tool that reads rows answers
+  `capability_unavailable`**, retryable, and returns nothing. The server's own
+  warehouse identity needs read access to `stel_share_revocations`.
+
+A project that takes no shares never reads that table.
+
 ## Reading a group upstream
 
 A personal server whose target sets

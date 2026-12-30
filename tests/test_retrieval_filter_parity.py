@@ -152,6 +152,17 @@ def _match(
     return sorted(table.column("id").to_pylist())
 
 
+def test_not_in_keeps_a_row_whose_column_is_null(store: RetrievalStore, name: str) -> None:
+    """SQL's own NOT IN drops it, which would make an answer shorter (issue #1127)."""
+    row = {"id": "none", "body": "text", "embedding": [1.0, 0.0, 0.0], "score": 2.0, "big": 1}
+    store.upsert(
+        name, [IndexedRow("none", {**row, "label": None, "null": None, "exists": None}, "fp")],
+        id_field="id", mutation_digest="d2",
+    )
+    assert _match(store, name, "label", OP.NOT_IN, ("x", "y")) == ["neg", "none"]
+    assert _match(store, name, "id", OP.NOT_IN, ("neg", "none")) == ["pos", "zero"]
+
+
 @pytest.mark.parametrize(
     ("op", "value", "expected"),
     [

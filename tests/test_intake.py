@@ -492,7 +492,8 @@ def test_a_tombstone_holds_no_content(group: GroupProject) -> None:
         [row] = connection.sql(f"SELECT * FROM {REVOCATION_RELATION}").pl().to_dicts()
     assert set(row) == {
         "share_id", "kind", "owner_subject", "origin_id", "submitted_content_hash",
-        "content_hash", "traced_ids", "rows_found", "revoked_at", "revoked_by", "completed_at",
+        "content_hash", "traced_ids", "mixed_ids", "rows_found", "revoked_at", "revoked_by",
+        "completed_at",
     }
     assert row["revoked_by"] == "operator-1" and row["completed_at"] is None
     assert "Retry budgets" not in str(row) and "Raise the limit" not in str(row)

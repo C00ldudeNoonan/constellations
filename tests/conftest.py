@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import subprocess
@@ -98,74 +99,77 @@ def _restore_watch_run_project() -> Iterator[None]:
         watch.__dict__["run_project"] = sys.modules["stel.runner"].__dict__["run_project"]
 
 
-@pytest.fixture(autouse=True)
-def _restore_adapter_registry() -> Iterator[None]:
-    """Undo whatever a test did to the adapter registry (issue #518, #395).
+# Every module-level registry or switch in stel that a test can change, by module
+# (issues #395, #518, #222 and #1147, ALE-992). `register` functions are plain
+# inserts into process-global state, so a test that registers a fake leaves it for
+# every test that follows, one that takes a name in use replaces the real thing,
+# and the failure surfaces in an unrelated file. They are restored here because the
+# next test to change one will not know to. `test_process_state.py` fails when stel
+# gains one that is neither here nor exempt there.
+RESTORED_STATE: dict[str, tuple[str, ...]] = {
+    "stel.adapters.registry": ("_REGISTRY",),
+    "stel.backends.llm_backend": ("_GATES",),
+    "stel.backends.options": ("_OPTION_CONTRACTS",),
+    "stel.backends.registry": ("_REGISTRY",),
+    "stel.interactive_auth": ("_refused",),
+    "stel.interrupts": ("_active",),
+    "stel.progress": ("_reporter",),
+    "stel.providers.registry": (
+        "_INFERENCE_PROVIDERS",
+        "_EMBEDDING_PROVIDERS",
+        "_INCOMPATIBLE_PLUGINS",
+        "_PLUGIN_DISTRIBUTIONS",
+        "_DISCOVERY_COMPLETE",
+    ),
+    "stel.retrieval.registry": ("_REGISTRY",),
+    "stel.text.nlp_registry": (
+        "_REGISTRY",
+        "_PLUGIN_DISTRIBUTIONS",
+        "_INCOMPATIBLE_PLUGINS",
+        "_DISCOVERY_COMPLETE",
+    ),
+}
 
-    `_REGISTRY` is process-global and `register` is a plain assignment, so a
-    test that registers a stub adapter leaves it there for every test that
-    follows -- and one that registers a name an adapter already owns replaces
-    the real adapter, which surfaces as an unrelated failure in some other
-    file.
+# (module, name) -> the object bound there, and a copy of what it held.
+_STATE_BEFORE_TESTS: dict[tuple[str, str], tuple[Any, Any]] = {}
 
-    Snapshotting here rather than in the test that happens to register one,
-    because the next such test will not know to: a `finally` that deletes its
-    own key restores nothing if the key was already taken.
+
+def _copy_state(value: Any) -> Any:
+    """Copy the dicts, not what they hold: an entry is a class, or a lock."""
+    if isinstance(value, dict):
+        return {key: _copy_state(item) for key, item in value.items()}
+    return value
+
+
+def pytest_collection_finish() -> None:
+    """Record the state once, before any fixture can run.
+
+    A snapshot taken by the fixture would keep what a module- or session-scoped
+    fixture had changed (issue #1128). At this point the test files are imported,
+    so a provider that one registers at import stays registered.
     """
-    from stel.adapters.registry import _REGISTRY
+    for module_name, names in RESTORED_STATE.items():
+        module = importlib.import_module(module_name)
+        for name in names:
+            value = getattr(module, name)
+            _STATE_BEFORE_TESTS[module_name, name] = (value, _copy_state(value))
 
-    snapshot = dict(_REGISTRY)
+
+def restore_process_state() -> None:
+    for (module_name, name), (value, contents) in _STATE_BEFORE_TESTS.items():
+        if isinstance(value, dict):
+            value.clear()
+            value.update(_copy_state(contents))
+        setattr(sys.modules[module_name], name, value)
+
+
+@pytest.fixture(autouse=True)
+def _restore_process_state() -> Iterator[None]:
+    restore_process_state()
     try:
         yield
     finally:
-        _REGISTRY.clear()
-        _REGISTRY.update(snapshot)
-
-
-@pytest.fixture(autouse=True)
-def _restore_interactive_auth() -> Iterator[None]:
-    """Undo `stel mcp serve` refusing browser sign-in for the process (ALE-992).
-
-    `refuse_interactive_auth` is process-global by nature: a served process
-    never opens a browser. A test that starts the server through the CLI would
-    otherwise leave it refused for every later test that builds a Snowflake
-    connection, and the failure would surface in an unrelated file.
-    """
-    from stel.interactive_auth import allow_interactive_auth
-
-    allow_interactive_auth()
-    try:
-        yield
-    finally:
-        allow_interactive_auth()
-
-
-@pytest.fixture(autouse=True)
-def _restore_nlp_provider_registry() -> Iterator[None]:
-    """Undo whatever a test did to the NLP provider registry (issue #222).
-
-    The registry and its discovery state are module-level, and
-    `register_nlp_provider` is a plain insert, so a test that registers a fake
-    provider (or runs discovery against a fake distribution) would leave it
-    registered for every file that follows. Restored here, not in the test that
-    registers, because the next one will not know to.
-    """
-    from stel.text import nlp_registry
-
-    registry = dict(nlp_registry._REGISTRY)
-    distributions = dict(nlp_registry._PLUGIN_DISTRIBUTIONS)
-    incompatible = dict(nlp_registry._INCOMPATIBLE_PLUGINS)
-    complete = nlp_registry._DISCOVERY_COMPLETE
-    try:
-        yield
-    finally:
-        nlp_registry._REGISTRY.clear()
-        nlp_registry._REGISTRY.update(registry)
-        nlp_registry._PLUGIN_DISTRIBUTIONS.clear()
-        nlp_registry._PLUGIN_DISTRIBUTIONS.update(distributions)
-        nlp_registry._INCOMPATIBLE_PLUGINS.clear()
-        nlp_registry._INCOMPATIBLE_PLUGINS.update(incompatible)
-        nlp_registry._DISCOVERY_COMPLETE = complete
+        restore_process_state()
 
 
 @pytest.fixture

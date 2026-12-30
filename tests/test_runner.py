@@ -3,14 +3,14 @@ from __future__ import annotations
 import json
 import shutil
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import duckdb
+import polars as pl
 import pytest
 
+from stel.adapters import create_adapter, parse_warehouse_config
 from stel.adapters.serialized import SerializedAdapter
 from stel.config import ConfigError
 from stel.config.source import SourceConfig
@@ -450,7 +450,9 @@ def test_threaded_run_parallelizes_independent_branches(fresh_project: Path) -> 
     assert monthly[0][0] > 0
 
 
-def test_serialized_adapter_releases_the_lock_while_a_snapshot_streams() -> None:
+def test_serialized_adapter_releases_the_lock_while_a_snapshot_streams(
+    tmp_path: Path,
+) -> None:
     """The lock guards the open, not the stream (issue #432).
 
     It used to span the whole context, added by #158 to serialize search
@@ -465,42 +467,45 @@ def test_serialized_adapter_releases_the_lock_while_a_snapshot_streams() -> None
     first model to open one blocked every other until it finished. And no model
     in a parallel batch can be writing another's snapshot source — batches are
     topological generations, so their members are mutually independent.
+
+    The adapter is a real one, and the snapshot is read on the test's own
+    thread. The stand-in used before was a bare `object()`: the wrapper crashed
+    on it in a background thread, and the test passed without a snapshot ever
+    having been open (issue #1147).
     """
-    snapshot_entered = threading.Event()
-    release_snapshot = threading.Event()
-    second_call_finished = threading.Event()
+    config = parse_warehouse_config(
+        {"type": "duckdb", "path": str(tmp_path / "w.duckdb"), "schema": "s"}
+    )
+    with create_adapter(config) as adapter:
+        adapter.materialize_full("upstream", pl.DataFrame({"id": [1, 2, 3]}))
+        guarded = SerializedAdapter(adapter, threading.Lock())
+        listed: list[str] = []
+        second_call_finished = threading.Event()
 
-    class Adapter:
-        @contextmanager
-        def table_snapshot(self, table: str, **kwargs: Any) -> Iterator[object]:
-            del table, kwargs
-            snapshot_entered.set()
-            yield object()
-
-        def list_tables(self) -> list[str]:
+        def second_call() -> None:
+            listed.extend(guarded.list_tables())
             second_call_finished.set()
-            return []
 
-    guarded = SerializedAdapter(cast(Any, Adapter()), threading.Lock())
+        other = threading.Thread(target=second_call)
+        with guarded.table_snapshot("upstream", batch_size=1) as snapshot:
+            batches = iter(snapshot)
+            rows = next(batches).num_rows
+            other.start()
+            # The point of the change: another model's warehouse call goes
+            # through while the snapshot is still streaming. The timeout is only
+            # reached when it does not, and leaving the block then frees the
+            # thread, so a failure is an assertion and not a hang.
+            finished_while_open = second_call_finished.wait(timeout=10)
+            rows += sum(batch.num_rows for batch in batches)
+        other.join(timeout=10)
 
-    def hold_snapshot() -> None:
-        with guarded.table_snapshot("upstream"):
-            release_snapshot.wait(timeout=2)
-
-    first = threading.Thread(target=hold_snapshot)
-    second = threading.Thread(target=guarded.list_tables)
-    first.start()
-    assert snapshot_entered.wait(timeout=2)
-    second.start()
-    # The point of the change: another model's warehouse call goes through
-    # while the snapshot is still streaming.
-    assert second_call_finished.wait(timeout=2), (
+    assert finished_while_open, (
         "a warehouse call blocked while a snapshot was open, so --threads N "
         "still serializes streaming stages end to end (issue #432)"
     )
-    release_snapshot.set()
-    first.join(timeout=2)
-    second.join(timeout=2)
+    assert "upstream" in listed
+    assert rows == 3
+
 
 def test_clean_preserves_duckdb(fresh_project: Path) -> None:
     invoices_dir = fresh_project / "data" / "invoices"

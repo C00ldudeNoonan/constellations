@@ -13,7 +13,7 @@ import random
 import re
 import signal
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -5973,11 +5973,9 @@ _UNCOVERED_BY_LIVE_TESTS = frozenset(
         "drop_table",
         "dry_run_sql",
         "list_all_tables",
-        "materialize_full_chunks",
         "materialize_sql_full",
         "query_df",
         "quote_ident",
-        "replace_children",
         "replace_state",
         "warehouse_option_defaults",
     }
@@ -7482,3 +7480,212 @@ def test_a_landed_share_is_sent_with_access_groups_as_an_array(exists: bool) -> 
     assert frame["access_groups"].to_list() == [["eng", "platform"]]
     merged = [sql for sql, _ in client.queries if "MERGE" in sql]
     assert bool(merged) is exists
+
+
+# --- a column that is empty in every row (issue #1134) -------------------------
+# It has no type of its own. A Parquet load makes it INT64, and BigQuery does not
+# assign that to a STRING column. The live tests are the ones that know what
+# BigQuery accepts; the others pin what stel sends it.
+
+
+def _typed_field(name: str, kind: str, mode: str = "NULLABLE", *parts: Any) -> Any:
+    return SimpleNamespace(name=name, field_type=kind, mode=mode, fields=parts)
+
+
+_TYPED_TARGET = [
+    _typed_field("doc", "STRING"),
+    _typed_field("id", "STRING"),
+    _typed_field("text", "STRING"),
+    _typed_field("count", "INTEGER"),
+    _typed_field("score", "FLOAT"),
+    _typed_field("price", "NUMERIC"),
+    _typed_field("flag", "BOOLEAN"),
+    _typed_field("raw", "BYTES"),
+    _typed_field("day", "DATE"),
+    _typed_field("at", "TIMESTAMP"),
+    _typed_field("tags", "STRING", "REPEATED"),
+    _typed_field(
+        "span", "RECORD", "NULLABLE",
+        _typed_field("label", "STRING"), _typed_field("start", "INTEGER"),
+    ),
+]
+_EMPTY = [field.name for field in _TYPED_TARGET[2:]]
+_SPAN = pl.Struct({"label": pl.String, "start": pl.Int64})
+_SENT = {
+    "text": pl.String, "count": pl.Int64, "score": pl.Float64, "price": pl.Decimal(38, 9),
+    "flag": pl.Boolean, "raw": pl.Binary, "day": pl.Date, "at": pl.Datetime("us", "UTC"),
+    "tags": pl.List(pl.String), "span": _SPAN,
+}
+
+
+def _empty(names: Iterable[str]) -> dict[str, list[None]]:
+    return {name: [None] for name in names}
+
+
+def _typed_client() -> _FakeClient:
+    client = _FakeClient()
+    client.tables["proj.ds.docs"] = list(_TYPED_TARGET)
+    client.tables["proj.ds.stel_state"] = list(_STATE_V2_SCHEMA)
+    return client
+
+
+def _merge_batch(adapter: Any, batch: pl.DataFrame, *, on_schema_change: str = "fail") -> None:
+    adapter.materialize_incremental(
+        "docs", batch, key_col="id", on_schema_change=on_schema_change
+    )
+
+
+def _replace_batch(adapter: Any, batch: pl.DataFrame, *, on_schema_change: str = "fail") -> None:
+    adapter.replace_children(
+        "docs",
+        parent_key="doc",
+        parent_ids=batch["doc"].to_list(),
+        child_key="id",
+        new_rows=batch,
+        state_scope=StateScope("m"),
+        state_records=[StateRecord(key, "h", "v1") for key in batch["doc"].to_list()],
+        on_schema_change=on_schema_change,
+    )
+
+
+_BOTH_WRITES = pytest.mark.parametrize("write", [_merge_batch, _replace_batch])
+
+
+def _loaded(load: tuple[bytes, str, Any]) -> dict[str, pl.DataType]:
+    return dict(pl.read_parquet(io.BytesIO(load[0])).schema)
+
+
+@_BOTH_WRITES
+def test_an_empty_column_is_staged_with_the_type_of_its_target(write: Any) -> None:
+    client = _typed_client()
+    batch = pl.DataFrame({"doc": ["d"], "id": ["a"], **_empty(_EMPTY)})
+    assert batch.schema["text"] == pl.Null
+
+    write(_adapter(client), batch)
+
+    [staging] = client.loads
+    loaded = _loaded(staging)
+    assert {name: loaded[name] for name in _EMPTY} == _SENT
+
+
+@_BOTH_WRITES
+def test_an_empty_list_and_an_empty_part_are_typed_too(write: Any) -> None:
+    client = _typed_client()
+    batch = pl.DataFrame(
+        {"doc": ["d"], "id": ["a"], "tags": [[]], "span": [{"label": None, "start": 3}]}
+    )
+    assert batch.schema["tags"] == pl.List(pl.Null)
+
+    write(_adapter(client), batch, on_schema_change="append_new_columns")
+
+    loaded = _loaded(client.loads[0])
+    assert (loaded["tags"], loaded["span"]) == (pl.List(pl.String), _SPAN)
+
+
+@_BOTH_WRITES
+def test_an_added_column_is_a_string_and_the_others_keep_their_types(write: Any) -> None:
+    """Advertising an existing INT64 column as STRING is refused (#907 review)."""
+    client = _typed_client()
+    batch = pl.DataFrame({"doc": ["d"], "id": ["a"], "count": [None], "fresh": [None]})
+
+    write(_adapter(client), batch, on_schema_change="append_new_columns")
+
+    schema_update, staging = client.loads
+    assert schema_update[2].schema_update_options
+    for load in (schema_update, staging):
+        loaded = _loaded(load)
+        assert (loaded["count"], loaded["fresh"]) == (pl.Int64, pl.String)
+
+
+@pytest.fixture
+def live() -> Iterator[BigQueryAdapter]:
+    if not _BQ_PROJECT:
+        pytest.skip("set STEL_BQ_TEST_PROJECT to run BigQuery integration")
+    adapter = create_adapter(
+        parse_warehouse_config(
+            {
+                "type": "bigquery",
+                "project": _BQ_PROJECT,
+                "dataset": "stel_it_" + os.urandom(3).hex(),
+            }
+        )
+    )
+    assert isinstance(adapter, BigQueryAdapter)
+    try:
+        with adapter:
+            yield adapter
+    finally:
+        adapter._reset_storage_for_test()
+
+
+def _full_row(key: str) -> dict[str, Any]:
+    """One value of every type a stel load creates."""
+    scalars = {name: series for name, (series, _) in _every_scalar().items()}
+    return {
+        "doc": [key], "id": [key], **scalars,
+        "tags": [["x"]], "span": [{"label": "x", "start": 1}],
+    }
+
+
+def _types(adapter: BigQueryAdapter) -> dict[str, tuple[str, str]]:
+    table = adapter._existing_table("docs")
+    assert table is not None
+    return {field.name: (field.field_type, field.mode) for field in table.schema}
+
+
+@_BOTH_WRITES
+def test_integration_an_empty_batch_merges_into_every_type(
+    live: BigQueryAdapter, write: Any
+) -> None:
+    row = _full_row("a")
+    empty = [name for name in row if name not in ("doc", "id")]
+    write(live, pl.DataFrame(row))
+    created = _types(live)
+
+    write(live, pl.DataFrame({"doc": ["b"], "id": ["b"], **_empty(empty)}))
+    # An update as well as an insert, and an added column.
+    write(
+        live,
+        pl.DataFrame({"doc": ["a"], "id": ["a"], **_empty([*empty, "fresh"])}),
+        on_schema_change="append_new_columns",
+    )
+
+    assert _types(live) == {**created, "fresh": ("STRING", "NULLABLE")}
+    held = " OR ".join(
+        f"ARRAY_LENGTH(`{name}`) > 0" if name == "tags" else f"`{name}` IS NOT NULL"
+        for name in empty
+    )
+    ref = live.table_ref("docs")
+    assert live.rows(f"SELECT id, {held} FROM {ref} ORDER BY id") == [("a", False), ("b", False)]
+
+
+def test_integration_a_chunk_can_be_empty_where_the_first_was_not(
+    live: BigQueryAdapter,
+) -> None:
+    row = _full_row("a")
+    empty = [name for name in row if name not in ("doc", "id")]
+    chunks = [
+        pl.DataFrame(row),
+        pl.DataFrame({"doc": ["b"], "id": ["b"], **_empty(empty)}),
+    ]
+    assert live.materialize_full_chunks("docs", iter(chunks)) == 2
+    ref = live.table_ref("docs")
+    assert live.rows(f"SELECT id, string FROM {ref} ORDER BY id") == [("a", "x"), ("b", None)]
+
+
+def test_integration_a_table_created_empty_takes_text_and_a_list_of_text(
+    live: BigQueryAdapter,
+) -> None:
+    for key, text, tags in (("a", None, []), ("b", "x", ["y"])):
+        live.replace_children(
+            "docs",
+            parent_key="doc",
+            parent_ids=[key],
+            child_key="id",
+            new_rows=pl.DataFrame({"doc": [key], "id": [key], "text": [text], "tags": [tags]}),
+            state_scope=StateScope("m"),
+            state_records=[StateRecord(key, "h", "v1")],
+        )
+    assert _types(live)["tags"] == ("STRING", "REPEATED")
+    ref = live.table_ref("docs")
+    assert live.rows(f"SELECT text, tags FROM {ref} ORDER BY id") == [(None, []), ("x", ["y"])]

@@ -137,6 +137,17 @@ writes a note with one `## ` section per finding, each opening with a line like
 used travels with it and is checked here. See "Share an agent session" in the
 reference.
 
+## See which sessions used the same records
+
+A search hit from a shared session has a `shared_session` in its `entities`. An
+agent can pass that `entity_id` to the MCP server's `get_entity_neighbors`, with
+`hops` set to 2, to get the records the session used and the other sessions that
+used them.
+
+A reader is told only of sessions and records they may read. It joins sessions by
+the group's own records and not by files, because a share does not say which files
+a session touched.
+
 ## What gets built
 
 ```
@@ -145,7 +156,9 @@ stel_shares (written by `stel intake`)
        └─ document_registry   <- checks sharing.yml
             └─ passages
                  └─ document_chunks
-                      └─ chunk_embeddings ─ shares_search
+                      ├─ chunk_embeddings ─ shares_search
+                      ├─ session_links   <- names the session of a passage
+                      └─ session_map     <- which session used which record
 ```
 
 `stel_shares` and `raw_shares` hold every accepted share, including those the

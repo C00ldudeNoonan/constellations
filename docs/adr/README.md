@@ -111,6 +111,7 @@ history (issue #311).
 | [0102](0102-a-transcript-document-names-the-threads-it-involved-or-says-it-cannot.md) | Every transcript document lists the other threads its transcript involved, as `transcript/v1.8`; a launch that names no thread makes the list null, and Codex's automatic reviews are flagged, not listed | accepted |
 | [0103](0103-a-revoke-leaves-a-tombstone-and-is-finished-only-when-nothing-is-found.md) | Taking a share back writes a tombstone before anything is deleted, which blocks it for good; `stel revoke` finishes what is due by building every model downstream, and only when a search for the share's ids then finds nothing | accepted |
 | [0106](0106-a-withdrawn-share-is-left-out-of-every-read-until-the-revoke-ends.md) | From the moment a withdrawal is accepted, every search and MCP read leaves out the share and any summary built from it, from a list at most 5 seconds old; if the list cannot be read, the project's reads are refused | accepted |
+| [0108](0108-a-groups-session-map-is-two-models-served-through-get-entity-neighbors.md) | A group's session map is two models in its project, walked with the MCP server's `get_entity_neighbors`; it joins sessions only by the records they used, and an edge needs the reader's grants on the share and on the record | accepted |
 
 ## When to write one
 

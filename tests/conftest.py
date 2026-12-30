@@ -209,3 +209,27 @@ def blank_pipeline(tmp_path_factory: pytest.TempPathFactory) -> str:
     path = tmp_path_factory.mktemp("spacy") / "blank_en"
     spacy.blank("en").to_disk(path)
     return str(path)
+
+
+@pytest.fixture(params=["duckdb", "bigquery"])
+def warehouse(request: pytest.FixtureRequest) -> Iterator[dict[str, Any] | None]:
+    """Runs a test twice: on the DuckDB file of its own project (None), and on a
+    BigQuery dataset that is dropped afterwards, if a project for it is set."""
+    if request.param == "duckdb":
+        yield None
+        return
+    project = os.environ.get("STEL_BQ_TEST_PROJECT")
+    if not project:
+        pytest.skip("set STEL_BQ_TEST_PROJECT to run BigQuery integration")
+    from stel.adapters import create_adapter, parse_warehouse_config
+    from stel.adapters.bigquery import BigQueryAdapter
+
+    config = {
+        "type": "bigquery",
+        "project": project,
+        "dataset": "stel_it_" + os.urandom(3).hex(),
+    }
+    yield config
+    adapter = create_adapter(parse_warehouse_config(config))
+    assert isinstance(adapter, BigQueryAdapter)
+    adapter._reset_storage_for_test()

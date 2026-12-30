@@ -106,6 +106,10 @@ Primary key: `context_entity_edge_id`. Foreign key:
 `context_id -> document_chunks.context_id`. `get_entity_neighbors` reads this
 grain; it is optional, and a project without it behaves as before.
 
+If an endpoint is itself a context, give it the namespace `stel`, the name
+`context_record` and `context_record_key(context_id)` as its canonical id. The edge
+is then served only to a caller who may read that context as well (ADR-0108).
+
 | Field | Logical type | Null | Meaning |
 | --- | --- | --- | --- |
 | `context_entity_edge_id` | string | no | Stable identity from `(context_id, relation_id)`. |

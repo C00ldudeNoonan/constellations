@@ -797,6 +797,32 @@ def project_entity_link(
     }
 
 
+# An edge endpoint that is itself a context: this pair, with `context_record_key`.
+# An edge that names one is served only to a caller who may read that context too
+# (ADR-0108), so a project must use these for such an endpoint.
+CONTEXT_RECORD_NAMESPACE = "stel"
+CONTEXT_RECORD_NAME = "context_record"
+_CONTEXT_RECORD_PREFIX = "context:"
+
+
+def context_record_key(context_id: str) -> str:
+    """The `canonical_id` of an endpoint that is a context.
+
+    Never the bare id: `stel revoke` follows a share's ids, and would take the
+    passage that cites a record for something built from it.
+    """
+    return _CONTEXT_RECORD_PREFIX + _stable_id(context_id, "context_id")
+
+
+def context_of_record_key(entity_key: str) -> str | None:
+    """The context an endpoint's `entity_key` names, or None if it names none."""
+    decoded = json.loads(entity_key)
+    if not (isinstance(decoded, list) and len(decoded) == 2 and isinstance(decoded[1], str)):
+        return None
+    context_id = decoded[1].removeprefix(_CONTEXT_RECORD_PREFIX)
+    return None if context_id == decoded[1] else context_id
+
+
 def project_context_entity_edge(
     *,
     context_id: str,

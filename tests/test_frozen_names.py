@@ -556,6 +556,7 @@ _FINGERPRINT_GOLDENS: tuple[tuple[str, int, str], ...] = (
     ("stel-share-id", 1, "5e9295df54b1c25ee4c6e65ce464a970"),
     ("stel-share-original", 1, "bf7dfdc635257c5e35a6987d83e0f125"),
     ("stel-share-review", 1, "95f16d1e456bf3956069fe26e14d4137"),
+    ("stel-shared-session", 1, "0aa4ec266c4caba7593a0fa361f3f36b"),
     ("stel-sharing-policy", 1, "99273d9fe08fb20bff1112e8ec076adf"),
     ("stel-summary-page", 1, "9ec423f5c63e427b261cb0b64d817a16"),
     ("stel-summary-page-document", 1, "4507c7af8aab77262cd529e213224e54"),

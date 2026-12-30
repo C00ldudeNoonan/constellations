@@ -1,0 +1,17 @@
+version: 2
+
+models:
+  - name: session_links
+    description: "Which shared session each passage came from"
+    depends_on: [ref('raw_shares'), ref('document_registry'), ref('document_chunks')]
+    transform:
+      type: python
+      module: transforms.session_links
+    agent_context:
+      contract: agent_context/v1
+      grain: context_entity_links
+    # Keep this `full`, like `document_registry`: a share that left must leave here.
+    materialization: full
+    tests:
+      - not_null: [context_entity_link_id, context_id, entity_id]
+      - unique: context_entity_link_id

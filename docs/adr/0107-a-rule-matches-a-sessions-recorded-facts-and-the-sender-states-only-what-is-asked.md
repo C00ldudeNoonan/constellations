@@ -1,6 +1,6 @@
 # ADR-0107: A rule matches a session's recorded facts, and the sender states only what the group's rules ask
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-30
 - **Prompted by:** #1137 (ALE-1166, theme ALE-1142), its first half; fills in the
   `repo` and `workflow` matchers of

@@ -217,7 +217,10 @@ would wait for the slot this run holds.
 - **Other commands.** Only `stel build` is run. `stel test`, `stel plan
   --pending` and `stel source freshness` are in the contract and not yet in the
   package; `share`, `intake`, `grants` and the recovery commands are outside
-  the contract on purpose.
+  the contract on purpose. If you call them yourself: `stel source freshness`
+  exits 1 for a source that is missing, not only for one that is too old, and
+  `stel plan --json` exits 0 and lists what a build would refuse in `refusals`.
+  See [JSON results](reference.md#json-results).
 - **A deployment in use.** The package is tested against a real Prefect server on
   the same machine and real stel on DuckDB, with cancellation and downstream
   deployments run by Prefect's own runner. It has not run on Prefect Cloud or

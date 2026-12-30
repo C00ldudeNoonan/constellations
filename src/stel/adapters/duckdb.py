@@ -67,7 +67,7 @@ from .base import (
 from .base import STATE_TABLE as _STATE_TABLE
 from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
 from .data_version import DATA_VERSION_TABLE
-from .errors import CodedAdapterError, WarehouseBusyError
+from .errors import CodedAdapterError, RelationMissingError, WarehouseBusyError
 from .registry import register
 
 if TYPE_CHECKING:
@@ -1948,6 +1948,14 @@ class DuckDBAdapter(WarehouseAdapter):
         if params is None:
             return self.connection.execute(sql)
         return self.connection.execute(sql, params)
+
+    def _guard_relation_read(self, qualified: str, error: Exception) -> AdapterError:
+        guarded = super()._guard_relation_read(qualified, error)
+        # The one name in the query is the relation's, so the catalog error is
+        # about it, or about what a view of that name reads.
+        if isinstance(error, duckdb.CatalogException):
+            return RelationMissingError(str(guarded))
+        return guarded
 
     def query_df(self, sql: str, params: list[Any] | None = None) -> pl.DataFrame:
         self._abort_pending_result(self.connection)

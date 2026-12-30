@@ -30,9 +30,16 @@ from stel.cli import cli
 from stel.config.loader import ConfigError
 from stel.config.profile import WarehouseConfig
 from stel.config.source import SourceConfig, validate_relation_name
+from stel.freshness import check_freshness
 from stel.profile import ProfileError
 from stel.runner import RunError, run_project
-from stel.sources import DocumentRef, SourceError, get_document_source
+from stel.sources import (
+    DocumentRef,
+    SourceError,
+    SourceRootError,
+    SourceRootProblem,
+    get_document_source,
+)
 from stel.sources.warehouse import WarehouseDocumentSource
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
@@ -269,7 +276,6 @@ def test_freshness_scan_reports_row_count_and_no_mtime(
 
     scan = backend.scan(_source(), tmp_path)
 
-    assert scan.exists
     assert scan.file_count == 3
     assert scan.newest_epoch is None
 
@@ -894,8 +900,10 @@ def test_a_missing_relation_is_a_source_error_not_a_traceback(
     """
     source = _source(path="warehouse://rawdata.nonexistent")
 
-    with pytest.raises(SourceError, match=r"cannot read 'rawdata\.nonexistent'"):
+    with pytest.raises(SourceRootError, match=r"cannot read 'rawdata\.nonexistent'") as error:
         _discover(warehouse, tmp_path, source)
+    assert error.value.problem is SourceRootProblem.MISSING
+    assert "SELECT" not in str(error.value)
 
 
 def test_a_bare_relation_name_addresses_the_active_schema(
@@ -1025,9 +1033,18 @@ def test_a_missing_relation_deletes_nothing_and_an_empty_one_is_empty(
     planned = CliRunner().invoke(cli, [*args, "plan"])
     assert planned.exit_code == 0, planned.output
     assert "would refuse" in planned.output and "rawdata.reddit_posts" in planned.output
+    # The same code on every command that asks (issue #1139).
+    for asked in ([command, "--json"], ["source", "freshness", "--json"]):
+        answer = CliRunner().invoke(cli, [*args, *asked])
+        assert answer.exit_code == 1
+        assert json.loads(answer.stdout)["metadata"]["error"]["code"] == "source_root_missing"
+    answer = CliRunner().invoke(cli, [*args, "plan", "--json"])
+    (refusal,) = json.loads(answer.stdout)["refusals"]
+    assert refusal["code"] == "source_root_missing"
 
     con = duckdb.connect(str(project / "target" / "db.duckdb"))
     con.execute("CREATE TABLE rawdata.reddit_posts AS FROM rawdata.reddit_posts_old LIMIT 0")
     con.close()
+    assert [result.status for result in check_freshness(project)] == ["no_data"]
     assert CliRunner().invoke(cli, [*args, command]).exit_code == 0
     assert _registry(project).is_empty()

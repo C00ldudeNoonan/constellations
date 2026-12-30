@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from .execution.contracts import ApprovalRequiredError
 from .plan import ModelPlan, format_usd
 
 # The statuses under which published rows are paid for again. `new` is a
@@ -77,6 +78,18 @@ def guard_reprocess(
         and plan.rows_to_reprocess > plan.reprocess_limit
         and not (reprocess_all and plan.kind == "embed" and plan.status != "rebuild")
     ]
+
+
+def reprocess_refused(refusals: Sequence[Refusal]) -> ApprovalRequiredError:
+    """The error a run raises over `refusals`, and the one a plan foretells."""
+    return ApprovalRequiredError(
+        format_refusals(refusals),
+        code="reprocess_refused",
+        action=(
+            "Run `stel plan` to see what would be paid for again. To accept it, a "
+            "person runs once with --accept-reprocess."
+        ),
+    )
 
 
 def format_refusals(refusals: Sequence[Refusal]) -> str:

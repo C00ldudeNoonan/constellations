@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from stel.config.model import SearchFreshnessConfig
 from stel.config.source import DurationSpec, FreshnessConfig
 from stel.freshness import check_freshness
+from stel.sources import SourceRootError, SourceRootProblem
 
 
 def _bootstrap(
@@ -48,11 +49,13 @@ def _bootstrap(
     return tmp_path
 
 
-def test_no_files_yields_no_data(tmp_path: Path) -> None:
+def test_an_empty_folder_yields_no_data(tmp_path: Path) -> None:
     project = _bootstrap(tmp_path)
+    (project / "data").mkdir()
     results = check_freshness(project)
     assert len(results) == 1
     assert results[0].status == "no_data"
+    assert results[0].message == "no matching files"
 
 
 def test_pass_when_under_warn_threshold(tmp_path: Path) -> None:
@@ -111,11 +114,20 @@ def test_no_thresholds_returns_pass(tmp_path: Path) -> None:
     assert "no freshness thresholds" in results[0].message
 
 
-def test_missing_source_directory(tmp_path: Path) -> None:
+def test_a_missing_folder_is_not_an_empty_one(tmp_path: Path) -> None:
+    """It read as `no_data`, exit 0, for a source `stel run` refuses (issue #1139)."""
     project = _bootstrap(tmp_path)
     results = check_freshness(project)
-    assert results[0].status == "no_data"
+    assert results[0].status == "missing"
     assert "does not exist" in results[0].message
+
+
+def test_a_path_that_is_a_file_is_an_error_of_its_own(tmp_path: Path) -> None:
+    project = _bootstrap(tmp_path)
+    (project / "data").write_text("not a folder", encoding="utf-8")
+    with pytest.raises(SourceRootError) as error:
+        check_freshness(project)
+    assert error.value.problem is SourceRootProblem.NOT_A_FOLDER
 
 
 def test_a_nonpositive_duration_is_refused_by_configuration() -> None:

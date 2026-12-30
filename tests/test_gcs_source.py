@@ -26,6 +26,7 @@ from stel.sources import (
     LocalDocumentSource,
     SourceError,
     SourceRootError,
+    SourceRootProblem,
     get_document_source,
 )
 from stel.sources.gcs import content_hash_for_blob, parse_gcs_path
@@ -410,6 +411,39 @@ def test_freshness_propagates_source_errors(
     )
     with pytest.raises(SourceError, match="max_objects"):
         check_freshness(gcs_project)
+
+
+@pytest.mark.parametrize(
+    ("blobs", "status"),
+    [([], "missing"), ([_FakeBlob("raw/")], "no_data")],
+    ids=["no-object", "folder-object"],
+)
+def test_freshness_tells_a_missing_prefix_from_an_empty_one(
+    gcs_project: Path, monkeypatch: pytest.MonkeyPatch, blobs: list[_FakeBlob], status: str
+) -> None:
+    client = _FakeStorageClient(blobs)
+    monkeypatch.setattr(GCSDocumentSource, "_make_client", lambda self, project=None: client)
+    (result,) = check_freshness(gcs_project)
+    assert (result.status, result.file_count) == (status, 0)
+
+
+def test_freshness_does_not_call_a_denied_prefix_missing(
+    gcs_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Forbidden(Exception):
+        code = 403
+
+    class Denied(_FakeStorageClient):
+        def list_blobs(self, *args: Any, **kwargs: Any) -> Any:
+            raise Forbidden("caller@example.com lacks access")
+
+    monkeypatch.setattr(
+        GCSDocumentSource, "_make_client", lambda self, project=None: Denied([])
+    )
+    with pytest.raises(SourceRootError) as error:
+        check_freshness(gcs_project)
+    assert error.value.problem is SourceRootProblem.UNREADABLE
+    assert "caller@example.com" not in str(error.value)
 
 
 def test_missing_gcs_project_is_actionable_exit_2(

@@ -2923,9 +2923,11 @@ compared: the same type under any alias (`VARCHAR`/`TEXT`, `TIMESTAMP` at any
 precision) and a lossless widening (integers into a float or decimal column, a
 date into a timestamp) pass; anything else is a type change. An all-null column
 in the batch is not compared, since it carries no value to coerce; it is written
-as nulls whatever the target column's type is. A table created from a batch with an all-null column gets a text
-(`VARCHAR`/`STRING`) column for it, so the first real value of any type can
-be loaded later without `--full-refresh`. On DuckDB a scalar batch column (number, boolean,
+as nulls whatever the target column's type is. The same goes for a list that is
+empty in every row, and for a struct field with no value in any row. A column
+created from such a batch is text (`VARCHAR`/`STRING`, or a list of it), so the
+first text can be loaded later without `--full-refresh`. A list of another type
+still needs one. On DuckDB a scalar batch column (number, boolean,
 date, timestamp) into a text column is not reported as a type change for a non-key column;
 it is stored as text. The key column is still refused.
 

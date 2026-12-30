@@ -312,7 +312,9 @@ def create_mcp_server(
         out when `as_of` is set and reported with its unknown interval when not.
 
         An edge is returned, and walked through, only if the caller may read the
-        passage that asserts it. `limit` caps the edges across all hops;
+        passage that asserts it, and any passage it names as an end
+        (a `stel`/`context_record`, keyed `context:<context_id>`, which
+        `get_context_lineage` takes). `limit` caps the edges across all hops;
         `truncated` is true when authorized edges were withheld to honor it, and
         a hub entity too large to scan is refused with a limit error rather than
         returned incomplete.

@@ -9007,6 +9007,43 @@ no verified reader and refuses the index: search it through
 share, so do not give readers the warehouse itself. The owner is in
 `document_registry.owner_subject`, and not in the index.
 
+#### See which shared sessions used the same record
+
+A session's share carries the group records the whole session used
+([ADR-0093](adr/0093-a-session-is-shared-as-one-findings-file-and-its-sources-are-the-whole-sessions.md)).
+The template turns those lists into a map that readers walk over MCP:
+
+1. Search the group. A passage of a shared session has an entity named
+   `shared_session` in the hit's `entities`.
+2. Call `get_entity_neighbors` with its `entity_id` and `hops: 2`. The first hop is
+   the records that session `used`, the second the other sessions that used them.
+
+```json
+{"model": "shares_search", "entity_id": "ENTITY_ID", "hops": 2}
+```
+
+Each edge cites a passage of the share it comes from. A record's key is
+`context:` and its `context_id`, which `get_context_lineage` takes.
+
+- **A reader needs both ends.** An edge is returned only to someone who may read the
+  share and the record. Nothing says that something was left out.
+- **A session that was not shared is not there**, and neither is one that
+  `sharing.yml` no longer allows, from the next build.
+- **What was taken back is gone at once**, a session or a record, as it is from
+  search. The next build or `stel revoke` deletes it from the tables.
+- **There are no files on it.** A share does not say which files a session touched,
+  or when it ran, so two sessions are joined only by a record. An edited record has
+  a new id, and loses the sessions that used the old text.
+
+This is data for an agent to walk, and not a page. `stel ui --sessions` stays a map
+of one person's own sessions
+([ADR-0108](adr/0108-a-groups-session-map-is-two-models-served-through-get-entity-neighbors.md)).
+
+A project scaffolded before this can add it: copy `session_map` and `session_links`
+from a new one, both `models/` and `transforms/`, and add `source_context_ids` to the
+two field lists of `raw_shares`. Then run
+`stel run --select raw_shares --full-refresh`, and `stel run`.
+
 The template is tested on DuckDB. Reading shares from BigQuery or MotherDuck has
 not been run.
 

@@ -294,7 +294,9 @@ tool answers "what held", not "what did we believe".
 the caller may read the registry row and the chunk of the context that asserts
 it, the same test `search_context` applies to a hit. An edge whose context is
 missing, ambiguous, mismatched or denied is never returned and never extends
-the walk, so a hidden first-hop edge cannot reveal a visible second-hop one. A
+the walk, so a hidden first-hop edge cannot reveal a visible second-hop one. If an
+end of the edge is itself a context (namespace `stel`, name `context_record`), the
+caller must be able to read that one too. A
 caller with no access to the model gets the denial `search_context` gives, and
 a denied request logs nothing. `entity_scope` is not offered on this tool:
 declared scope would have to decide which intermediate entities the walk may

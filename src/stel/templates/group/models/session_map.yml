@@ -1,0 +1,17 @@
+version: 2
+
+models:
+  - name: session_map
+    description: "Which shared sessions used which records of this group"
+    depends_on: [ref('raw_shares'), ref('document_registry'), ref('document_chunks')]
+    transform:
+      type: python
+      module: transforms.session_map
+    agent_context:
+      contract: agent_context/v1
+      grain: context_entity_edges
+    # Keep this `full`, like `document_registry`: a share that left must leave here.
+    materialization: full
+    tests:
+      - not_null: [context_entity_edge_id, context_id, subject_entity_id, object_entity_id]
+      - unique: context_entity_edge_id

@@ -19,6 +19,7 @@ models:
           - prepared_at
           - accepted_at
           - session_facts
+          - source_context_ids
     materialization: incremental
     fields:
       - {name: share_id, data_type: string}
@@ -38,6 +39,9 @@ models:
       # text. Rules in `sharing.yml` that match on `repo` or `workflow` need it
       # at every build. Empty for a note, and when no rule asked.
       - {name: session_facts, data_type: string}
+      # The group records a share says it used, for `session_map`. Keep the name:
+      # `stel revoke` takes an id in any other column for a copy of the share.
+      - {name: source_context_ids, data_type: string}
     tests:
       - not_null: [share_id, kind, owner_subject, title, body, access_groups]
       - unique: share_id

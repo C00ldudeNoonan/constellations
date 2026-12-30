@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import yaml
 from click.testing import CliRunner, Result
 from mcp import Client
 
+from stel.adapters import create_adapter, parse_warehouse_config
 from stel.cli import cli
 from stel.mcp_server.authorization import (
     ClaimAuthorizationProvider,
@@ -47,6 +49,9 @@ def offered_hash(output: str) -> str:
 
 class World:
     """A person's project and their group's."""
+
+    # Set where the group's tables are in BigQuery, and not in its DuckDB file.
+    warehouse: dict[str, Any] | None = None
 
     def __init__(self, root: Path, clock: Clock) -> None:
         self.root = root
@@ -100,7 +105,35 @@ class World:
     def build(self) -> str:
         return self.stel("run", project=self.group).output
 
+    def move_to(self, warehouse: dict[str, Any] | None) -> None:
+        """Keep the group's index in LanceDB, and its tables in `warehouse` if there
+        is one. Call this before the first share."""
+        self.warehouse = warehouse
+        profiles = self.group / "profiles.yml"
+        content = yaml.safe_load(profiles.read_text(encoding="utf-8"))
+        local = content["ours"]["outputs"]["local"]
+        local["retrieval"]["stores"]["local"] = {"type": "lancedb", "path": "./target/lance"}
+        if warehouse is not None:
+            local["warehouse"] = warehouse
+        profiles.write_text(yaml.safe_dump(content), encoding="utf-8")
+
+    def _there(self, sql: str) -> str:
+        assert self.warehouse is not None
+        return sql.replace("ours.", f"{self.warehouse['dataset']}.")
+
+    def execute(self, sql: str) -> None:
+        if self.warehouse is not None:
+            with create_adapter(parse_warehouse_config(self.warehouse)) as adapter:
+                adapter.execute(self._there(sql))
+            return
+        with duckdb.connect(str(self.group / "target" / "group.duckdb")) as connection:
+            connection.execute(sql)
+
     def rows(self, sql: str) -> list[tuple[Any, ...]]:
+        """`sql` names the group's tables as `ours.<table>`, wherever they are."""
+        if self.warehouse is not None:
+            with create_adapter(parse_warehouse_config(self.warehouse)) as adapter:
+                return adapter.query_df(self._there(sql)).rows()
         with duckdb.connect(str(self.group / "target" / "group.duckdb")) as connection:
             return connection.execute(sql).fetchall()
 

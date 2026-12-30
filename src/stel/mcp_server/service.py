@@ -111,7 +111,7 @@ from .grants import (
     WarehouseGrantStore,
     WarehouseIdentityResolver,
 )
-from .neighbors import edge_direction, edge_holds_at, edge_sort_key
+from .neighbors import edge_contexts, edge_direction, edge_holds_at, edge_sort_key
 from .repository import (
     ContextRepository,
     ContextRepositoryError,
@@ -2090,7 +2090,8 @@ class ContextService:
         Authorization is per edge and happens before an edge can be returned
         *or* walked through: an edge is served only if the caller may read the
         registry row and chunk of the context that asserts it, which is the test
-        `search_context` applies to a hit. Walking only authorized edges is what
+        `search_context` applies to a hit, and of an endpoint that is a context
+        itself (ADR-0108). Walking only authorized edges is what
         keeps a hidden first-hop edge from revealing a visible second-hop one.
         A caller who cannot see the model gets the denial search gives.
 
@@ -2127,11 +2128,11 @@ class ContextService:
             readable = self._readable_edge_contexts(
                 resource,
                 authorized,
-                {str(row["context_id"]) for row in candidates.values()},
+                {context for row in candidates.values() for context in edge_contexts(row)},
                 scan_rows=self._settings.max_scan_rows,
             )
             edges = sorted(
-                (row for row in candidates.values() if str(row["context_id"]) in readable),
+                (row for row in candidates.values() if edge_contexts(row) <= readable.keys()),
                 key=edge_sort_key,
             )
             room = cap - len(taken)
@@ -2297,17 +2298,17 @@ class ContextService:
         authorized: _AuthorizedResource,
         edges: Sequence[Mapping[str, Any]],
     ) -> list[Mapping[str, Any]]:
-        """The edges whose asserting context the caller may read.
+        """The edges whose every context (`edge_contexts`) the caller may read.
 
         Used as a scan limit's admission test, so a hub the caller cannot read
         is not counted against `max_scan_rows` (issue #874)."""
         readable = self._readable_edge_contexts(
             resource,
             authorized,
-            {str(edge["context_id"]) for edge in edges if "context_id" in edge},
+            {context for edge in edges for context in edge_contexts(edge)},
             scan_rows=max(self._settings.max_scan_rows, _ADMISSION_SCAN_ROWS),
         )
-        return [edge for edge in edges if str(edge.get("context_id")) in readable]
+        return [edge for edge in edges if edge_contexts(edge) <= readable.keys()]
 
     def _readable_chunks(
         self,
@@ -2343,7 +2344,7 @@ class ContextService:
         *,
         scan_rows: int,
     ) -> dict[str, Mapping[str, Any]]:
-        """The chunk row of each asserting context the caller may read.
+        """The chunk row of each context in `context_ids` the caller may read.
 
         A context that is missing, ambiguous or denied is absent, so the edges it
         asserts are neither returned nor walked."""

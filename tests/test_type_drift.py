@@ -15,7 +15,13 @@ from typing import Any
 import polars as pl
 import pytest
 
-from stel.adapters.base import AdapterError, TypeDrift, plan_schema_change
+from stel.adapters.base import (
+    AdapterError,
+    StateRecord,
+    StateScope,
+    TypeDrift,
+    plan_schema_change,
+)
 from stel.adapters.bigquery import bigquery_types_compatible
 from stel.adapters.duckdb import DuckDBAdapter, DuckDBWarehouseConfig, duckdb_types_compatible
 
@@ -336,3 +342,124 @@ def test_numeric_chunk_after_an_all_null_first_chunk_fills_the_text_column(
         ("a", None),
         ("b", "3"),
     ]
+
+
+# ── a list or struct field that is empty in every row (issue #1140) ──────────
+# DuckDB types `[]` as INTEGER[], which no text column takes and no text fits.
+
+
+def _replace(adapter: DuckDBAdapter, batch: pl.DataFrame) -> None:
+    adapter.replace_children(
+        "t",
+        parent_key="id",
+        parent_ids=batch["id"].to_list(),
+        child_key="id",
+        new_rows=batch,
+        state_scope=StateScope("m"),
+        state_records=[StateRecord(key, "h", "v1") for key in batch["id"].to_list()],
+    )
+
+
+def _merge(adapter: DuckDBAdapter, batch: pl.DataFrame) -> None:
+    adapter.materialize_incremental("t", batch, key_col="id")
+
+
+def _append(adapter: DuckDBAdapter, batch: pl.DataFrame) -> None:
+    adapter.append_rows("t", batch)
+
+
+_EMPTY_AND_FILLED = pytest.mark.parametrize(
+    ("empty", "filled", "column_type"),
+    [
+        ([], ["x"], "VARCHAR[]"),
+        ({"a": None, "b": 1}, {"a": "x", "b": 1}, "STRUCT(a VARCHAR, b BIGINT)"),
+        ([{"a": None}], [{"a": "x"}], "STRUCT(a VARCHAR)[]"),
+        ([[]], [["x"]], "VARCHAR[][]"),
+    ],
+)
+
+
+@pytest.mark.parametrize("write", [_merge, _replace, _append])
+@pytest.mark.parametrize("empty_first", [True, False])
+@_EMPTY_AND_FILLED
+def test_an_empty_list_or_struct_field_fits_before_and_after_text(
+    adapter: DuckDBAdapter,
+    write: Any,
+    empty_first: bool,
+    empty: Any,
+    filled: Any,
+    column_type: str,
+) -> None:
+    first, second = (empty, filled) if empty_first else (filled, empty)
+    write(adapter, pl.DataFrame({"id": ["a"], "v": [first]}))
+    write(adapter, pl.DataFrame({"id": ["b"], "v": [second]}))
+
+    assert dict(_rows(adapter, "SELECT id, v FROM main.t")) == {"a": first, "b": second}
+    assert _rows(adapter, "DESCRIBE main.t")[1][1] == column_type
+
+
+@_EMPTY_AND_FILLED
+def test_a_later_chunk_can_be_empty_or_filled(
+    adapter: DuckDBAdapter, empty: Any, filled: Any, column_type: str
+) -> None:
+    values = [empty, filled, empty]
+    chunks = (pl.DataFrame({"id": [str(n)], "v": [v]}) for n, v in enumerate(values))
+    adapter.materialize_full_chunks("t", chunks)
+
+    assert _rows(adapter, "SELECT v FROM main.t ORDER BY id") == [(v,) for v in values]
+    assert _rows(adapter, "DESCRIBE main.t")[1][1] == column_type
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "UTINYINT", "USMALLINT", "UINTEGER",
+        "UBIGINT", "FLOAT", "DOUBLE", "BOOLEAN", "VARCHAR", "BLOB", "DATE", "TIME_NS",
+        "TIMESTAMP_MS", "TIMESTAMP", "TIMESTAMP_NS", "TIMESTAMPTZ", "DECIMAL(18,3)", "INTERVAL",
+        "BIGINT[3]", "BIGINT[]", "STRUCT(a DATE, b VARCHAR[])",
+    ],
+)
+def test_an_empty_list_fits_a_list_of_any_type_stel_writes(
+    adapter: DuckDBAdapter, element: str
+) -> None:
+    adapter.connection.execute(f"CREATE TABLE main.t (id VARCHAR, v {element}[])")
+    _merge(adapter, pl.DataFrame({"id": ["a"], "v": [[]]}))
+
+    assert _rows(adapter, "SELECT id, len(v) FROM main.t") == [("a", 0)]
+
+
+@pytest.mark.parametrize("element", ["JSON", "UUID", "HUGEINT", "MAP(VARCHAR, INTEGER)"])
+def test_an_empty_list_is_refused_by_a_type_stel_does_not_write(
+    adapter: DuckDBAdapter, element: str
+) -> None:
+    """Refused as before, and in words: reading such a type through polars
+    changes it, or panics in native code."""
+    adapter.connection.execute(f"CREATE TABLE main.t (id VARCHAR, v {element}[])")
+    with pytest.raises(AdapterError, match="type changes 'v'"):
+        _merge(adapter, pl.DataFrame({"id": ["a"], "v": [[]]}))
+
+
+def test_a_column_added_while_empty_is_text(adapter: DuckDBAdapter) -> None:
+    _merge(adapter, pl.DataFrame({"id": ["a"]}))
+    adapter.materialize_incremental(
+        "t",
+        pl.DataFrame({"id": ["b"], "note": [None], "tags": [[]]}),
+        key_col="id",
+        on_schema_change="append_new_columns",
+    )
+    assert [row[1] for row in _rows(adapter, "DESCRIBE main.t")] == [
+        "VARCHAR", "VARCHAR", "VARCHAR[]",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("held", "batch"),
+    [(["x"], [1]), ({"a": "x", "b": 1}, {"a": None, "b": "y"})],
+)
+def test_a_real_change_inside_a_list_or_struct_is_still_refused(
+    adapter: DuckDBAdapter, held: Any, batch: Any
+) -> None:
+    """The second batch has an empty field too, and only that one is filled in."""
+    _merge(adapter, pl.DataFrame({"id": ["a"], "v": [held]}))
+    with pytest.raises(AdapterError, match="type changes 'v'"):
+        _merge(adapter, pl.DataFrame({"id": ["b"], "v": [batch]}))

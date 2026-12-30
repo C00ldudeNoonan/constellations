@@ -119,7 +119,9 @@ from .base import STATE_TABLE as _STATE_TABLE
 from .base import SYNC_WATERMARK_TABLE as _SYNC_WATERMARK_TABLE
 from .bigquery_writer import BigQueryWriterClaim, release_writer_claim, writer_claim_status
 from .data_version import DATA_VERSION_TABLE
+from .errors import RelationMissingError
 from .registry import register
+from .untyped import fill_untyped, has_untyped
 
 log = logging.getLogger(__name__)
 
@@ -893,45 +895,30 @@ _DTYPE_FOR_BQ_TYPE: dict[str, pl.DataType] = {
 
 
 def _typed_empty_columns(df: pl.DataFrame, fields: Iterable[Any]) -> pl.DataFrame:
-    """`df` with a type for every column that holds no value, taken from the
-    target's `fields`, and STRING for a column the target does not have.
+    """`df` with a type for what holds no value in any row: the type of the
+    target's column in `fields`, or STRING where the target has none.
 
-    Such a column has no dtype of its own, and a Parquet load makes it INT64. A
-    new table would then have an INT64 column that no text fits later (issue
-    #907), and BigQuery does not assign it to an existing STRING column, although
-    every value is null, so the MERGE fails (issue #1134). A list that is empty
-    in every row is the same case one level down."""
-    by_name = {str(field.name): field for field in fields}
-    typed = {
-        name: _typed_empty(dtype, by_name.get(name)) for name, dtype in df.schema.items()
-    }
-    changed = [name for name, dtype in df.schema.items() if typed[name] != dtype]
-    return df.with_columns(pl.col(name).cast(typed[name]) for name in changed)
+    BigQuery does not assign the INT64 that a Parquet load would give it to an
+    existing STRING column, although every value is null, so the MERGE fails
+    (issue #1134)."""
+    targets = {str(field.name): _field_dtype(field) for field in fields}
+    return df.with_columns(
+        pl.col(name).cast(fill_untyped(dtype, targets.get(name)))
+        for name, dtype in df.schema.items()
+        if has_untyped(dtype)
+    )
 
 
-def _typed_empty(dtype: pl.DataType, field: Any | None, *, element: bool = False) -> pl.DataType:
-    """`dtype` with every `Null` in it replaced by the type of `field`, or of one
-    `element` of it when it is repeated. A type that no stel load creates has no
-    dtype here, and stays `Null`."""
-    parts = {str(part.name): part for part in getattr(field, "fields", None) or ()}
-    if dtype == pl.Null:
-        if field is None:
-            return pl.String()
-        if field.mode == "REPEATED" and not element:
-            return pl.List(_typed_empty(dtype, field, element=True))
-        if parts:
-            return pl.Struct({name: _typed_empty(dtype, part) for name, part in parts.items()})
-        return _DTYPE_FOR_BQ_TYPE.get(str(field.field_type).upper(), dtype)
-    if isinstance(dtype, pl.List):
-        return pl.List(_typed_empty(cast("pl.DataType", dtype.inner), field, element=True))
-    if isinstance(dtype, pl.Struct):
-        return pl.Struct(
-            {
-                part.name: _typed_empty(cast("pl.DataType", part.dtype), parts.get(part.name))
-                for part in dtype.fields
-            }
-        )
-    return dtype
+def _field_dtype(field: Any) -> pl.DataType:
+    """The dtype of a table's `field`, and `Null` for a type that no stel load
+    creates."""
+    parts = getattr(field, "fields", None) or ()
+    dtype: pl.DataType = (
+        pl.Struct({str(part.name): _field_dtype(part) for part in parts})
+        if parts
+        else _DTYPE_FOR_BQ_TYPE.get(str(field.field_type).upper(), pl.Null())
+    )
+    return pl.List(dtype) if field.mode == "REPEATED" else dtype
 
 
 class BigQueryWarehouseOptions(BaseModel):
@@ -3078,6 +3065,12 @@ class BigQueryAdapter(WarehouseAdapter):
 
     def rows(self, sql: str, params: list[Any] | None = None) -> list[tuple[Any, ...]]:
         return [tuple(row.values()) for row in self._run_query(sql, params).result()]
+
+    def _guard_relation_read(self, qualified: str, error: Exception) -> AdapterError:
+        guarded = super()._guard_relation_read(qualified, error)
+        if isinstance(error, _not_found_error()):
+            return RelationMissingError(str(guarded))
+        return guarded
 
     def query_df(self, sql: str, params: list[Any] | None = None) -> pl.DataFrame:
         arrow = self._run_query(sql, params).to_arrow()

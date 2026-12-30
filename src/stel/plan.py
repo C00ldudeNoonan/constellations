@@ -222,6 +222,19 @@ class ModelPlan:
 
 
 @dataclass(frozen=True)
+class SourceRefusal:
+    """What a run would raise over one source: a root it cannot read, or a
+    deletion over a model's limit or guard (issue #1105). `error` is the exception
+    itself, so a caller can tell them apart by type and `code`."""
+
+    error: RunError | ConfigError
+    source: str
+    #: The selected models it stops: every one that extracts from a source that
+    #: cannot be read, or the one that would delete.
+    models: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ProjectPlan:
     models: tuple[ModelPlan, ...]
     #: None only for a command that failed before it read the profile.
@@ -232,11 +245,9 @@ class ProjectPlan:
     cost_source: str | None
     #: The target's cost-guard threshold (issue #586), or None when unset.
     confirm_cost_above_usd: float | None
-    #: What a run of this selection would raise before or instead of deleting:
-    #: a source it cannot read, or a deletion over its limit or guard (issue
-    #: #1105). The exceptions themselves, so a caller can tell them apart by
-    #: type and `code`. Not serialized.
-    source_refusals: tuple[RunError | ConfigError, ...] = ()
+    #: What a run of this selection would refuse over its sources. Serialized
+    #: with the reprocess and cost guards' refusals, by `cli_services.plan_payload`.
+    source_refusals: tuple[SourceRefusal, ...] = ()
     #: The sources listed in full to answer that.
     listed_sources: tuple[str, ...] = ()
 
@@ -369,7 +380,7 @@ def _source_refusals(
     project_dir: Path,
     adapter: WarehouseAdapter,
     resolved: ResolvedProfile,
-) -> tuple[tuple[RunError | ConfigError, ...], tuple[str, ...]]:
+) -> tuple[tuple[SourceRefusal, ...], tuple[str, ...]]:
     """What an unfiltered run of `planned` would refuse over its sources, and
     the sources listed to find out.
 
@@ -378,11 +389,14 @@ def _source_refusals(
     extractions = [model for model in planned if model.extraction is not None and model.source]
     asking = [m for m in extractions if m.extraction and m.extraction.takes_deletion_approval]
     to_list = {parse_ref(model.source) for model in asking if model.source}
-    refusals: list[RunError | ConfigError] = []
+    refusals: list[SourceRefusal] = []
     documents: dict[str, list[DocumentRef]] = {}
-    read = {parse_ref(model.source) for model in extractions if model.source}
+    readers: dict[str, list[str]] = {}
+    for model in extractions:
+        if model.source:
+            readers.setdefault(parse_ref(model.source), []).append(model.name)
     for source in sources:
-        if source.name not in read:
+        if source.name not in readers:
             continue
         backend = get_document_source(
             source.path, warehouse=resolved.warehouse, project_dir=project_dir
@@ -392,30 +406,40 @@ def _source_refusals(
                 documents[source.name] = backend.discover(source, project_dir)
             else:
                 backend.check_root(source, project_dir)
-        except SourceRootError as error:
-            refusals.append(SourceRootUnavailable(str(error), code=error.code))
-        except SourceError as error:
-            refusals.append(RunError(str(error)))
-        except ConfigError as error:
-            refusals.append(error)
+        except (SourceError, ConfigError) as error:
+            refusals.append(
+                SourceRefusal(_as_the_run(error), source.name, tuple(readers[source.name]))
+            )
         finally:
             backend.close()
-    listed = {
-        model.name: documents[parse_ref(model.source)]
-        for model in asking
-        if model.source and parse_ref(model.source) in documents
-    }
-    refusals.extend(
-        refused_source_deletions(
-            [model for model in asking if model.name in listed],
+    for model in asking:
+        name = parse_ref(model.source) if model.source else ""
+        if name not in documents:
+            continue
+        refused = refused_source_deletions(
+            [model],
             project=project.name,
             target=resolved.target_name,
             adapter=adapter,
-            documents=listed,
+            documents={model.name: documents[name]},
             approvals={},
         )
-    )
+        refusals.extend(SourceRefusal(error, name, (model.name,)) for error in refused)
     return tuple(refusals), tuple(sorted(documents))
+
+
+def _as_the_run(error: SourceError | ConfigError) -> RunError | ConfigError:
+    """`error` as the run raises it. The cause goes with it: a command's JSON
+    result decides by the whole chain whether the text may be copied."""
+    if isinstance(error, ConfigError):
+        return error
+    raised = (
+        SourceRootUnavailable(str(error), code=error.code)
+        if isinstance(error, SourceRootError)
+        else RunError(str(error))
+    )
+    raised.__cause__ = error
+    return raised
 
 
 def write_plan_artifact(project_dir: Path, payload: dict[str, Any]) -> Path:
@@ -1198,7 +1222,7 @@ def format_source_refusals(plan: ProjectPlan) -> list[str]:
     return [
         "",
         "`stel run` and `stel build` would refuse over a source or its deletions:",
-        *(f"  {refusal}" for refusal in plan.source_refusals),
+        *(f"  {refusal.error}" for refusal in plan.source_refusals),
     ]
 
 

@@ -562,7 +562,7 @@ stel share withdraw NOTE [--output FILE]                 # cancel a proposal; --
 stel intake FILE --from SUBJECT --target T [--accept HASH] [--not-a-credential HASH]  # group side: review a share or withdrawal file; --accept lands or removes it
 stel revoke --target T [--json]                          # group side: delete everything built from shares that were taken back, and check that it is gone
 stel providers list [--output {table,json}]              # built-in + entry-point providers, incompatible plugins flagged
-stel source freshness [--json]                           # mtime vs warn_after/error_after
+stel source freshness [--json]                           # mtime vs warn_after/error_after; exit 1 for a source that is too old or missing
 stel docs generate [--output DIR]                        # static HTML site from manifest.json
 stel ui [--port N] [--sentences] [--previews] [--sessions DIR]   # read-only loopback operator view of target/ (no warehouse connection, runs nothing; --sentences opts in to star map sentences, --previews to sample rows on model pages, --sessions to a map of the agent sessions landed in DIR)
 stel docs serve [--port N]                               # loopback-only server over target/docs/ (Host/Origin checked, no listings, links refused)
@@ -693,7 +693,9 @@ console). A `--source-filter` run deletes nothing, so one that lists no object
 is not refused.
 
 `stel plan` reports the same refusals, without changing its exit code; with
-`--json` they go to stderr. `stel plan --pending` reads no source, and reports an
+`--json` they are in [`refusals`](#what-a-run-would-refuse-plan). `stel source
+freshness` gives a missing source the status `missing` and exits 1. `stel plan
+--pending` reads no source, and reports an
 extraction model as `unsupported`. Under `run --watch`, a refused re-run prints
 the error, changes nothing and keeps watching. An embedded dbt build raises.
 
@@ -1069,7 +1071,8 @@ A plan connects to the warehouse the way a run does — the same profile,
 target, and preflight — and writes `target/plan.json`, which `--json` prints
 to stdout for an orchestrator gate. `stel plan` itself never fails on a large
 reprocess; it reports, and its footer names the models a run would refuse
-under the guard below.
+under the guard below. In the JSON, that is
+[`refusals`](#what-a-run-would-refuse-plan).
 
 ### What moved, and adopting a change that changed nothing
 
@@ -2789,7 +2792,8 @@ anything**; changed objects are fetched generation-pinned into a per-run
 scratch directory. Extraction rows gain `source_uri`
 (`gs://bucket/name#generation` — exact lineage to the raw object version)
 and a `source_metadata` JSON column (size, updated, content type, hashes).
-`source freshness` uses object `updated` timestamps.
+`source freshness` uses object `updated` timestamps, and reports such a prefix as
+`missing`.
 
 Auth is Application Default Credentials: `gcloud auth application-default
 login` locally, or `GOOGLE_APPLICATION_CREDENTIALS` pointing at a
@@ -2919,9 +2923,11 @@ compared: the same type under any alias (`VARCHAR`/`TEXT`, `TIMESTAMP` at any
 precision) and a lossless widening (integers into a float or decimal column, a
 date into a timestamp) pass; anything else is a type change. An all-null column
 in the batch is not compared, since it carries no value to coerce; it is written
-as nulls whatever the target column's type is. A table created from a batch with an all-null column gets a text
-(`VARCHAR`/`STRING`) column for it, so the first real value of any type can
-be loaded later without `--full-refresh`. On DuckDB a scalar batch column (number, boolean,
+as nulls whatever the target column's type is. The same goes for a list that is
+empty in every row, and for a struct field with no value in any row. A column
+created from such a batch is text (`VARCHAR`/`STRING`, or a list of it), so the
+first text can be loaded later without `--full-refresh`. A list of another type
+still needs one. On DuckDB a scalar batch column (number, boolean,
 date, timestamp) into a text column is not reported as a type change for a non-key column;
 it is stored as text. The key column is still refused.
 
@@ -9106,7 +9112,7 @@ Dagster, and [`prefect-stel`](orchestration-prefect.md) for Prefect:
 |---|---|---|---|
 | `success` | 0 | Everything requested was built and passed. For `plan --pending`, no work | No |
 | `success` | 3 | `plan --pending` only: there is work | No |
-| `failed` | 1 | A model or test failed. Other rows may have published. For a check: a test failed, a source is too old, or a transcript did not land | Only if `error.retryable` |
+| `failed` | 1 | A model or test failed. Other rows may have published. For a check: a test failed, a source is too old or missing, or a transcript did not land | Only if `error.retryable` |
 | `busy` | 1 | Another process holds the warehouse | Yes, a few times |
 | `needs_approval` | 1 | A deletion, reprocess or cost guard refused | Never; a person decides |
 | `interrupted` | 1 | Stopped by SIGINT or SIGTERM | When you want the work done |
@@ -9118,7 +9124,7 @@ Every payload's `metadata` has:
 
 | Field | Meaning |
 |---|---|
-| `schema_version` | An integer per payload: `run_results` 2, `plan` 5, `pending` 1, and 1 for each of `test`, `source freshness` and `transcripts sync`. Adding a field keeps it; removing or redefining one raises it |
+| `schema_version` | An integer per payload: `run_results` 2, `plan` 5, `pending` 1, `source freshness` 2, and 1 for each of `test` and `transcripts sync`. Adding a field keeps it; removing or redefining one raises it |
 | `invocation_id` | For `run` and `build`, also on the run-event file and the warehouse run log |
 | `outcome` | One of the values above |
 | `error` | Null on success, otherwise `code`, `message`, `retryable` and `action` |
@@ -9143,9 +9149,34 @@ false when it does not know. `error.action` says what a person should do; for a
 refused source deletion it holds the approval option and its token, one for each
 model that refused.
 
-`plan` reports `success` when it could make a plan, also when a run of it would be
-refused. What a run would refuse over a source is printed to stderr and is not in
-the payload; `build` gives it as `source_deletion_refused` or a `source_root_…` code.
+#### What a run would refuse (`plan`)
+
+`plan` reports `success` and exits 0 when it could make a plan, also when a run of
+it would be refused. Read `refusals`, at the top level beside `models` (issue #1139):
+
+```json
+"refusals": [
+  {"source": "invoices", "models": ["raw_invoices"], "outcome": "failed",
+   "code": "source_root_missing", "message": "Source 'invoices' folder does not exist: ...",
+   "retryable": false, "action": "Make the source's folder available or ..."}
+]
+```
+
+**`[]` means that the plan found nothing that would stop a run of the same
+selection. Any entry means that `run` and `build` would exit 1 or 2.** It is null when
+the command ended before it had a plan.
+
+| Field | Meaning |
+|---|---|
+| `source` | The source it is about. Null for the reprocess and cost guards |
+| `models` | The selected models it is about: those that extract from a source that cannot be read, the one that would delete, those over their `reprocess_limit`, or those the projected cost comes from |
+| `outcome`, `code`, `message`, `retryable`, `action` | What the run's own `metadata` would hold: `failed` with a `source_root_…` code, or `needs_approval` with `source_deletion_refused`, `reprocess_refused` or `cost_refused` |
+
+A run stops at the first of these; the plan lists them all. `needs_approval` is for a
+person, and passing its token on without one defeats the guard. The plan assumes an
+unfiltered run with no approving option and nobody at a terminal, and reads no
+document or model table, so a run can still refuse for a reason it did not see. stderr
+has the source refusals too, with any detail that `message` leaves out.
 
 Each row of a `run` or `build` result also has:
 
@@ -9255,11 +9286,24 @@ with `results: []`.
  "file_count": 212, "message": "newest file is 2.0h old (threshold: 1 hour)"}
 ```
 
-`status` is `pass`, `warn`, `fail` or `no_data`. A source older than `error_after`
-gives `failed` with `source_stale` and exit 1; `warn` and `no_data` are a
-`success`, so read the rows if an empty source matters to you. `newest_age_seconds`
-is null for `no_data`. The newest document is not named. A source that cannot be
-read at all gives `failed` with a `source_root_…` code or `source_unreadable`.
+| `status` | Meaning | Exit |
+|---|---|---|
+| `pass` | Within its thresholds, or it has none | 0 |
+| `warn` | Older than `warn_after` | 0 |
+| `fail` | Older than `error_after`. `error.code` is `source_stale` | 1 |
+| `no_data` | There, with no document that matches or no times to compare, as for a `warehouse://` source | 0 |
+| `missing` | Not there: the same sources a run [refuses as missing](#when-source-documents-disappear). `error.code` is `source_root_missing`, also when another source is `fail` | 1 |
+
+`counts` has one key for each, plus `total`. Read the rows if an empty source matters
+to you. `newest_age_seconds` is null for `no_data` and `missing`. The newest document
+is not named. Every source is checked, also one that no model reads.
+
+A source that is there and cannot be read, for example without access to it, is not
+`missing`. It ends the command with `failed`, `sources: []` and
+`source_root_unreadable`, `source_root_not_a_folder` or `source_unreadable`. On
+Snowflake a relation that is not there is one of these, because Snowflake gives one
+answer for "not there" and "not authorized". Version 1 of this payload had no
+`missing`, and gave a missing local folder as `no_data` with exit 0 (issue #1139).
 
 **`stel transcripts sync --json`** has counts only. It names no file, session,
 title or text; stderr names the files that failed.
@@ -9422,7 +9466,8 @@ run results under `target-path`:
   state rows it holds and how many carry a stale code version, the rows the
   next run would reprocess (with `reprocess_is_upper_bound` when an upstream
   change makes that a ceiling), the upstream models that caused it, and the
-  estimated provider calls. `schema_version: 5`. `--json` prints it. A plan that
+  estimated provider calls. `refusals` lists [what a run would
+  refuse](#what-a-run-would-refuse-plan). `schema_version: 5`. `--json` prints it. A plan that
   fails leaves the last successful one in place.
 - **`pending.json`** — written by `stel plan --pending`: per selected model,
   status (`pending`, `none`, `unsupported`, `upstream_missing`, `dry_run`),

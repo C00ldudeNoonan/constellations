@@ -69,9 +69,9 @@ class DocumentRef:
 
 @dataclass(frozen=True)
 class SourceScan:
-    """Listing summary for freshness checks."""
+    """Listing summary for freshness checks. It has no "missing" state: a root
+    that is not there raises `SourceRootError`, as it does for a run."""
 
-    exists: bool
     file_count: int
     newest_epoch: float | None
     newest_name: str | None
@@ -116,7 +116,8 @@ class DocumentSource(ABC):
 
     @abstractmethod
     def scan(self, source: SourceConfig, project_dir: Path) -> SourceScan:
-        """Cheap listing summary for `source freshness`."""
+        """Cheap listing summary for `source freshness`. Raises
+        `SourceRootError` where `discover` would, never an empty summary."""
 
     def close(self) -> None:  # noqa: B027 - optional hook, default no-op by design
         """Release any client/connection the source holds. Default: no-op

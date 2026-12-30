@@ -135,5 +135,9 @@ Measured on 2026-12-30 with the group template on DuckDB, on a Windows laptop.
   list takes 42 ms. Reading the list again for every read made a search 441 ms.
 - **A running server.** With the index in LanceDB and the server in another process,
   the last request that still found the text started 2.3 s after the accept ended.
-- BigQuery was not measured.
+- **BigQuery.** One read of a list with 221 ids took 2.4 s (median of five, from the
+  same laptop). A server reads it at most once in 5 seconds, so with steady traffic
+  about one search in every 5 seconds waits that much longer, and any search that
+  arrives during the read waits with it. The same test as on DuckDB passed there: a
+  running server, a partial build, the revoke, and tombstones that cannot be read.
 - `tests/test_hidden_withdrawn.py` asks through every path above, before any revoke.

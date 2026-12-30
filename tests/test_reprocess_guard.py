@@ -516,6 +516,11 @@ def test_cli_refuses_then_accepts(rag_project: Path) -> None:
     assert metadata["outcome"] == "needs_approval"
     assert metadata["error"]["code"] == "reprocess_refused"
 
+    planned = runner.invoke(cli, [*project, "plan", "--json"])
+    (refusal,) = json.loads(planned.stdout)["refusals"]  # issue #1139
+    assert {key: refusal[key] for key in metadata["error"]} == metadata["error"]
+    assert len(refusal["models"]) == 3
+
     accepted = runner.invoke(cli, [*project, "run", "--accept-reprocess"])
     assert accepted.exit_code == 0, accepted.output
 

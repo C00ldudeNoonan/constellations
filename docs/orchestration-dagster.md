@@ -23,7 +23,7 @@ pip install "dagster-stel @ git+https://github.com/C00ldudeNoonan/constellations
 ```
 
 `dagster-stel` is not on PyPI yet; that line installs it from this repository.
-It needs Python 3.10 or later and Dagster 1.11 or later, below 2. It reads
+It needs Python 3.11 or later and Dagster 1.11 or later, below 2. It reads
 `run_results` `schema_version: 2` and `manifest_version` 6 and 7, which stel
 writes from the release after 0.35.0, and refuses any other rather than guess.
 
@@ -206,7 +206,10 @@ sensor does not.
 - **Other commands.** Only `stel build` is run. `stel test`, `stel plan
   --pending` and `stel source freshness` are in the contract and not yet in the
   package; `share`, `intake`, `grants` and the recovery commands are outside
-  the contract on purpose.
+  the contract on purpose. If you call them yourself: `stel source freshness`
+  exits 1 for a source that is missing, not only for one that is too old, and
+  `stel plan --json` exits 0 and lists what a build would refuse in `refusals`.
+  See [JSON results](reference.md#json-results).
 - **Partitions.** `source_filter` and `read_filter` are passed through from run
   config; nothing maps a Dagster partition to them for you.
 - **A deployment.** The package is tested in process and against real stel on

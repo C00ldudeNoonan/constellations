@@ -91,6 +91,13 @@ def run(deps: dict[str, pl.DataFrame], ctx: TransformContext) -> pl.DataFrame:
     return pl.DataFrame(rows, schema=_SCHEMA)
 
 
+def promoted_file(options: Mapping[str, Any], project_dir: Path) -> GoldenSetFile:
+    """The reviewed file behind a model of this module, for a reader that asks
+    what it names and does not run it (issue #1127)."""
+    _validate_option_shapes(options)
+    return load_golden_set(_golden_set_path(str(options["path"]), project_dir))
+
+
 def _resolve(options: Mapping[str, Any], project_dir: Path) -> GoldenSetFile:
     """Everything that can be wrong with a promotion, checked in one place so
     compile time and run time cannot disagree about what is valid."""

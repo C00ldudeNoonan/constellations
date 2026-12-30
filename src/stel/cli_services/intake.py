@@ -27,11 +27,10 @@ from ..config.sharing import (
 )
 from ..env import INTAKE_ACTOR_ENV, actor_name
 from ..paths import is_link_stat
-from ..profile import ProfileError, resolve_profile
+from ..profile import ProfileError, apply_source_path_overrides, resolve_profile
 from ..sharing.evaluate import PolicyUnavailable
 from ..sharing.intake import (
     Group,
-    IntakeError,
     Sender,
     SessionWithdrawalReview,
     SubmissionReview,
@@ -40,6 +39,7 @@ from ..sharing.intake import (
 )
 from ..sharing.landing import LandingError
 from ..sharing.submission import MAX_FILE_BYTES
+from ..sharing.warehouse_access import ShareWarehouseError
 from .context import ConfigClickError
 
 
@@ -68,6 +68,8 @@ def intake(
     project, sources, models = load_project(project_dir)
     try:
         resolved = resolve_profile(project, project_dir, target=target, profiles_dir=profiles_dir)
+        # The paths a build reads: a withdrawal follows them downstream.
+        sources = apply_source_path_overrides(sources, resolved)
     except ProfileError as error:
         raise ConfigClickError(str(error)) from error
     if accept is not None and target is None:
@@ -99,7 +101,7 @@ def intake(
             accepted_by=actor_name(INTAKE_ACTOR_ENV),
             now=now,
         )
-    except (IntakeError, LandingError, AdapterError) as error:
+    except (ShareWarehouseError, LandingError, AdapterError) as error:
         raise click.ClickException(str(error)) from None
     warehouse = f"{resolved.warehouse.type} {resolved.warehouse.storage_location()}".strip()
     return IntakeReport(review=review, target=resolved.target_name, warehouse=warehouse)

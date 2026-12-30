@@ -32,6 +32,7 @@ from stel.env import INTAKE_ACTOR_ENV
 from stel.profile import resolve_profile
 from stel.sharing import intake, landing, redaction
 from stel.sharing.landing import LANDING_RELATION, landing_schema, share_id_for
+from stel.sharing.revocations import REVOCATION_RELATION
 from stel.sharing.submission import (
     MAX_FILE_BYTES,
     MAX_TEXT_BYTES,
@@ -423,7 +424,78 @@ def test_one_withdrawal_removes_every_form_of_the_senders_session(group: GroupPr
     group.accept()
     assert [row["kind"] for row in group.rows()] == ["document"]
 
-    _refused(group.run(), "no landed share of that session")
+    # Again, and it is already done.
+    again = group.run()
+    assert again.exit_code == 0 and "already taken back" in again.output
+    # The owner's own copies are blocked in both forms, and the note is not theirs.
+    group.write(_session(prepared_at=NOW.isoformat()))
+    _refused(group.run(), "its sender took this share back")
+
+
+def test_a_form_that_never_landed_is_blocked_too(group: GroupProject) -> None:
+    """The findings were taken back while the transcript was still on its way."""
+    group.policy(_session_rule(), _session_rule(id="whole", content="transcript"))
+    group.accept(_session())
+    group.accept(_session_withdrawal())
+    group.write(_session(kind="transcript", body="## [0] Go\n\nHello.\n"))
+    result = group.run()
+    _refused(result, "its sender took this share back")
+    assert "Hello." not in everything_printed(result)
+    assert group.rows() == []
+
+
+def test_what_was_taken_back_cannot_land_again(group: GroupProject) -> None:
+    """From the old file, or as a newer copy, or under another person's name."""
+    group.accept()
+    group.accept(_withdrawal())
+
+    group.write(_submission())
+    result = group.run()
+    _refused(result, "its sender took this share back")
+    assert "Raise the limit slowly" not in everything_printed(result)
+    group.write(_submission(body="Something new.", prepared_at=NOW.isoformat()))
+    _refused(group.run(), "its sender took this share back")
+    group.write(_submission())
+    _refused(group.run(sender="ben"), "another sender took back")
+    assert group.rows() == []
+
+    # Another person's own note with the same id is theirs, and lands.
+    group.accept(_submission(body="Ben's own words."), sender="ben")
+    assert [row["owner_subject"] for row in group.rows()] == ["ben"]
+
+
+def test_a_tombstone_written_after_the_review_still_blocks(
+    group: GroupProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is read again under the writer claim, not only for the review."""
+    group.accept()
+    group.accept(_withdrawal())
+    group.write(_submission())
+    real = intake.read_revocations
+    calls: list[int] = []
+
+    def late(adapter: Any) -> Any:
+        calls.append(1)
+        return () if len(calls) == 1 else real(adapter)
+
+    monkeypatch.setattr(intake, "read_revocations", late)
+    accept = _hash(group.run())
+    calls.clear()
+    _refused(group.run("--accept", accept), "its sender took this share back")
+    assert group.rows() == []
+
+
+def test_a_tombstone_holds_no_content(group: GroupProject) -> None:
+    group.accept()
+    group.accept(_withdrawal())
+    with duckdb.connect(str(group.database)) as connection:
+        [row] = connection.sql(f"SELECT * FROM {REVOCATION_RELATION}").pl().to_dicts()
+    assert set(row) == {
+        "share_id", "kind", "owner_subject", "origin_id", "submitted_content_hash",
+        "content_hash", "traced_ids", "rows_found", "revoked_at", "revoked_by", "completed_at",
+    }
+    assert row["revoked_by"] == "operator-1" and row["completed_at"] is None
+    assert "Retry budgets" not in str(row) and "Raise the limit" not in str(row)
 
 
 def test_a_session_withdrawal_older_than_what_landed_is_refused(group: GroupProject) -> None:
@@ -446,7 +518,7 @@ def test_the_review_shows_what_would_land_and_writes_nothing(group: GroupProject
         "Title:      Retry budgets", "Owner:      ana (you vouch for this)",
         "Audience:   eng, platform", "Sources:    not recorded", "Allowed by: org:notes",
         "  | Raise the limit slowly.", "Nothing was written.",
-        "Revoked:    not checked",
+        "Revoked:    no",
     ):
         assert shown in result.output
 
@@ -663,7 +735,7 @@ def test_a_withdrawal_removes_the_senders_row_on_accept(group: GroupProject) -> 
     assert len(group.rows()) == 2
     done = group.run("--accept", _hash(shown))
 
-    assert "Removed." in done.output
+    assert "Removed from `stel_shares`, and blocked" in done.output
     assert [row["owner_subject"] for row in group.rows()] == ["bo"]
 
 
@@ -1098,5 +1170,6 @@ def test_the_mcp_server_cannot_reach_intake() -> None:
     assert files
     for path in files:
         text = path.read_text(encoding="utf-8")
-        for name in ("cli_services.intake", "import intake", "sharing.intake", "sharing.landing"):
+        for name in ("cli_services.intake", "import intake", "sharing.intake", "sharing.landing",
+                     "sharing.revocations", "cli_services.revoke"):
             assert name not in text, f"{path} uses {name}"

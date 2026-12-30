@@ -94,6 +94,7 @@ from stel.providers.vertex import VertexEmbeddingProvider, VertexInferenceProvid
 from stel.providers.vllm import VLLMInferenceProvider
 from stel.retrieval import coordination, lancedb
 from stel.sharing.landing import LANDING_RELATION
+from stel.sharing.revocations import REVOCATION_RELATION
 
 SRC_ROOT = pathlib.Path(stel.__file__).parent
 
@@ -434,6 +435,13 @@ _FROZEN_LITERALS: tuple[tuple[str, object, object, str], ...] = (
         "stel_shares",
         "the group's `warehouse://` source names it and it holds every accepted "
         "share, so under another name the group's shares would be gone",
+    ),
+    (
+        "sharing.revocations.REVOCATION_RELATION",
+        REVOCATION_RELATION,
+        "stel_share_revocations",
+        "it holds what people took back, so under another name a share that was "
+        "taken back could land again and one still due would never be deleted",
     ),
 )
 

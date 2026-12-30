@@ -80,6 +80,9 @@ class LandingRow:
 class LandedShare:
     """What a decision about a newer file needs from the row already there."""
 
+    kind: str
+    owner_subject: str
+    origin_id: str
     submitted_content_hash: str
     content_hash: str
     prepared_at: datetime
@@ -113,7 +116,7 @@ def landing_schema() -> dict[str, pl.DataType]:
 def read_landed(adapter: WarehouseAdapter, share_id: str) -> LandedShare | None:
     if not adapter.relation_exists(LANDING_RELATION):
         return None
-    _require_landing_columns(adapter)
+    require_columns(adapter, LANDING_RELATION, landing_schema(), "access_groups")
     rows: list[dict[str, Any]] = []
     with adapter.table_snapshot(
         LANDING_RELATION,
@@ -127,7 +130,18 @@ def read_landed(adapter: WarehouseAdapter, share_id: str) -> LandedShare | None:
             f"`{LANDING_RELATION}` has {len(rows)} rows for share {share_id}. Something other "
             "than `stel intake` wrote to it"
         )
-    return LandedShare(**rows[0]) if rows else None
+    if not rows:
+        return None
+    landed = LandedShare(**rows[0])
+    if share_id != share_id_for(
+        owner_subject=landed.owner_subject, kind=landed.kind, origin_id=landed.origin_id
+    ):
+        # Everything that replaces or removes a row reads it here first.
+        raise LandingError(
+            f"share {share_id} in `{LANDING_RELATION}` does not belong to the owner its row "
+            "names. Something other than `stel intake` wrote to it, so it is left alone"
+        )
+    return landed
 
 
 def land(adapter: WarehouseAdapter, row: LandingRow) -> None:
@@ -151,14 +165,16 @@ def remove(adapter: WarehouseAdapter, share_id: str) -> None:
         raise LandingError(f"expected to remove one row and removed {deleted}")
 
 
-def _require_landing_columns(adapter: WarehouseAdapter) -> None:
+def require_columns(
+    adapter: WarehouseAdapter, relation: str, schema: dict[str, pl.DataType], array: str
+) -> None:
+    """Refuse a relation that has not exactly the columns stel gave it. `array`
+    is one that has to be a real array."""
     import polars as pl
 
-    present = dict(adapter.read_table_schema(LANDING_RELATION).schema)
-    if set(present) != set(landing_schema()) or not isinstance(
-        present["access_groups"], pl.List
-    ):
+    present = dict(adapter.read_table_schema(relation).schema)
+    if set(present) != set(schema) or not isinstance(present[array], pl.List):
         raise LandingError(
-            f"`{LANDING_RELATION}` does not have the columns `stel intake` writes, so something "
+            f"`{relation}` does not have the columns `stel intake` writes, so something "
             "else made it. Rename or drop it"
         )

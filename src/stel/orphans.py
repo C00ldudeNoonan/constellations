@@ -21,6 +21,8 @@ from .compiler import validate_project_contract
 from .config.loader import load_project
 from .config.model import ModelConfig
 from .profile import resolve_profile
+from .sharing.landing import LANDING_RELATION
+from .sharing.revocations import REVOCATION_RELATION
 from .table_layout import ORPHAN_NAME_MINIMUM, column_width
 
 
@@ -98,7 +100,9 @@ def find_orphans(
 def _collect(
     adapter: WarehouseAdapter, models: list[ModelConfig], *, schema: str
 ) -> OrphanReport:
-    claimed = {model.name for model in models}
+    # No model claims these two, and `stel intake` needs both: without the second
+    # one, a share that was taken back could land again.
+    claimed = {model.name for model in models} | {LANDING_RELATION, REVOCATION_RELATION}
     tables = tuple(
         OrphanTable(name=name, rows=adapter.row_count(name))
         for name in sorted(adapter.list_tables())

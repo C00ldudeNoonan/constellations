@@ -9044,8 +9044,8 @@ from a new one, both `models/` and `transforms/`, and add `source_context_ids` t
 two field lists of `raw_shares`. Then run
 `stel run --select raw_shares --full-refresh`, and `stel run`.
 
-The template is tested on DuckDB. Reading shares from BigQuery or MotherDuck has
-not been run.
+The template is tested on DuckDB, and was run on BigQuery on 2026-12-30: publishing,
+search, withdrawal and the session map. It has not been run on MotherDuck.
 
 ## Sharing policy
 

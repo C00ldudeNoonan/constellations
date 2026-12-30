@@ -137,4 +137,6 @@ change is two small models and one check.
 - `tests/test_group_session_map.py` runs the two templates end to end on DuckDB. The
   whole answer to a reader is the same with and without an unshared session, one
   shared with another group and one the policy refuses.
-- Not run: BigQuery and MotherDuck, and a group large enough to meet a scan limit.
+- The same map was built and walked on BigQuery on 2026-12-30: two sessions joined by a
+  note, one session that used nothing, and a session and the note withdrawn between builds.
+- Not run: MotherDuck, and a group large enough to meet a scan limit.

@@ -6,6 +6,7 @@ Two indexes' scores do not share a scale, so position is all the merge uses.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 
 from .contracts import ContextScope, SearchContextResult
@@ -25,13 +26,24 @@ def interleave(
 
     Each hit keeps its `score`, takes its side's `scope` whatever it carried,
     and moves its position to `scope_rank`; `rank` becomes the merged position.
+    A hit cut here joins its document's `more_chunks_matched`, where counted.
     """
     merged = sorted(
         (*_positioned(personal, "personal"), *_positioned(group, "group")),
         key=_merged_order,
     )
+    cut = Counter((hit.scope, hit.document_id) for hit in merged[limit:])
     return tuple(
-        hit.model_copy(update={"rank": rank})
+        hit.model_copy(
+            update={
+                "rank": rank,
+                "more_chunks_matched": (
+                    None
+                    if hit.more_chunks_matched is None
+                    else hit.more_chunks_matched + cut[(hit.scope, hit.document_id)]
+                ),
+            }
+        )
         for rank, hit in enumerate(merged[:limit], start=1)
     )
 

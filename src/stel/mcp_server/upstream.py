@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from enum import Enum
 from typing import Any, Protocol, TypeVar
 
@@ -49,6 +50,10 @@ MAX_GROUP_MESSAGE_CHARS = 500
 # contract may predate them and refuses an argument it does not know, so they
 # are never on the wire (ADR-0082).
 NEVER_SENT = frozenset({"scope", "group_model"})
+
+# Search arguments that a group server from before them refuses. One is sent only
+# when the caller set it, so a search that uses neither still works there.
+LATER_ARGUMENTS = ("max_chunks_per_document", "group_by")
 
 
 class UpstreamFailure(Enum):
@@ -114,6 +119,15 @@ class UpstreamFailure(Enum):
     NOT_OFFERED = ToolError(
         code=MCPErrorCode.CAPABILITY_UNAVAILABLE,
         message="The group context server does not offer this tool",
+    )
+    # Inferred: a server refuses an argument it does not know in words of its own.
+    ARGUMENTS_REFUSED = ToolError(
+        code=MCPErrorCode.CAPABILITY_UNAVAILABLE,
+        message=(
+            "The group context server did not accept this search. It may run an "
+            "older stel that does not know max_chunks_per_document or group_by; "
+            "ask again without them"
+        ),
     )
     # The two below are this server's own limits, met while answering a merged
     # search: the group half is left out so that the personal half is not lost.
@@ -203,12 +217,24 @@ class HttpGroupContext:
     def search_context(
         self, request: SearchContextRequest, *, within_seconds: float
     ) -> SearchContextResponse:
-        return self._call(
+        unset = {
+            name
+            for name in LATER_ARGUMENTS
+            if getattr(request, name) == SearchContextRequest.model_fields[name].default
+        }
+        answer = self._ask(
             "search_context",
             request,
             SearchContextResponse,
+            may_be_absent=False,
             within_seconds=within_seconds,
+            left_out=unset,
         )
+        if answer is UpstreamFailure.NOT_THE_CONTRACT and len(unset) < len(LATER_ARGUMENTS):
+            answer = UpstreamFailure.ARGUMENTS_REFUSED
+        if isinstance(answer, UpstreamFailure):
+            return SearchContextResponse(error=answer.value)
+        return answer
 
     def get_document(self, request: GetDocumentRequest) -> GetDocumentResponse:
         return self._call("get_document", request, GetDocumentResponse)
@@ -242,16 +268,8 @@ class HttpGroupContext:
         tool: str,
         request: BaseModel,
         response_type: type[ResponseT],
-        *,
-        within_seconds: float = math.inf,
     ) -> ResponseT:
-        answer = self._ask(
-            tool,
-            request,
-            response_type,
-            may_be_absent=False,
-            within_seconds=within_seconds,
-        )
+        answer = self._ask(tool, request, response_type, may_be_absent=False)
         if isinstance(answer, UpstreamFailure):
             return response_type(error=answer.value)
         return answer
@@ -264,6 +282,7 @@ class HttpGroupContext:
         *,
         may_be_absent: bool,
         within_seconds: float = math.inf,
+        left_out: AbstractSet[str] = frozenset(),
     ) -> ResponseT | UpstreamFailure:
         token = self._token()
         if token is None:
@@ -276,7 +295,10 @@ class HttpGroupContext:
             token=token,
             tool=tool,
             arguments=request.model_dump(
-                mode="json", by_alias=True, exclude_none=True, exclude=set(NEVER_SENT)
+                mode="json",
+                by_alias=True,
+                exclude_none=True,
+                exclude={*NEVER_SENT, *left_out},
             ),
             timeout_seconds=min(self._config.timeout_seconds, within_seconds),
             max_payload_bytes=self._max_response_bytes,

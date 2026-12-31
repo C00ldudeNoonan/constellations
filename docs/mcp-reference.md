@@ -62,6 +62,34 @@ request. It must be at least `limit`, and the operator bounds it with
 `max_candidates` (default 1000, the portable maximum) the same way
 `max_results` bounds the response.
 
+**One result per document, or several.** Results show every document's best
+chunk before any document's second, in every mode, so a long document cannot
+fill the page. Three things control and report this:
+
+- `max_chunks_per_document` is the most results one document may take, 1 to 100;
+  `1` is one result per document. Unset, there is no cap. A capped page can be
+  shorter than `limit`; raise `candidate_limit` to reach more documents.
+- `more_chunks_matched` on a hit is how many more chunks of its document were
+  among the candidates and are not in the results. There are **at least** that
+  many: only the candidates are counted, and within `max_candidates` and
+  `--max-scan-rows`. A chunk you may not read, that was taken back, or that your
+  `entity_scope` leaves out is never counted. To see the others, call
+  `get_document`. It is null when the index has `document_id_field: null`, or
+  when an older group server answered.
+- `group_by: "chunk"` keeps the index's own order for a `text` or `vector`
+  search, which is what those modes returned before
+  [ADR-0110](adr/0110-text-and-vector-searches-take-turns-between-documents-by-default.md).
+  It is refused as `invalid_request` with `hybrid`, the default mode, and on a
+  search group.
+
+```json
+{"model": "context_search", "query": "retry budget", "mode": "text", "max_chunks_per_document": 1}
+```
+
+Order by `rank`, not `score`: a document's second chunk can score above the next
+document's first. An index with `document_id_field: null` keeps its own order
+and refuses `max_chunks_per_document`.
+
 Note that a `filters` argument does **not** need a wider candidate set to
 avoid starving the result page. stel applies declared attribute filters as
 *prefilters* inside the store, so the candidates a mode returns already
@@ -180,7 +208,8 @@ with [the reason](#when-the-group-does-not-answer).
 
 `search_context` with `group_model` searches `model` here, then asks the group
 for the same `limit` of `group_model`, with the same `query`, `mode`,
-`candidate_limit`, `filters`, `entity_scope` and `detail`:
+`candidate_limit`, `filters`, `entity_scope` and `detail`, and with
+`max_chunks_per_document` and `group_by` if you set them:
 
 ```json
 {
@@ -211,7 +240,11 @@ for the same `limit` of `group_model`, with the same `query`, `mode`,
   than the merged list kept. The top-level `degraded`, `entity_scope_applied`
   and `safe_error_code` describe the personal half.
 - **Nothing is deduplicated.** A document both sides hold can appear twice,
-  once per scope.
+  once per scope. `max_chunks_per_document` applies to each side by itself, and
+  `more_chunks_matched` includes the hits this merge cut.
+- **A group server older than `max_chunks_per_document` and `group_by` refuses a
+  search that sets either.** You get your own hits, and the `group` entry is
+  `missing` with a reason that names them. Ask again without them.
 - **Your server decides first.** `model`, `limit`, `mode`, `entity_scope` and
   every filter must be valid for your own model; if not, that is the response's
   error and nothing is sent. Search the group alone for a filter only it
@@ -367,7 +400,8 @@ the group as having no policy, and shares nothing.
 `search_context` takes `detail`, `lean` (the default) or `full`. A lean result
 carries the passage and what an agent needs to cite and label it: `rank`,
 `score`, the document, version, context and chunk ids, `snippet`,
-`source_version`, `entities`, `citation`, `attributes` and `matched_terms`.
+`source_version`, `entities`, `citation`, `attributes`, `matched_terms` and
+`more_chunks_matched`.
 `interval`, `freshness` and `lineage` are `null`, and the response's own
 `detail` field says so, so a `null` there means "not requested", never
 "unknown".

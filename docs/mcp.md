@@ -1043,7 +1043,7 @@ that the client is `stel` and its version. Beyond that:
 | Call | Sent to the group |
 | --- | --- |
 | `list_context_models` | The page size and cursor |
-| `search_context` with `group_model` or `scope: "group"` | The query text, filter fields and values, the entity scope, the group model's name, the mode, the limits and `detail` |
+| `search_context` with `group_model` or `scope: "group"` | The query text, filter fields and values, the entity scope, the group model's name, the mode, the limits, `detail`, and `max_chunks_per_document` and `group_by` when you set them |
 | The other three with `scope: "group"` | Everything you passed: the group model's name, the ids or term asked for, and the call's other arguments |
 | Any other call | Nothing |
 

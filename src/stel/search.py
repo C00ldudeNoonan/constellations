@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
@@ -29,6 +30,12 @@ from .compiler import validate_project_contract, validate_retrieval_capabilities
 from .config import load_project
 from .config.model import ModelConfig, SearchAttributeConfig
 from .config.search_partition import SearchGroupConfig, SearchPartitionConfig
+from .document_order import (
+    document_key,
+    interleave_documents,
+    page_by_document,
+    take_turns,
+)
 from .embedding import (
     effective_search_config,
     embed_query,
@@ -134,6 +141,22 @@ class SearchFilter:
 # sizes its document-granularity over-fetch against it (issue #532).
 SEARCH_LIMIT_CEILING = 1000
 
+HYBRID_RANKS_DOCUMENTS = (
+    "group_by chunk is for text and vector searches; hybrid search always ranks documents"
+)
+GROUPS_RANK_DOCUMENTS = (
+    "group_by chunk is not available on a search group, which always ranks documents"
+)
+
+
+class SearchGrouping(StrEnum):
+    """What a vector or text ranking is ordered by (ADR-0110)."""
+
+    # Every document's best chunk, then every document's second.
+    DOCUMENT = "document"
+    # The store's own order, in which one document can take every place.
+    CHUNK = "chunk"
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class SearchRequest:
@@ -146,6 +169,8 @@ class SearchRequest:
     filters: tuple[SearchFilter, ...] = ()
     fields: tuple[str, ...] = ()
     consistency: str = "strong"
+    max_chunks_per_document: int | None = None
+    group_by: SearchGrouping = SearchGrouping.DOCUMENT
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model:
@@ -189,13 +214,27 @@ class SearchRequest:
         object.__setattr__(self, "fields", fields)
         if not isinstance(self.consistency, str) or not self.consistency:
             raise ValueError("search consistency must not be empty")
+        if self.max_chunks_per_document is not None and (
+            isinstance(self.max_chunks_per_document, bool)
+            or self.max_chunks_per_document < 1
+        ):
+            raise ValueError("search max_chunks_per_document must be at least 1")
+        try:
+            grouping = SearchGrouping(self.group_by)
+        except ValueError:
+            raise ValueError("search group_by is invalid") from None
+        object.__setattr__(self, "group_by", grouping)
+        if grouping == SearchGrouping.CHUNK and mode == SearchMode.HYBRID:
+            raise ValueError(HYBRID_RANKS_DOCUMENTS)
 
     def __repr__(self) -> str:
         return (
             f"SearchRequest(model={self.model!r}, mode={self.mode.value!r}, "
             f"limit={self.limit!r}, candidate_limit={self.candidate_limit!r}, "
             f"filters={self.filters!r}, fields={self.fields!r}, "
-            f"consistency={self.consistency!r}, query=<redacted>, vector=<redacted>)"
+            f"consistency={self.consistency!r}, "
+            f"max_chunks_per_document={self.max_chunks_per_document!r}, "
+            f"group_by={self.group_by.value!r}, query=<redacted>, vector=<redacted>)"
         )
 
 
@@ -249,6 +288,10 @@ class SearchResult:
     display: Mapping[str, Any]
     contributing_ranks: Mapping[str, int]
     provenance: SearchProvenance
+    # How many more chunks of this document were among the candidates and are
+    # not in the results: a floor, since deeper ones were never fetched. None
+    # when the hit has no document id.
+    more_chunks_matched: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "text", _frozen_mapping(self.text))
@@ -272,6 +315,7 @@ class SearchResult:
             "display": json_value(self.display),
             "contributing_ranks": dict(self.contributing_ranks),
             "provenance": self.provenance.to_dict(),
+            "more_chunks_matched": self.more_chunks_matched,
         }
 
 
@@ -290,6 +334,9 @@ class SearchOutcome:
     degraded: bool
     safe_error_code: str | None
     member_generations: Mapping[str, str] = dataclass_field(default_factory=dict)
+    # The candidates `more_chunks_matched` counts. A service that checks each
+    # row against its caller has to check these too before it states a count.
+    held_back: tuple[SearchResult, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -853,6 +900,8 @@ def _search_group(
     """Query the manifest's members under their own simultaneously held pins."""
     if not members:
         raise SearchError("The search group has no members; recompile the project")
+    if request.group_by == SearchGrouping.CHUNK:
+        raise SearchError(GROUPS_RANK_DOCUMENTS)
     context = session.resolve(timings)
     resolved = context.profile
     if resolved.retrieval is None:
@@ -954,12 +1003,11 @@ def _search_group(
                     (outcome.safe_error_code for outcome in outcomes.values()
                      if outcome.safe_error_code is not None), None
                 )
+                results, held_back = _group_page(outcomes, request)
                 return SearchOutcome(
-                    _fuse_group_results(
-                        {name: outcome.results for name, outcome in outcomes.items()},
-                        limit=request.limit,
-                    ), degraded, error_code,
+                    results, degraded, error_code,
                     {members[index].model: leases[index].pinned_generation for index in selected},
+                    held_back,
                 )
     except (AdapterError, RetrievalError) as error:
         raise SearchError(str(error)) from None
@@ -982,12 +1030,22 @@ def _member_outcome(
 ) -> SearchOutcome:
     """One group member's ranking, deep enough to hold `request.limit` documents.
 
-    Hybrid already returns a document-interleaved list, so it is queried once.
-    Otherwise the member is asked again, wider, until it holds `limit` distinct
+    The group's own page is capped per document, so a member's is not. Hybrid
+    already returns a document-interleaved list, so it is queried once.
+    Otherwise the member is asked in its store's order, which is what the
+    fusion ranks a document's chunks by, and asked again, wider, until it holds `limit` distinct
     documents, returned fewer rows than asked (nothing more matches), or the
     request ceiling is reached."""
     wanted = request.limit
-    current = request
+    current = replace(
+        request,
+        max_chunks_per_document=None,
+        group_by=(
+            SearchGrouping.DOCUMENT
+            if request.mode == SearchMode.HYBRID
+            else SearchGrouping.CHUNK
+        ),
+    )
     while True:
         outcome = _search(
             session, current, policy_filters=policy_filters, timings=timings,
@@ -1037,6 +1095,12 @@ def _search(
     if request.mode.value not in search_config.query.modes:
         raise SearchError(
             f"Search index '{model.name}' does not allow {request.mode.value} queries"
+        )
+    if request.max_chunks_per_document is not None and search_config.document_id_field is None:
+        raise SearchError(
+            f"Search index '{model.name}' declares no document_id_field, so "
+            "max_chunks_per_document has no documents to count by; leave it out, or "
+            "declare the field and republish"
         )
     # Querying: ANN latency depends on the index staying resident, which is
     # what the session's held-open store actually delivers (issue #523).
@@ -1225,8 +1289,8 @@ def _search(
         )
         or "no phases recorded",
     )
-    return SearchOutcome(
-        results=tuple(
+    results, held_back = _page_of_results(
+        [
             _to_result(
                 model,
                 item,
@@ -1234,10 +1298,52 @@ def _search(
                 included_fields=included_fields,
                 provenance=provenance,
             )
-            for rank, item in enumerate(ranked[: request.limit], 1)
-        ),
+            for rank, item in enumerate(ranked, 1)
+        ],
+        (),
+        request,
+    )
+    return SearchOutcome(
+        results=results,
         degraded=lease.status == STATUS_DEGRADED,
         safe_error_code=lease.safe_error_code,
+        held_back=held_back,
+    )
+
+
+def _page_of_results(
+    ranked: Sequence[SearchResult],
+    deeper: Sequence[SearchResult],
+    request: SearchRequest,
+) -> tuple[tuple[SearchResult, ...], tuple[SearchResult, ...]]:
+    """The hits to return, saying what each one's document held back, and that.
+
+    `deeper` is candidates that may be counted and never returned."""
+
+    def key(result: SearchResult) -> tuple[str, str]:
+        return document_key(result.document_id, result.record_id)
+
+    page, held_back = page_by_document(
+        ranked,
+        key,
+        limit=request.limit,
+        max_chunks_per_document=request.max_chunks_per_document,
+    )
+    shown = {key(result) for result in page}
+    held_back.extend(result for result in deeper if key(result) in shown)
+    more = Counter(key(result) for result in held_back)
+    return (
+        tuple(
+            replace(
+                result,
+                rank=rank,
+                more_chunks_matched=(
+                    None if result.document_id is None else more[key(result)]
+                ),
+            )
+            for rank, result in enumerate(page, 1)
+        ),
+        tuple(held_back),
     )
 
 
@@ -1625,15 +1731,19 @@ def _execute_query(
             else _rrf(by_field)
         )
 
-    if request.mode == SearchMode.VECTOR:
-        return vector_rows
-    if request.mode == SearchMode.TEXT:
-        return text_rows
+    document_id_field = search_config.document_id_field
+    if request.mode != SearchMode.HYBRID:
+        ranked = vector_rows if request.mode == SearchMode.VECTOR else text_rows
+        if document_id_field is None or request.group_by == SearchGrouping.CHUNK:
+            return ranked
+        return interleave_documents(
+            ranked, lambda row: document_key(row.values.get(document_id_field), row.record_id)
+        )
     with timings.phase("fuse"):
         legs = {"vector": vector_rows, "text": text_rows}
-        if search_config.document_id_field is None:
+        if document_id_field is None:
             return _rrf(legs)
-        return _rrf_by_document(legs, document_id_field=search_config.document_id_field)
+        return _rrf_by_document(legs, document_id_field=document_id_field)
 
 
 def _visible_rows(
@@ -1783,18 +1893,14 @@ def _rrf_by_document(
     if not chunks:
         return []
 
-    def document_key(values: Mapping[str, Any], record_id: str) -> tuple[str, str]:
-        # Tagged so a record id can never collide with a document id.
-        document_id = values.get(document_id_field)
-        if isinstance(document_id, str) and document_id:
-            return ("document", document_id)
-        return ("record", record_id)
+    def key_of(row: _ScoredRow) -> tuple[str, str]:
+        return document_key(row.values.get(document_id_field), row.record_id)
 
     scores: dict[tuple[str, str], float] = {}
     for name in sorted(ranked):
         seen: set[tuple[str, str]] = set()
         for row in ranked[name]:
-            key = document_key(row.values, row.record_id)
+            key = key_of(row)
             if key in seen:
                 continue
             seen.add(key)
@@ -1803,16 +1909,34 @@ def _rrf_by_document(
 
     members: dict[tuple[str, str], list[_ScoredRow]] = {}
     for row in chunks:
-        members.setdefault(document_key(row.values, row.record_id), []).append(row)
+        members.setdefault(key_of(row), []).append(row)
     documents = sorted(members, key=lambda key: (-scores[key], key[1], key[0]))
-    interleaved: list[_ScoredRow] = []
-    for depth in range(max(len(rows) for rows in members.values())):
-        interleaved.extend(
-            replace(members[key][depth], score=scores[key] / maximum)
+    return take_turns(
+        [
+            [replace(row, score=scores[key] / maximum) for row in members[key]]
             for key in documents
-            if depth < len(members[key])
-        )
-    return interleaved
+        ]
+    )
+
+
+def _group_page(
+    outcomes: Mapping[str, SearchOutcome], request: SearchRequest
+) -> tuple[tuple[SearchResult, ...], tuple[SearchResult, ...]]:
+    """The group's hits, and the members' candidates left off that page.
+
+    A member counts only the documents it returned, so a document that another
+    member put on the page can have more candidates here than are counted.
+    """
+    ranked = {name: outcome.results for name, outcome in outcomes.items()}
+    fused = _fuse_group_results(ranked, limit=sum(map(len, ranked.values())))
+    seen = {result.record_id for result in fused}
+    deeper: list[SearchResult] = []
+    for outcome in outcomes.values():
+        for result in outcome.held_back:
+            if result.record_id not in seen:
+                seen.add(result.record_id)
+                deeper.append(result)
+    return _page_of_results(fused, deeper, request)
 
 
 def _fuse_group_results(

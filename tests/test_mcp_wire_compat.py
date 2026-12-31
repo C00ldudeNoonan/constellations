@@ -100,6 +100,8 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "detail": "lean",
             "scope": "personal",
             "group_model": None,
+            "max_chunks_per_document": None,
+            "group_by": "document",
             "schema_version": "mcp_context/v2",
         },
         "required": ["model", "query"],
@@ -788,7 +790,7 @@ def test_search_context_response(client: WireClient) -> None:
         "rank", "score", "document_id", "document_version_id", "context_id", "chunk_id",
         "snippet", "snippet_truncated", "source_version", "entities", "interval",
         "freshness", "citation", "lineage", "attributes", "matched_terms",
-        "served_model", "served_generation", "scope", "scope_rank",
+        "served_model", "served_generation", "scope", "scope_rank", "more_chunks_matched",
     }  # fmt: skip
     # This server reads no group, so it says nothing about scopes (ADR-0082).
     assert (hit["scope"], hit["scope_rank"], body["scopes"]) == (None, None, [])

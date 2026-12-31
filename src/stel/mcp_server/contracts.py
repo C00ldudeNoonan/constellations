@@ -270,6 +270,7 @@ class ListContextModelsResponse(BaseModel):
 
 
 type SearchDetail = Literal["lean", "full"]
+type SearchGroupBy = Literal["document", "chunk"]
 
 
 class SearchContextRequest(BaseModel):
@@ -304,6 +305,11 @@ class SearchContextRequest(BaseModel):
     # never sent to a group server: see `upstream.NEVER_SENT`.
     scope: ContextScope = "personal"
     group_model: str | None = Field(default=None, min_length=1, max_length=128)
+    # The most results one document may take, and what a text or vector ranking
+    # is ordered by (ADR-0110). Sent to a group server only when the caller set
+    # them: see `upstream.LATER_ARGUMENTS`.
+    max_chunks_per_document: int | None = Field(default=None, ge=1, le=100)
+    group_by: SearchGroupBy = "document"
 
 
 class ContextEntity(BaseModel):
@@ -413,6 +419,11 @@ class SearchContextResult(BaseModel):
     # Position in its own scope's list, on a merged search only; `rank` is then
     # the position in the merged one.
     scope_rank: int | None = None
+    # At least this many more chunks of the document were among the candidates,
+    # are readable by this caller and satisfy the entity scope, and are not in
+    # `results`. Null when nobody counted: the index declares no document id,
+    # or an older group server answered.
+    more_chunks_matched: int | None = None
 
 
 class SearchContextResponse(BaseModel):

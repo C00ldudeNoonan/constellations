@@ -114,6 +114,7 @@ history (issue #311).
 | [0106](0106-a-withdrawn-share-is-left-out-of-every-read-until-the-revoke-ends.md) | From the moment a withdrawal is accepted, every search and MCP read leaves out the share and any summary built from it, from a list at most 5 seconds old; if the list cannot be read, the project's reads are refused | accepted |
 | [0107](0107-a-rule-matches-a-sessions-recorded-facts-and-the-sender-states-only-what-is-asked.md) | A sharing rule matches the repositories and workflows of the whole session, an `allow` only when it names all of them; the sender's file states only the facts the group's rules ask for, and the group cannot check them | accepted |
 | [0108](0108-a-groups-session-map-is-two-models-served-through-get-entity-neighbors.md) | A group's session map is two models in its project, walked with the MCP server's `get_entity_neighbors`; it joins sessions only by the records they used, and an edge needs the reader's grants on the share and on the record | accepted |
+| [0110](0110-text-and-vector-searches-take-turns-between-documents-by-default.md) | A text or vector search shows every document's best chunk before any document's second, as hybrid does; `max_chunks_per_document` caps one document, `group_by: chunk` gives the old order back, and `more_chunks_matched` counts only chunks the caller may read | proposed; extends 0036 |
 
 ## When to write one
 

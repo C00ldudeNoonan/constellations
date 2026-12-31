@@ -1374,6 +1374,198 @@ def test_a_scoped_request_retrieves_a_pool_deeper_than_its_limit() -> None:
     assert search.request.limit > 1
 
 
+class _RankedSearch(FakeSearch):
+    """Returns `hits`, best first, with `held_back` beside them as `search()` does."""
+
+    def __init__(
+        self, hits: Sequence[SearchResult], held_back: Sequence[SearchResult] = ()
+    ) -> None:
+        super().__init__()
+        self.hits, self.held_back = tuple(hits), tuple(held_back)
+
+    def execute(
+        self,
+        request: SearchRequest,
+        *,
+        policy_filters: Sequence[SearchFilter],
+        timings: PhaseTimings | None = None,
+    ) -> SearchOutcome:
+        self.request = request
+        return SearchOutcome(self.hits[: request.limit], False, None, held_back=self.held_back)
+
+
+def _numbered_chunks(
+    *tenants: str, document_id: str = DOC_ALLOWED, version_id: str = VERSION_ALLOWED,
+    first: int = 0,
+) -> tuple[tuple[Mapping[str, Any], ...], tuple[SearchResult, ...]]:
+    """One document's chunks, a tenant each, as warehouse rows and as hits."""
+    ids = [f"{0xABC000 + first + number:032x}" for number in range(len(tenants))]
+    rows = tuple(
+        _chunk(
+            document_id, version_id, chunk_id, chunk_id, index=index, tenant=tenant, text="text"
+        )
+        for index, (chunk_id, tenant) in enumerate(zip(ids, tenants, strict=True))
+    )
+    hits = tuple(
+        _hit(chunk_id, document_id, chunk_id, rank=rank) for rank, chunk_id in enumerate(ids, 1)
+    )
+    return rows, hits
+
+
+def test_more_chunks_matched_counts_only_what_the_caller_may_read() -> None:
+    """Five more matched; two of them belong to another tenant, and one is in
+    the index and no longer in the warehouse (#1156)."""
+    rows, hits = _numbered_chunks(
+        "research", "research", "restricted", "research", "restricted", "research"
+    )
+    repository = FakeRepository(_fixture_rows() | {"document_chunks": rows[:-1]})
+    service, _ = _service(
+        repository=repository, search=_RankedSearch(hits[:1], held_back=hits[1:])
+    )
+    request = SearchContextRequest(model="context_search", query="q", mode="text", limit=1)
+    try:
+        response = service.search_context(request)
+    finally:
+        service.close()
+
+    assert response.error is None
+    assert [(hit.chunk_id, hit.more_chunks_matched) for hit in response.results] == [
+        (hits[0].chunk_id, 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [ContextServerSettings(max_candidates=2), ContextServerSettings(max_scan_rows=2)],
+)
+def test_counting_reads_no_more_than_the_servers_ceilings(
+    settings: ContextServerSettings,
+) -> None:
+    """A lower count, and not the scan-limit error a search never had before."""
+    rows, hits = _numbered_chunks(*["research"] * 5)
+    service, _ = _service(
+        repository=FakeRepository(_fixture_rows() | {"document_chunks": rows}),
+        search=_RankedSearch(hits[:1], held_back=hits[1:]),
+        settings=settings,
+    )
+    try:
+        response = service.search_context(
+            SearchContextRequest(model="context_search", query="q", limit=1)
+        )
+    finally:
+        service.close()
+
+    assert response.error is None
+    assert response.results[0].more_chunks_matched == 1
+
+
+def _two_scoped_documents() -> tuple[ContextService, tuple[str, ...]]:
+    """Ranked a1 a2 a3 b1, where the scope leaves out a1."""
+    other, other_version = "e" * 32, "f" * 32
+    rows_a, hits_a = _numbered_chunks(*["research"] * 3)
+    rows_b, hits_b = _numbered_chunks(
+        "research", document_id=other, version_id=other_version, first=8
+    )
+    ids = tuple(hit.record_id for hit in (*hits_a, *hits_b))
+    fixture = _fixture_rows()
+    rows = fixture | {
+        "document_registry": (
+            *fixture["document_registry"],
+            _registry(other, other_version, tenant="research", source_version="v1"),
+        ),
+        "document_chunks": (*rows_a, *rows_b),
+        "context_entity_links": tuple(
+            _declared_link(context_id, "institutions", "Central bank") for context_id in ids[1:]
+        ),
+    }
+    hits = [replace(hit, rank=rank) for rank, hit in enumerate((*hits_a, *hits_b), 1)]
+    service, _ = _service(
+        repository=FakeRepository(rows),
+        search=_RankedSearch(hits),
+        vocabularies=_scope_vocabularies(),
+    )
+    return service, ids
+
+
+def test_a_scoped_search_takes_turns_and_caps_after_the_scope() -> None:
+    """The scope left out the first document's best chunk, so its second one
+    leads, and the chunk that was left out is not counted (#1156)."""
+    service, (_, a2, a3, b1) = _two_scoped_documents()
+
+    def found(**fields: Any) -> list[tuple[str, int, int | None]]:
+        request = SearchContextRequest(
+            model="context_search",
+            query="rates",
+            mode="text",
+            entity_scope=EntityScope(term="Central bank"),
+        )
+        response = service.search_context(request.model_copy(update=fields))
+        assert response.error is None
+        return [(hit.context_id, hit.rank, hit.more_chunks_matched) for hit in response.results]
+
+    try:
+        assert found() == [(a2, 1, 0), (b1, 2, 0), (a3, 3, 0)]
+        assert found(max_chunks_per_document=1) == [(a2, 1, 1), (b1, 2, 0)]
+        # Not capped by the search: its best chunk may be one the scope leaves out.
+        asked = cast(FakeSearch, service._search).request
+        assert asked is not None and asked.max_chunks_per_document is None
+        assert found(group_by="chunk") == [(a2, 2, 0), (a3, 3, 0), (b1, 4, 0)]
+        # Hybrid's order is its documents' fused scores, and stays.
+        assert found(mode="hybrid") == [(a2, 2, 0), (a3, 3, 0), (b1, 4, 0)]
+    finally:
+        service.close()
+
+
+def test_grouping_arguments_reach_the_search_and_a_hybrid_chunk_order_is_refused() -> None:
+    service, search = _service()
+    try:
+        service.search_context(
+            SearchContextRequest(
+                model="context_search", query="q", mode="text",
+                max_chunks_per_document=3, group_by="chunk",
+            )
+        )
+        assert search.request is not None
+        assert search.request.max_chunks_per_document == 3
+        assert search.request.group_by == "chunk"
+        search.request = None
+        refused = service.search_context(
+            SearchContextRequest(model="context_search", query="q", group_by="chunk")
+        )
+    finally:
+        service.close()
+
+    assert refused.error is not None
+    assert refused.error.code is MCPErrorCode.INVALID_REQUEST
+    assert "hybrid search always ranks documents" in refused.error.message
+    assert search.request is None
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_an_index_without_document_ids_has_no_count_and_refuses_a_scoped_cap(
+    scoped: bool,
+) -> None:
+    hit = replace(_hit(CONTEXT_ALLOWED_1, DOC_ALLOWED, CHUNK_ALLOWED_1, rank=1), document_id=None)
+    service, _ = _service(
+        repository=FakeRepository(_scope_rows()),
+        search=_RankedSearch([hit]),
+        vocabularies=_scope_vocabularies(),
+    )
+    scope = EntityScope(entity_class="institution") if scoped else None
+    request = SearchContextRequest(
+        model="context_search", query="q", mode="text", entity_scope=scope
+    )
+    try:
+        plain = service.search_context(request)
+        capped = service.search_context(request.model_copy(update={"max_chunks_per_document": 1}))
+    finally:
+        service.close()
+
+    assert [item.more_chunks_matched for item in plain.results] == [None]
+    if scoped:  # unscoped, `search()` itself refuses it
+        assert capped.error is not None and "no document_id_field" in capped.error.message
+
+
 def test_a_caller_can_deepen_the_scoped_pool_with_candidate_limit() -> None:
     """The documented lever has to actually move the pool (#668 review).
 
@@ -3299,7 +3491,7 @@ def test_group_catalog_lists_one_resource_and_keeps_members_addressable() -> Non
     fixture = _fixture_rows()
     served = service._search_result(
         groups[0], hit, fixture["document_chunks"][0], fixture["document_registry"][0], {},
-        matched_terms=(), detail="full",
+        matched_terms=(), detail="full", more_chunks_matched=None,
     )
     assert served.lineage is not None
     assert served.lineage.resources == ("search_index.context_demo.new",)

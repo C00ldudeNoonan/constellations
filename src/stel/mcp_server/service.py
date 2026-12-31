@@ -4,10 +4,10 @@ import base64
 import contextvars
 import json
 import logging
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -38,14 +38,18 @@ from ..config.sharing import (
     load_sharing_policy,
     sharing_policy_document,
 )
+from ..document_order import document_key, interleave_documents, page_by_document
 from ..retrieval.servability import (
     DEFAULT_CONTEXT_TIMEOUT_SECONDS,
     MAX_CONTEXT_TIMEOUT_SECONDS,
 )
 from ..search import (
+    GROUPS_RANK_DOCUMENTS,
+    HYBRID_RANKS_DOCUMENTS,
     SearchError,
     SearchFilter,
     SearchFilterOperator,
+    SearchGrouping,
     SearchMode,
     SearchOutcome,
     SearchRequest,
@@ -1687,6 +1691,15 @@ class ContextService:
                     "candidates are fetched before fusion, not how many results "
                     "are returned",
                 )
+        if request.group_by == "chunk":
+            if request.mode == "hybrid":
+                raise ContextServiceError(
+                    MCPErrorCode.INVALID_REQUEST, HYBRID_RANKS_DOCUMENTS
+                )
+            if resource.group_members:
+                raise ContextServiceError(
+                    MCPErrorCode.INVALID_REQUEST, GROUPS_RANK_DOCUMENTS
+                )
         if request.mode not in resource.modes:
             raise ContextServiceError(
                 MCPErrorCode.CAPABILITY_UNAVAILABLE,
@@ -1713,6 +1726,15 @@ class ContextService:
             if scope is not None
             else request.limit
         )
+        # What the scope leaves out can be a document's best chunk, so one is put
+        # in order and capped after scoping too. Hybrid and a search group come
+        # back in the order of their documents' fused scores, and keep it.
+        order_after_scope = (
+            scope is not None
+            and request.mode != "hybrid"
+            and request.group_by == "document"
+            and not resource.group_members
+        )
         outcome = self._search.execute(
             SearchRequest(
                 model=resource.name,
@@ -1725,13 +1747,33 @@ class ContextService:
                     else request.candidate_limit
                 ),
                 filters=filters,
+                max_chunks_per_document=(
+                    None if scope is not None else request.max_chunks_per_document
+                ),
+                group_by=SearchGrouping(
+                    "chunk" if order_after_scope else request.group_by
+                ),
             ),
             policy_filters=authorized.policy_filters,
             timings=timings,
         )
         hits = outcome.results
+        if (
+            scope is not None
+            and request.max_chunks_per_document is not None
+            and hits
+            and all(hit.document_id is None for hit in hits)
+        ):
+            raise ContextServiceError(
+                MCPErrorCode.CAPABILITY_UNAVAILABLE,
+                "The context model declares no document_id_field, so "
+                "max_chunks_per_document has no documents to count by; leave it out",
+            )
+        held_back = () if scope is not None else self._to_count(outcome)
+        # Read with the hits: a count of chunks this caller may not see would
+        # say that they exist.
         chunk_rows = self._chunks_for_hits(
-            resource, hits, identity=authorized.warehouse_identity
+            resource, (*hits, *held_back), identity=authorized.warehouse_identity
         )
         registry_rows = self._registry_by_versions(
             resource,
@@ -1743,20 +1785,27 @@ class ContextService:
             identity=authorized.warehouse_identity,
             max_rows=self._settings.max_scan_rows,
         )
-        readable: list[tuple[SearchResult, Mapping[str, Any], Mapping[str, Any]]] = []
-        for hit in hits:
-            row = chunk_rows.get(self._hit_key(resource, hit))
-            if row is None:
-                continue
-            registry = registry_rows.get(str(row.get("document_version_id", "")))
-            if registry is None or not self._can_read_pair(
-                resource,
-                authorized.principal,
-                registry,
-                row,
-            ):
-                continue
-            readable.append((hit, row, registry))
+
+        def readable_of(
+            found: Sequence[SearchResult],
+        ) -> list[tuple[SearchResult, Mapping[str, Any], Mapping[str, Any]]]:
+            allowed: list[tuple[SearchResult, Mapping[str, Any], Mapping[str, Any]]] = []
+            for hit in found:
+                row = chunk_rows.get(self._hit_key(resource, hit))
+                if row is None:
+                    continue
+                registry = registry_rows.get(str(row.get("document_version_id", "")))
+                if registry is None or not self._can_read_pair(
+                    resource,
+                    authorized.principal,
+                    registry,
+                    row,
+                ):
+                    continue
+                allowed.append((hit, row, registry))
+            return allowed
+
+        readable = readable_of(hits)
         links, link_keys = self._entity_links_and_keys(
             resource,
             {str(row["context_id"]) for _, row, _ in readable},
@@ -1782,6 +1831,26 @@ class ContextService:
                     scoped.append((hit, row, registry))
             excluded = len(readable) - len(scoped)
             readable = scoped
+
+        def document_of(
+            item: tuple[SearchResult, Mapping[str, Any], Mapping[str, Any]],
+        ) -> tuple[str, str]:
+            return document_key(item[0].document_id, item[0].record_id)
+
+        if order_after_scope:
+            readable = [
+                (replace(hit, rank=rank), row, registry)
+                for rank, (hit, row, registry) in enumerate(
+                    interleave_documents(readable, document_of), start=1
+                )
+            ]
+        page, left_out = page_by_document(
+            readable,
+            document_of,
+            limit=request.limit,
+            max_chunks_per_document=request.max_chunks_per_document,
+        )
+        more = Counter(document_of(item) for item in (*left_out, *readable_of(held_back)))
         results = tuple(
             self._search_result(
                 resource,
@@ -1791,8 +1860,11 @@ class ContextService:
                 links,
                 matched_terms=matches.get(str(row["context_id"]), ()),
                 detail=request.detail,
+                more_chunks_matched=(
+                    None if hit.document_id is None else more[document_of((hit, row, registry))]
+                ),
             )
-            for hit, row, registry in readable[: request.limit]
+            for hit, row, registry in page
         )
         if pending_log is not None:
             pending_log.append(
@@ -1831,6 +1903,12 @@ class ContextService:
                 )
             ),
         )
+
+    def _to_count(self, outcome: SearchOutcome) -> tuple[SearchResult, ...]:
+        """The candidates to check for `more_chunks_matched`, within the ceilings
+        on what one search may read. Leaving some out only lowers the count."""
+        ceiling = min(self._settings.max_candidates, self._settings.max_scan_rows)
+        return outcome.held_back[: max(0, ceiling - len(outcome.results))]
 
     def _query_log_row(
         self,
@@ -2753,6 +2831,7 @@ class ContextService:
         *,
         matched_terms: tuple[MatchedTerm, ...],
         detail: SearchDetail,
+        more_chunks_matched: int | None,
     ) -> SearchContextResult:
         snippet, truncated = _truncate_text(
             _required_string(row, "text"),
@@ -2801,6 +2880,7 @@ class ContextService:
             # second read and cannot disagree with what the model declares.
             attributes=json_value(hit.metadata),
             matched_terms=matched_terms,
+            more_chunks_matched=more_chunks_matched,
             served_model=hit.provenance.model,
             served_generation=hit.provenance.generation,
         )

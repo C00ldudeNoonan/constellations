@@ -5084,6 +5084,35 @@ recall@5 was 0.56, below text alone at 0.62; fusing documents raises it to
 0.62 and nDCG@5 from 0.57 to 0.61. ADR-0036 records the measurement and the
 alternatives.
 
+### Text and vector searches also take turns between documents
+
+A `text` or `vector` search has one ranking and nothing to fuse. When the index
+declares a `document_id_field`, its results are interleaved the same way: every
+document's best chunk, in the order the index ranked them, then every document's
+second chunk. Each chunk keeps the `score`, `raw_score` and `contributing_ranks`
+of the index's own ranking, so order by `rank` here too. It asks the index for
+the same `candidate_limit` chunks as before.
+
+```bash
+stel search --model chunk_search --query "inflation" --mode text \
+  --max-chunks-per-document 1
+stel search --model chunk_search --query "inflation" --mode text --group-by chunk
+```
+
+- `--max-chunks-per-document N` caps one document's results, in every mode. The
+  page can then be shorter than `--limit`; raise `--candidate-limit` to reach
+  more documents. An index with `document_id_field: null` refuses it.
+- `--group-by chunk` keeps the index's own order, which was the only one before
+  issue #1156. Hybrid refuses it.
+- `more_chunks_matched`, in `--output json`, is how many more chunks of the
+  hit's document were among the candidates and are not in the results. There may
+  be more of them in the index. It is null without a `document_id_field`.
+
+A [search group](#score-a-group-and-compare-it-with-one-index) already returned its results this way and is
+unchanged. **A `stel eval` baseline at `granularity: record` in `text` or
+`vector` mode can move** on upgrade, so record a new one; at `granularity:
+document`, documents keep their order and it does not. ADR-0110 has the reasons.
+
 ### Where a query's time goes
 
 `-v` reports the query's wall clock by phase on stderr, so it composes with

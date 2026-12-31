@@ -160,6 +160,8 @@ def create_mcp_server(
         detail: Literal["lean", "full"] = "lean",
         scope: Literal["personal", "group"] = "personal",
         group_model: str | None = None,
+        max_chunks_per_document: int | None = None,
+        group_by: Literal["document", "chunk"] = "document",
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
     ) -> SearchContextResponse:
         """Search an available context model with caller-derived authorization.
@@ -167,6 +169,14 @@ def create_mcp_server(
         `candidate_limit` is how many candidates each retrieval mode fetches
         before fusion, not how many results come back — that stays `limit`.
         Unset, it scales with `limit`.
+
+        Results give every document's best chunk before any document's second.
+        `max_chunks_per_document` caps how many one document may take; 1 is one
+        result per document, and a page can then be shorter than `limit`.
+        `more_chunks_matched` on a hit says at least how many more chunks of its
+        document matched and were left out: read them with `get_document`.
+        `group_by: "chunk"` turns the alternation off for a `text` or `vector`
+        search, so the best chunks come first whatever document they are in.
 
         `filters` use the operators advertised by `list_context_models`.
         An `array[string]` field accepts only `array_contains_any`, with a
@@ -221,6 +231,8 @@ def create_mcp_server(
                     detail=detail,
                     scope=scope,
                     group_model=group_model,
+                    max_chunks_per_document=max_chunks_per_document,
+                    group_by=group_by,
                 ),
                 caller=_caller_info(ctx, transport),
             )

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`dagster-stel` and `prefect-stel` can run `stel revoke`** (#1113, #1126, theme ALE-1142; ADR-0096), with `build_stel_revoke_job` and `revoke_stel`. They pass no list and no age, because stel knows what is due. They wait for the same limit as the builds, and refresh the declared downstreams of what was deleted. Both need `target` on the `StelProject`.
+
 - **Overlapping runs on MotherDuck can leave old rows that later runs skip** (#920, ALE-949; ADR-0074). This was suspected and has now been seen on the live service. stel does not prevent it, so run one writer at a time for each `md:` database. The MotherDuck section of the reference says what can go wrong and how to rebuild a model. New live tests cover two overlapping runs.
 
 - `stel suggest opportunities` proposes sources and processing from searches that found nothing (#1129, ALE-1164, theme ALE-1142; ADR-0105). It reads the MCP query log, needs no model, and drafts a ranked `opportunity_report/v1` file: each proposal has its counts, at least two explanations, alternatives including doing nothing, and a review date. It changes nothing and files nothing. A question appears only when at least 3 different people had it come back empty, and the report never says whether anything was left out; in a personal project, or with `--personal`, it shows your own signals and is marked personal. Query text is left out unless you pass `--include-query-text` with `--output`, and is never printed. Signals from shared sessions are not read yet. See [Suggesting context improvements](docs/reference.md#searches-that-found-nothing).

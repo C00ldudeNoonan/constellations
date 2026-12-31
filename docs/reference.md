@@ -8945,7 +8945,8 @@ stel revoke --target prod
 Accepting a withdrawal records it in `stel_share_revocations` and removes the
 landed row. `stel revoke` deletes the rest. stel knows what is due, so it takes no
 list, and with nothing due it exits 0 and builds nothing. You can run it on a
-schedule. For each share taken back it:
+schedule, from [Dagster](orchestration-dagster.md#delete-what-people-took-back) or
+[Prefect](orchestration-prefect.md#delete-what-people-took-back) too. For each share taken back it:
 
 1. checks that the record and the row belong to the same owner;
 2. builds every model that is built from `stel_shares`, with its tests. Rows and

@@ -34,7 +34,15 @@ from prefect.settings import (
     temporary_settings,
 )
 from prefect.variables import Variable
-from prefect_stel import StelBuildConfig, StelBuildError, StelProject, StelRefreshError, build_stel
+from prefect_stel import (
+    StelBuildConfig,
+    StelBuildError,
+    StelProject,
+    StelRefreshError,
+    StelRevokeError,
+    build_stel,
+    revoke_stel,
+)
 from prefect_stel import build as build_module
 from prefect_stel.memory import variable_name
 from stel_conformance import recordings
@@ -394,3 +402,86 @@ def test_a_deployment_is_waited_for_and_recorded_only_when_it_succeeded(
 
     # Delivered, so nothing is started: no worker is there to run it.
     assert _in_a_flow(lambda: build_stel(project, refresh=refresh)).is_completed()
+
+
+@pytest.fixture
+def revoking(tmp_path: Path) -> tuple[World, PrefectSession]:
+    world = World(tmp_path, "revoked", real=None)
+    return world, PrefectSession(dataclasses.replace(world.scenario, target="dev"))
+
+
+def test_a_revoke_without_a_target_is_refused_before_stel_starts(
+    world: World, project: StelProject
+) -> None:
+    """Otherwise a project that lets the profile choose would fail every night."""
+    state = _in_a_flow(lambda: revoke_stel(project, refresh={}))
+
+    with pytest.raises(ValueError, match="target"):
+        state.result()
+    assert world.calls() == []
+
+
+def test_a_revoke_is_tried_again_only_when_stel_is_busy(
+    revoking: tuple[World, PrefectSession],
+) -> None:
+    world, session = revoking
+    revoke = world.recorded("revoke_again")
+    busy = revoke.changed()
+    held = recordings.load("held")["busy"].payload["metadata"]
+    busy["metadata"] |= {"outcome": "busy", "error": held["error"]}
+    world.reply(busy, 1)
+    world.reply(revoke.payload, 0)
+
+    assert session.revoke().state == "success"
+    assert len(world.calls()) == 2
+
+
+def test_an_unfinished_revoke_fails_once_with_what_to_do(
+    revoking: tuple[World, PrefectSession],
+) -> None:
+    """Somebody's text is still readable: the run must not pass, or be repeated."""
+    world, session = revoking
+    payload = world.recorded("revoke").changed()
+    error = {"code": "revocation_incomplete", "message": "still in: notes", "retryable": False}
+    payload["metadata"] |= {
+        "outcome": "failed", "error": {**error, "action": "Run `stel build --full-refresh`"},
+    }  # fmt: skip
+    world.reply(payload, 1)
+
+    unfinished = session.revoke()
+
+    assert unfinished.state == "failed"
+    assert "still in: notes" in unfinished.log
+    assert "stel build --full-refresh" in unfinished.log
+    assert len(world.calls()) == 1
+    # The share's id names what a person took back, and Prefect keeps its events.
+    assert payload["revocations"][0]["share_id"] not in unfinished.metadata
+
+
+def test_a_killed_revoke_says_it_is_still_due(revoking: tuple[World, PrefectSession]) -> None:
+    world, session = revoking
+    world.reply(world.recorded("revoke").payload, 137, behavior="cut")
+
+    state = _in_a_flow(lambda: revoke_stel(StelProject(**session.settings), refresh={}))
+
+    with pytest.raises(StelRevokeError, match="stays due"):
+        state.result()
+
+
+def test_a_revoke_waits_for_the_slot_of_the_builds(revoking: tuple[World, PrefectSession]) -> None:
+    world, session = revoking
+    project = StelProject(**session.settings).model_copy(update={"slot_timeout_seconds": 0.5})
+    with get_client(sync_client=True) as client:
+        client.create_global_concurrency_limit(
+            GlobalConcurrencyLimitCreate(name="stel_shop_dev", limit=1)
+        )
+    try:
+        with concurrency("stel_shop_dev"):
+            state = _in_a_flow(lambda: revoke_stel(project, refresh={}))
+    finally:
+        with get_client(sync_client=True) as client:
+            client.delete_global_concurrency_limit_by_name("stel_shop_dev")
+
+    with pytest.raises(StelRevokeError, match="prefect gcl inspect stel_shop_dev"):
+        state.result()
+    assert world.calls() == []

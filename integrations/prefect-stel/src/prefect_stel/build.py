@@ -30,6 +30,7 @@ from .project import StelProject
 from .result import (
     Approvals,
     BuildResult,
+    CommandResult,
     NoResultError,
     Row,
     UnsupportedResultError,
@@ -76,8 +77,12 @@ class StelBuildConfig(BaseModel):
         )
 
 
-class StelBuildError(Exception):
-    """A build that did not succeed, in stel's words."""
+class StelCommandError(Exception):
+    """A stel command that did not succeed, in stel's words."""
+
+
+class StelBuildError(StelCommandError):
+    """A build that did not succeed."""
 
     def __init__(self, message: str, result: BuildResult | None = None) -> None:
         super().__init__(message)
@@ -102,7 +107,7 @@ def build_stel(
     models that did and refreshing what reads only those, and
     `StelRefreshError` when a refresh failed.
     """
-    run = _flow_run()
+    run = flow_run()
     config = config or StelBuildConfig()
     approvals = config.approvals()
     _refuse_an_unattended_approval(run, approvals)
@@ -118,7 +123,7 @@ def build_stel(
     )
     scope = project.scope(graph)
     with contextlib.ExitStack() as stack:
-        _take_the_slot(stack, project, graph)
+        take_the_slot(stack, project, graph, StelBuildError)
         failure: StelBuildError | None = None
         try:
             result = _run_build.with_options(
@@ -144,13 +149,13 @@ def build_stel(
     return result
 
 
-def _flow_run() -> FlowRun:
+def flow_run() -> FlowRun:
     context = FlowRunContext.get()
     if context is None or context.flow_run is None or context.flow is None:
-        raise RuntimeError("Call `build_stel` from inside a Prefect flow.")
+        raise RuntimeError("Call this from inside a Prefect flow.")
     if context.flow.isasync:
         raise RuntimeError(
-            "Call `build_stel` from a synchronous flow: it runs one command and waits for it."
+            "Call this from a synchronous flow: it runs one command and waits for it."
         )
     if threading.current_thread() is not threading.main_thread():
         # Prefect raises a cancellation in the main thread, and only there.
@@ -202,16 +207,21 @@ def _selected(graph: Graph, names: Sequence[str]) -> list[Model]:
     return [model for model in graph.models if not names or model.name in names]
 
 
-def _take_the_slot(stack: contextlib.ExitStack, project: StelProject, graph: Graph) -> None:
+def take_the_slot(
+    stack: contextlib.ExitStack,
+    project: StelProject,
+    graph: Graph,
+    error: type[StelCommandError],
+) -> None:
     """Wait for the project's concurrency limit, where one has been created."""
     limit = project.concurrency_limit(graph)
     try:
         stack.enter_context(concurrency(limit, timeout_seconds=project.slot_timeout_seconds))
     except TimeoutError:
-        raise StelBuildError(
+        raise error(
             f"No slot of the concurrency limit {limit!r} came free in "
             f"{project.slot_timeout_seconds:g} seconds, so stel was not started. If no other "
-            f"build is running, a crashed run may still hold it: `prefect gcl inspect {limit}`."
+            f"run is using it, a crashed run may still hold it: `prefect gcl inspect {limit}`."
         ) from None
 
 
@@ -291,17 +301,22 @@ def _raise_unless_built(result: BuildResult, *, missing: list[str]) -> None:
                 result,
             )
         return
+    raise StelBuildError(ending(result, command="build"), result)
+
+
+def ending(result: CommandResult, *, command: str) -> str:
+    """How a command that did not succeed ended, in stel's words."""
     error = result.error
     code = "" if error is None else error.code
     said = "" if error is None else f"{error.message}\n{error.action}"
-    message = f"stel build ended as {result.outcome} ({code}): {said}"
+    message = f"stel {command} ended as {result.outcome} ({code}): {said}"
     if result.outcome == "busy":
         # A claim nobody holds any more looks the same as a live one.
         message += (
-            "\nIf no other build is running, run `stel writer-claim status` for this project "
-            "and target to see who holds the warehouse."
+            "\nIf no other stel is running on this project and target, run "
+            "`stel writer-claim status` for them to see who holds the warehouse."
         )
-    raise StelBuildError(message, result)
+    return message
 
 
 def _report(project: StelProject, graph: Graph, scope: str, model: Model, row: Row) -> None:

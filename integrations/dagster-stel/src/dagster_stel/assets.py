@@ -10,7 +10,7 @@ is `success`. It asks for a retry only when stel says `busy` or `retryable`
 # No `from __future__ import annotations` here: Dagster reads the config class
 # from the step function's annotation, and cannot resolve it from a string.
 from collections.abc import Iterator, Mapping
-from typing import Any
+from typing import Any, NoReturn
 
 import dagster as dg
 from pydantic import Field
@@ -21,6 +21,7 @@ from .project import StelProject
 from .result import (
     Approvals,
     BuildResult,
+    CommandResult,
     NoResultError,
     Row,
     UnsupportedResultError,
@@ -109,14 +110,13 @@ def build_stel_assets(
         for model in graph.models
         if model.has_tests
     ]
-    scope = project.scope(graph)
 
     @dg.multi_asset(
         name=name or f"stel_build_{graph.project}",
         specs=specs,
         check_specs=check_specs,
         can_subset=True,
-        pool=pool or "stel_" + scope.replace("@", "_"),
+        pool=pool or project.pool(graph),
     )
     def _stel_build(context: dg.AssetExecutionContext, config: StelBuildConfig) -> Iterator[_Event]:
         yield from _build(context, config, project, graph, keys)
@@ -161,7 +161,7 @@ def _build(
     except UnsupportedResultError as error:
         raise dg.Failure(description=str(error), allow_retries=False) from None
 
-    context.instance.add_run_tags(context.run.run_id, _run_tags(project.scope(graph), result))
+    context.instance.add_run_tags(context.run.run_id, run_tags(project.scope(graph), result))
     if result.warnings:
         context.log.warning(
             "stel reported %d warning(s). Read them in the lines above: a build can "
@@ -190,8 +190,8 @@ def _refuse_an_unattended_approval(context: dg.AssetExecutionContext, approvals:
         )
 
 
-def _run_tags(scope: str, result: BuildResult) -> dict[str, str]:
-    """What the downstream sensor reads: which downstreams this build says are
+def run_tags(scope: str, result: CommandResult) -> dict[str, str]:
+    """What the downstream sensor reads: which downstreams this command says are
     ready, and a digest of the versions each one would be refreshed from."""
     tags = {BUILD_TAG: scope}
     for report in result.downstream:
@@ -271,10 +271,22 @@ def _finish(
                 allow_retries=False,
             )
         return
+    fail(context, project, result, command="build")
+
+
+def fail(
+    context: dg.OpExecutionContext | dg.AssetExecutionContext,
+    project: StelProject,
+    result: CommandResult,
+    *,
+    command: str,
+) -> NoReturn:
+    """Raise what an outcome other than `success` calls for: a retry when stel says
+    one helps and there is one left, otherwise a failure in stel's words."""
     error = result.error
     code = "" if error is None else error.code
     said = "" if error is None else f"{error.message}\n{error.action}"
-    description = f"stel build ended as {result.outcome} ({code}): {said}"
+    description = f"stel {command} ended as {result.outcome} ({code}): {said}"
     if not result.wants_retry:
         raise dg.Failure(
             description=description, metadata=_failure_metadata(result), allow_retries=False
@@ -289,8 +301,8 @@ def _finish(
     if result.outcome == "busy":
         # A claim nobody holds any more looks the same as a live one.
         advice = (
-            " If no other build is running, run `stel writer-claim status` for this "
-            "project and target to see who holds the warehouse."
+            " If no other stel is running on this project and target, run "
+            "`stel writer-claim status` for them to see who holds the warehouse."
         )
     raise dg.Failure(
         description=f"{description}\nStill {result.outcome} after {attempts} attempts.{advice}",
@@ -299,7 +311,7 @@ def _finish(
     )
 
 
-def _failure_metadata(result: BuildResult) -> dict[str, Any]:
+def _failure_metadata(result: CommandResult) -> dict[str, Any]:
     metadata: dict[str, Any] = {
         "stel/outcome": result.outcome,
         "stel/invocation_id": result.invocation_id,

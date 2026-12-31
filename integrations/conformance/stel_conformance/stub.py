@@ -52,6 +52,11 @@ def main() -> NoReturn:
     behavior = reply.get("behavior")
     if behavior == "hang":
         _hang(state, reply)
+    if behavior == "wait":
+        # A build that is running when another one starts.
+        (state / "started").write_text("", encoding="utf-8")
+        while not (state / "released").exists():
+            time.sleep(0.05)
     if behavior == "cut":
         # A killed process: half a document, and no chance to finish it.
         sys.stdout.write(reply["stdout"][: len(reply["stdout"]) // 2])

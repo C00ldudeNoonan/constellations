@@ -22,6 +22,8 @@ class Scenario:
     project_dir: Path
     manifest: Path
     """The `manifest.json` to load the asset graph from."""
+    target: str | None
+    """The stel target, or None to name none and let the profile choose."""
     max_retries: int
     """How many more times a build may run when stel says `busy` or `retryable`."""
     stop_grace_seconds: float
@@ -56,11 +58,34 @@ class Observed:
     """Everything the orchestrator stored as metadata, as text."""
 
 
+@dataclass(frozen=True)
+class Overlap:
+    """Two builds of the same project and target, the second started inside the first."""
+
+    limited: bool
+    """Whether the orchestrator's own limit of one build at a time is set."""
+    started: Path
+    """Appears once the first build is running and holds the warehouse."""
+    release: Callable[[], None]
+    """Lets the first build end. Call it when the second has ended, or is waiting
+    for the orchestrator's limit."""
+
+
 class Session(Protocol):
     edges: frozenset[tuple[str, str]]
     """`(upstream, downstream)` model names in the orchestrator's asset graph."""
 
     def build(self, request: Build) -> Observed: ...
+
+    def build_twice_at_once(self, overlap: Overlap) -> tuple[Observed, Observed]:
+        """Build every model twice at once, and return what each build did, the
+        first one first. `refreshed` may be reported on either of them."""
+        ...
+
+    def revoke(self) -> Observed:
+        """Delete what people took back, as a schedule would ask for it. Needs a
+        `target`. `published` is empty: the next build reports what changed."""
+        ...
 
 
 Driver = Callable[[Scenario], Session]

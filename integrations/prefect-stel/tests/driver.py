@@ -10,28 +10,35 @@ cancel it: by asking the server.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import signal
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
-from flows import build_shop
+from flows import build_shop, revoke_shop
 from prefect.client.orchestration import get_client
+from prefect.client.schemas.actions import GlobalConcurrencyLimitCreate
 from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
 from prefect.client.schemas.objects import FlowRun
 from prefect.deployments import run_deployment
 from prefect.events import emit_event
 from prefect.runner import Runner
-from prefect.states import Cancelling
+from prefect.states import Cancelling, State
 from prefect_stel import StelProject
-from stel_conformance.contract import Build, Observed, Scenario
+from stel_conformance.contract import Build, Observed, Overlap, Scenario
 
 _T = TypeVar("_T")
 _SETTLE_SECONDS = 30
+_OVERLAP_SECONDS = 120
+# How long a second build may go without starting stel before it counts as waiting:
+# Prefect does not say that a run is waiting for a concurrency limit.
+_WAITING_SECONDS = 5
 _PUBLISHED = "prefect.asset.materialization.succeeded"
 _STARTED = "prefect.task-run.Running"
 _REFRESH_TASK = "refresh "
@@ -51,6 +58,7 @@ class PrefectSession:
             "project_dir": str(scenario.project_dir),
             "command": list(scenario.command),
             "manifest_path": str(scenario.manifest),
+            "target": scenario.target,
             "max_retries": scenario.max_retries,
             "retry_delay_seconds": 0,
             "stop_grace_seconds": scenario.stop_grace_seconds,
@@ -59,6 +67,7 @@ class PrefectSession:
         graph = project.load_graph()
         self._models = {project.asset_key(graph, m.name): m.name for m in graph.models}
         self.edges = graph.edges()
+        self._limit = project.concurrency_limit(graph)
 
     def build(self, request: Build) -> Observed:
         parameters = {
@@ -69,6 +78,28 @@ class PrefectSession:
         if request.cancel_when is None:
             return self.observe(_run(parameters))
         return self.observe(_run_and_cancel(parameters, request.cancel_when))
+
+    def revoke(self) -> Observed:
+        parameters: dict[str, Any] = {"project": self.settings}
+        return self.observe(_ran(revoke_shop(**parameters, return_state=True)))
+
+    def build_twice_at_once(self, overlap: Overlap) -> tuple[Observed, Observed]:
+        parameters = {"project": self.settings, "failing_refreshes": [], "config": {}}
+        with (
+            _limited_to_one(self._limit) if overlap.limited else contextlib.nullcontext(),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first = pool.submit(_run, parameters)
+            deadline = time.monotonic() + _OVERLAP_SECONDS
+            while not overlap.started.exists():
+                assert time.monotonic() < deadline, "the first build did not start in time"
+                time.sleep(0.05)
+            second = pool.submit(_run, parameters)
+            try:
+                wait([second], timeout=_WAITING_SECONDS if overlap.limited else _OVERLAP_SECONDS)
+            finally:
+                overlap.release()
+            return self.observe(first.result()), self.observe(second.result())
 
     def build_models(self, *models: str) -> UUID:
         """Build only these, or all of them, and return the flow run's id."""
@@ -170,7 +201,20 @@ def _read_events(which: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _run(parameters: dict[str, Any]) -> UUID:
-    state = build_shop(**parameters, return_state=True)
+    return _ran(build_shop(**parameters, return_state=True))
+
+
+@contextlib.contextmanager
+def _limited_to_one(name: str) -> Generator[None]:
+    with get_client(sync_client=True) as client:
+        client.create_global_concurrency_limit(GlobalConcurrencyLimitCreate(name=name, limit=1))
+        try:
+            yield
+        finally:
+            client.delete_global_concurrency_limit_by_name(name)
+
+
+def _ran(state: State[Any]) -> UUID:
     run_id = state.state_details.flow_run_id
     assert run_id is not None
     return run_id

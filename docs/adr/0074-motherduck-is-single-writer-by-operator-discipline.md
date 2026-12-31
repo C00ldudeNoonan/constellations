@@ -60,4 +60,27 @@ in-flight writes to a database that stel could check before discovery.
   unprotected. The operator serializes them (a CI concurrency group per database
   is enough).
 - The live outcome of an overlap (wrong rows, double spend only, or an engine
-  refusal) is still unrecorded; #920 stays open for it.
+  refusal) was unrecorded when this was decided. The next section records it.
+
+## Evidence from MotherDuck, 2026-12-30
+
+Two `stel run` processes were stopped at chosen writes and released in a chosen
+order, on duckdb 1.5.3 (`tests/test_motherduck_overlap.py`):
+
+- **Wrong rows that later runs do not repair.** Run A read the parent, run B
+  published a newer parent and child, A published its older child, and B then
+  recorded the child as caught up with the newer parent. Two later runs skipped
+  the child as unchanged. The window is short: between B's publish of a model and
+  its record of the sync.
+- **Wrong rows that the next run repairs:** an older run that publishes last, and
+  a full refresh that drops a row the other run added.
+- **Refused by the engine:** two publishes of the same rows at the same moment
+  (one of two runs failed, in both rounds that got that far), and two first runs
+  that create the schema together.
+
+A claim row can be atomic there: with four processes inserting one primary key
+in 25 rounds, exactly one insert committed each time. What a dropped connection
+or a killed process does to the holder was not tried.
+
+So both conditions named above for revisiting a claim table are met. This
+decision stands until a new one replaces it.

@@ -7,7 +7,6 @@ explodes a document's body into one stable child row per word.
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import threading
 import time
@@ -20,94 +19,13 @@ import pytest
 
 from stel.adapters import StateValue
 from stel.runner import RunError, run_project
+from tests.support_word_tokens import TRANSFORM_SOURCE, word_tokens_project, write_doc
 
 # Runs a whole project or opens a retrieval store, so it belongs to the
 # `e2e` tier (issue #518). `test_test_tiers.py` fails if a file that
 # does either is missing this.
 pytestmark = pytest.mark.e2e
 
-_TRANSFORM_SOURCE = '''
-from __future__ import annotations
-
-import polars as pl
-
-from stel.hashing import canonical_fingerprint
-from stel.transforms import IncrementalContract, TransformContext
-
-_SCHEMA = {
-    "word_id": pl.String(),
-    "document_id": pl.String(),
-    "position": pl.Int64(),
-    "word": pl.String(),
-}
-
-
-def declared_incremental_contract(options):
-    return IncrementalContract(
-        parent_key="document_id",
-        child_key="word_id",
-        parent_source_key="document_id",
-    )
-
-
-def run(deps: dict[str, pl.DataFrame], ctx: TransformContext) -> pl.DataFrame:
-    frame = next(iter(deps.values()))
-    rows = []
-    for record in frame.iter_rows(named=True):
-        document_id = str(record["document_id"])
-        words = str(record.get("body") or "").split()
-        for position, word in enumerate(words):
-            rows.append(
-                {
-                    "word_id": canonical_fingerprint(
-                        {"document_id": document_id, "position": position, "word": word},
-                        domain="test.word",
-                    ),
-                    "document_id": document_id,
-                    "position": position,
-                    "word": word,
-                }
-            )
-    return pl.DataFrame(rows, schema=_SCHEMA)
-'''
-
-
-def _project(tmp_path: Path) -> Path:
-    project = tmp_path / "proj"
-    project.mkdir()
-    (project / "stel_project.yml").write_text(
-        "name: docs\nversion: '0.1.0'\nprofile: docs\n"
-    )
-    (project / "profiles.yml").write_text(
-        "docs:\n  target: dev\n  outputs:\n    dev:\n      warehouse:\n"
-        "        type: duckdb\n        path: ./target/db.duckdb\n        schema: docs\n"
-    )
-    (project / "sources").mkdir()
-    (project / "sources" / "src.yml").write_text(
-        "version: 2\nsources:\n  - name: raw_docs\n    path: data/docs\n"
-        "    file_pattern: '*.json'\n"
-    )
-    (project / "models").mkdir()
-    (project / "models" / "documents.yml").write_text(
-        "version: 2\nmodels:\n  - name: documents\n"
-        "    source: ref('raw_docs')\n    extraction:\n      backend: json\n"
-        "      options:\n        fields: [body]\n"
-        "    materialization: incremental\n"
-    )
-    (project / "models" / "word_tokens.yml").write_text(
-        "version: 2\nmodels:\n  - name: word_tokens\n"
-        "    depends_on: [ref('documents')]\n"
-        "    transform:\n      type: python\n      module: transforms.word_tokens\n"
-        "    materialization: incremental\n"
-    )
-    (project / "transforms").mkdir()
-    (project / "transforms" / "word_tokens.py").write_text(_TRANSFORM_SOURCE)
-    (project / "data" / "docs").mkdir(parents=True)
-    return project
-
-
-def _write_doc(project: Path, name: str, body: str) -> None:
-    (project / "data" / "docs" / name).write_text(json.dumps({"body": body}))
 
 
 def _tokens(project: Path) -> list[tuple[Any, ...]]:
@@ -138,9 +56,9 @@ def _state_keys(project: Path) -> set[str]:
 
 
 def test_first_run_materializes_all_children(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta gamma")
-    _write_doc(project, "b.json", "delta")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta gamma")
+    write_doc(project, "b.json", "delta")
 
     results = run_project(project)
     tokens = _result(results, "word_tokens")
@@ -151,8 +69,8 @@ def test_first_run_materializes_all_children(tmp_path: Path) -> None:
 
 
 def test_unchanged_corpus_skips_every_parent(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
     run_project(project)
 
     again = _result(run_project(project), "word_tokens")
@@ -161,11 +79,11 @@ def test_unchanged_corpus_skips_every_parent(tmp_path: Path) -> None:
 
 
 def test_new_parent_only_processes_that_parent(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
     run_project(project)
 
-    _write_doc(project, "b.json", "gamma delta epsilon")
+    write_doc(project, "b.json", "gamma delta epsilon")
     result = _result(run_project(project), "word_tokens")
     assert result.documents_processed == 1
     assert result.documents_skipped == 1
@@ -178,14 +96,14 @@ def test_new_parent_only_processes_that_parent(tmp_path: Path) -> None:
 def test_changed_parent_with_fewer_children_replaces_only_its_rows(
     tmp_path: Path,
 ) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta gamma")
-    _write_doc(project, "b.json", "delta epsilon")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta gamma")
+    write_doc(project, "b.json", "delta epsilon")
     run_project(project)
     b_rows_before = [row for row in _tokens(project) if row[1] != _doc_id(project, "a.json")]
 
     # Shrink a.json from three words to one; b.json is untouched.
-    _write_doc(project, "a.json", "alpha")
+    write_doc(project, "a.json", "alpha")
     result = _result(run_project(project), "word_tokens")
     assert result.documents_processed == 1
     assert result.documents_skipped == 1
@@ -201,9 +119,9 @@ def test_changed_parent_with_fewer_children_replaces_only_its_rows(
 
 
 def test_removed_parent_deletes_its_children_and_state(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
-    _write_doc(project, "b.json", "gamma")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
+    write_doc(project, "b.json", "gamma")
     run_project(project)
     assert len(_state_keys(project)) == 2
 
@@ -218,9 +136,9 @@ def test_removed_parent_deletes_its_children_and_state(tmp_path: Path) -> None:
 
 
 def test_transform_code_change_reprocesses_every_parent(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
-    _write_doc(project, "b.json", "gamma")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
+    write_doc(project, "b.json", "gamma")
     run_project(project)
 
     # Appending a comment changes the module hash → code_version → full
@@ -238,9 +156,9 @@ def test_a_code_change_that_adds_a_column_reprocesses_into_it(tmp_path: Path) ->
     the parents' rows were deleted before the ALTER, and DuckDB refuses to
     commit a table altered after it was modified. The refusal message offers
     this policy as the remedy, so it has to work."""
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
-    _write_doc(project, "b.json", "gamma")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
+    write_doc(project, "b.json", "gamma")
     run_project(project)
 
     model = project / "models" / "word_tokens.yml"
@@ -274,9 +192,9 @@ def test_a_code_change_that_adds_a_column_reprocesses_into_it(tmp_path: Path) ->
 def test_parent_producing_zero_children_is_processed_then_skipped(
     tmp_path: Path,
 ) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
-    _write_doc(project, "empty.json", "")  # zero words → zero child rows
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
+    write_doc(project, "empty.json", "")  # zero words → zero child rows
     first = _result(run_project(project), "word_tokens")
     assert first.documents_processed == 2
     assert len(_tokens(project)) == 2  # only a.json's words
@@ -289,13 +207,13 @@ def test_parent_producing_zero_children_is_processed_then_skipped(
 
 
 def test_changed_parent_that_becomes_empty_drops_its_children(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
-    _write_doc(project, "b.json", "gamma")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
+    write_doc(project, "b.json", "gamma")
     run_project(project)
     a_id = _doc_id(project, "a.json")
 
-    _write_doc(project, "a.json", "")  # now empty
+    write_doc(project, "a.json", "")  # now empty
     result = _result(run_project(project), "word_tokens")
     assert result.documents_processed == 1
     assert not [row for row in _tokens(project) if row[1] == a_id]
@@ -303,11 +221,11 @@ def test_changed_parent_that_becomes_empty_drops_its_children(tmp_path: Path) ->
 
 
 def test_full_refresh_replaces_and_resets_state(tmp_path: Path) -> None:
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
     run_project(project)
 
-    _write_doc(project, "b.json", "gamma delta")
+    write_doc(project, "b.json", "gamma delta")
     result = _result(run_project(project, full_refresh=True), "word_tokens")
     assert result.documents_processed == 2
     assert result.documents_skipped == 0
@@ -326,14 +244,14 @@ def test_failed_publication_leaves_no_stale_state_and_preserves_others(
 
     # replace_children is atomic: a failure rolls back the whole transaction,
     # leaving both old rows and old state intact (issue #229).
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
-    _write_doc(project, "b.json", "gamma")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
+    write_doc(project, "b.json", "gamma")
     run_project(project)
     a_id = _doc_id(project, "a.json")
     b_rows_before = [row for row in _tokens(project) if row[1] != a_id]
 
-    _write_doc(project, "a.json", "alpha beta gamma delta")
+    write_doc(project, "a.json", "alpha beta gamma delta")
     original = DuckDBAdapter.replace_children
     failed = False
 
@@ -640,7 +558,7 @@ def _run_incremental(
 
 def test_bigquery_shaped_incremental_orchestration(tmp_path: Path) -> None:
     (tmp_path / "transforms").mkdir()
-    (tmp_path / "transforms" / "word_tokens.py").write_text(_TRANSFORM_SOURCE)
+    (tmp_path / "transforms" / "word_tokens.py").write_text(TRANSFORM_SOURCE)
     model = _incremental_model("word_tokens", "transforms.word_tokens", ["ref('documents')"])
 
     upstream = {
@@ -720,7 +638,7 @@ def test_preexisting_target_without_state_is_rebuilt(tmp_path: Path) -> None:
     # but no per-parent state. Incremental must rebuild (full replace) rather
     # than upsert over orphan children (Codex review P1).
     (tmp_path / "transforms").mkdir()
-    (tmp_path / "transforms" / "word_tokens.py").write_text(_TRANSFORM_SOURCE)
+    (tmp_path / "transforms" / "word_tokens.py").write_text(TRANSFORM_SOURCE)
     model = _incremental_model("word_tokens", "transforms.word_tokens", ["ref('documents')"])
 
     stale = pl.DataFrame(
@@ -751,7 +669,7 @@ def test_insert_overwrite_strategy_is_rejected(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     (tmp_path / "transforms").mkdir()
-    (tmp_path / "transforms" / "word_tokens.py").write_text(_TRANSFORM_SOURCE)
+    (tmp_path / "transforms" / "word_tokens.py").write_text(TRANSFORM_SOURCE)
     model = _incremental_model("word_tokens", "transforms.word_tokens", ["ref('documents')"])
 
     adapter = _RecordingAdapter(
@@ -1044,7 +962,7 @@ def test_the_parent_read_is_scoped_to_the_changed_parents(tmp_path: Path) -> Non
     reinstate the whole-table read and every behavioural test would still
     pass."""
     (tmp_path / "transforms").mkdir()
-    (tmp_path / "transforms" / "word_tokens.py").write_text(_TRANSFORM_SOURCE)
+    (tmp_path / "transforms" / "word_tokens.py").write_text(TRANSFORM_SOURCE)
     model = _incremental_model("word_tokens", "transforms.word_tokens", ["ref('documents')"])
     adapter = _RecordingAdapter(
         {
@@ -1079,7 +997,7 @@ def test_rows_that_changed_since_classification_are_refused(tmp_path: Path) -> N
     generation's rows under another generation's fingerprint — state
     describing content the table no longer holds (Codex review)."""
     (tmp_path / "transforms").mkdir()
-    (tmp_path / "transforms" / "word_tokens.py").write_text(_TRANSFORM_SOURCE)
+    (tmp_path / "transforms" / "word_tokens.py").write_text(TRANSFORM_SOURCE)
     model = _incremental_model("word_tokens", "transforms.word_tokens", ["ref('documents')"])
 
     class _ShiftingAdapter(_RecordingAdapter):
@@ -1185,12 +1103,12 @@ def test_batching_does_not_change_what_gets_published(tmp_path: Path) -> None:
     """Same rows, same state, whether committed in one batch or four."""
     (tmp_path / "one").mkdir()
     (tmp_path / "many").mkdir()
-    single = _project(tmp_path / "one")
-    batched = _project(tmp_path / "many")
+    single = word_tokens_project(tmp_path / "one")
+    batched = word_tokens_project(tmp_path / "many")
     _set_commit_every(batched, 1)
     for project in (single, batched):
         for index in range(4):
-            _write_doc(project, f"d{index}.json", f"word{index} shared")
+            write_doc(project, f"d{index}.json", f"word{index} shared")
         run_project(project)
 
     assert _tokens(single) == _tokens(batched)
@@ -1206,10 +1124,10 @@ def test_each_committed_batch_logs_its_progress(
     """A silent run between `starting` and the final ledger line is
     indistinguishable from a hang. Each batch commit now says how far in the
     parent set it got, the way extraction reports each flush."""
-    project = _project(tmp_path)
+    project = word_tokens_project(tmp_path)
     _set_commit_every(project, 1)
     for index in range(3):
-        _write_doc(project, f"d{index}.json", f"word{index}")
+        write_doc(project, f"d{index}.json", f"word{index}")
 
     with caplog.at_level(logging.INFO, logger="stel"):
         run_project(project)
@@ -1232,10 +1150,10 @@ def test_full_refresh_baseline_names_each_phase(
     model switched from full) cannot be batched — see the comment at
     `materialize_full` in `_run_incremental_transform` — so phase boundaries
     are the only signal it can offer."""
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "alpha beta")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "alpha beta")
     run_project(project)
-    _write_doc(project, "b.json", "gamma delta")
+    write_doc(project, "b.json", "gamma delta")
 
     with caplog.at_level(logging.INFO, logger="stel"):
         run_project(project, full_refresh=True)
@@ -1259,9 +1177,9 @@ def test_classification_heartbeat_fires_within_a_long_scan(
 
     monkeypatch.setattr(transform_module, "_HEARTBEAT_ROWS", 2)
     monkeypatch.setattr(transform_module, "_HEARTBEAT_SECONDS", 1_000.0)
-    project = _project(tmp_path)
+    project = word_tokens_project(tmp_path)
     for index in range(5):
-        _write_doc(project, f"d{index}.json", f"word{index}")
+        write_doc(project, f"d{index}.json", f"word{index}")
 
     with caplog.at_level(logging.INFO, logger="stel"):
         run_project(project)
@@ -1281,8 +1199,8 @@ def test_classification_names_its_phase_before_the_first_heartbeat(
     heartbeats were observed over 5.5 minutes before the first real count).
     Worded distinctly from "classifying parent rows" so it does not itself
     get counted as a heartbeat by the test above."""
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "word")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "word")
 
     with caplog.at_level(logging.INFO, logger="stel"):
         run_project(project)
@@ -1313,12 +1231,12 @@ def test_a_code_version_only_change_is_reported_separately_from_an_input_change(
     leaving `input_fingerprint` untouched, which is exactly the case this
     diagnostic exists to separate out.
     """
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "hello world")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "hello world")
     run_project(project)
 
     (project / "transforms" / "word_tokens.py").write_text(
-        _TRANSFORM_SOURCE + "\n# a comment; no behavior change\n"
+        TRANSFORM_SOURCE + "\n# a comment; no behavior change\n"
     )
 
     with caplog.at_level(logging.INFO, logger="stel"):
@@ -1340,11 +1258,11 @@ def test_a_genuine_input_change_is_not_counted_as_code_version_only(
     actually changed must land in the input-change bucket, not the
     code_version-only one -- otherwise the breakdown would flatter every
     reprocess as "probably skippable" regardless of whether it is."""
-    project = _project(tmp_path)
-    _write_doc(project, "a.json", "hello world")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "a.json", "hello world")
     run_project(project)
 
-    _write_doc(project, "a.json", "a different document entirely")
+    write_doc(project, "a.json", "a different document entirely")
 
     with caplog.at_level(logging.INFO, logger="stel"):
         run_project(project)
@@ -1417,7 +1335,7 @@ def test_generic_transform_names_each_phase(
     signal it can offer (issue #469)."""
     (tmp_path / "transforms").mkdir()
     (tmp_path / "transforms" / "word_tokens.py").write_text(
-        _TRANSFORM_SOURCE, encoding="utf-8"
+        TRANSFORM_SOURCE, encoding="utf-8"
     )
     model = _full_model("word_tokens", "transforms.word_tokens", ["ref('documents')"])
     adapter = _RecordingAdapter(
@@ -1440,10 +1358,10 @@ def test_a_failure_mid_run_keeps_the_batches_that_committed(
     whole corpus; now the parents whose state advanced stay done."""
     from stel.adapters.duckdb import DuckDBAdapter
 
-    project = _project(tmp_path)
+    project = word_tokens_project(tmp_path)
     _set_commit_every(project, 1)
     for index in range(4):
-        _write_doc(project, f"d{index}.json", f"word{index}")
+        write_doc(project, f"d{index}.json", f"word{index}")
 
     real = DuckDBAdapter.replace_children
     calls = {"n": 0}
@@ -1481,9 +1399,9 @@ def test_a_run_smaller_than_the_batch_size_commits_once(
     """
     from stel.adapters.duckdb import DuckDBAdapter
 
-    project = _project(tmp_path)
+    project = word_tokens_project(tmp_path)
     for index in range(3):
-        _write_doc(project, f"d{index}.json", f"word{index}")
+        write_doc(project, f"d{index}.json", f"word{index}")
 
     real = DuckDBAdapter.replace_children
     calls = {"n": 0}
@@ -1511,8 +1429,8 @@ def test_commit_every_stays_out_of_code_version(tmp_path: Path, uses_llm: bool) 
     from stel.config import load_project
     from stel.versioning import compute_model_code_version
 
-    project = _project(tmp_path)
-    _write_doc(project, "d0.json", "word0")
+    project = word_tokens_project(tmp_path)
+    write_doc(project, "d0.json", "word0")
     project_config, _sources, models = load_project(project)
     model = next(item for item in models if item.name == "word_tokens")
     assert model.transform is not None
@@ -1541,10 +1459,10 @@ def test_a_later_batch_that_adds_a_column_still_reconciles_schema(
     emit a column the first never did. Forcing `ignore` after the first batch
     dropped it silently while still advancing state, making the loss
     unrecoverable (Codex review). Under `fail` the drift must surface."""
-    project = _project(tmp_path)
+    project = word_tokens_project(tmp_path)
     _set_commit_every(project, 1)
     for index in range(3):
-        _write_doc(project, f"d{index}.json", f"word{index}")
+        write_doc(project, f"d{index}.json", f"word{index}")
     # A first run is a full materialization, so it never batches. The state it
     # leaves is what makes the next run incremental.
     run_project(project)
@@ -1576,9 +1494,9 @@ def test_commit_every_does_not_invalidate_existing_state(tmp_path: Path) -> None
     """It changes execution cadence, never output content — so it must stay out
     of code_version, exactly like extraction's flush_every. Including it would
     re-run every corpus on the run after an operator tunes it."""
-    project = _project(tmp_path)
+    project = word_tokens_project(tmp_path)
     for index in range(3):
-        _write_doc(project, f"d{index}.json", f"word{index}")
+        write_doc(project, f"d{index}.json", f"word{index}")
     run_project(project)
 
     _set_commit_every(project, 1)
@@ -1598,17 +1516,17 @@ def test_reprocess_all_deletes_a_shrunk_parents_superseded_children(
     fresh build of the same documents."""
     (tmp_path / "incremental").mkdir()
     (tmp_path / "fresh").mkdir()
-    project = _project(tmp_path / "incremental")
-    _write_doc(project, "a.json", "alpha beta gamma")
-    _write_doc(project, "b.json", "delta")
+    project = word_tokens_project(tmp_path / "incremental")
+    write_doc(project, "a.json", "alpha beta gamma")
+    write_doc(project, "b.json", "delta")
     run_project(project)
 
-    _write_doc(project, "a.json", "alpha")
+    write_doc(project, "a.json", "alpha")
     run_project(project, reprocess_all=True)
 
-    fresh = _project(tmp_path / "fresh")
-    _write_doc(fresh, "a.json", "alpha")
-    _write_doc(fresh, "b.json", "delta")
+    fresh = word_tokens_project(tmp_path / "fresh")
+    write_doc(fresh, "a.json", "alpha")
+    write_doc(fresh, "b.json", "delta")
     run_project(fresh)
     assert sorted(row[3] for row in _tokens(project)) == ["alpha", "delta"]
     assert _tokens(project) == _tokens(fresh)

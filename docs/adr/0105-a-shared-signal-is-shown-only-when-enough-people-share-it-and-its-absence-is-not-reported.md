@@ -1,6 +1,6 @@
 # ADR-0105: A group's zero-result question is shown only when enough people share it, and the report never says that one was left out
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-29
 - **Prompted by:** #1129 (ALE-1164, theme ALE-1142); follows
   [ADR-0098](0098-a-context-change-is-decided-in-a-sealed-record-and-reviewed-against-exposure.md)

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`link_entities` can hold back names that are also ordinary words** (#1158, ALE-1522, theme ALE-52; ADR-0112). With `ordinary_word_guard: require_context`, a mention of `LOW` or `NOW` links only beside a marker you declare (`$`, `NYSE:`, parentheses after a name) or when another name of the same entity is in the document. A mention it holds back gets status `ambiguous`, a `status_reason`, a null `canonical_id` and a `held_canonical_id`. `warn` changes no link and names the aliases. `namespace_rules` sets `match_methods`, `case_sensitive` and the guard for each `entity_namespace`, so one model can match companies `normalized` and tickers `exact`. A model that declares none of these options keeps its `code_version`, columns and links.
+
+- `stel plan` says how many aliases of a declared vocabulary the guard flags, and says that it cannot count those of an alias table (#1158). `plan.json` has it as `alias_guard`; the schema version stays 5.
+
+- A transform's `code_version_identity` hook may take `(options, project_dir)`, for an option that names a project file (#1158).
+
 - **Overlapping runs on MotherDuck can leave old rows that later runs skip** (#920, ALE-949; ADR-0074). This was suspected and has now been seen on the live service. stel does not prevent it, so run one writer at a time for each `md:` database. The MotherDuck section of the reference says what can go wrong and how to rebuild a model. New live tests cover two overlapping runs.
 
 - `stel suggest opportunities` proposes sources and processing from searches that found nothing (#1129, ALE-1164, theme ALE-1142; ADR-0105). It reads the MCP query log, needs no model, and drafts a ranked `opportunity_report/v1` file: each proposal has its counts, at least two explanations, alternatives including doing nothing, and a review date. It changes nothing and files nothing. A question appears only when at least 3 different people had it come back empty, and the report never says whether anything was left out; in a personal project, or with `--personal`, it shows your own signals and is marked personal. Query text is left out unless you pass `--include-query-text` with `--output`, and is never printed. Signals from shared sessions are not read yet. See [Suggesting context improvements](docs/reference.md#searches-that-found-nothing).

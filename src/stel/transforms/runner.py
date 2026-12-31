@@ -348,7 +348,8 @@ def transform_code_version_identity(
     project_dir: Path,
     options: Mapping[str, Any],
 ) -> Any:
-    """A transform's optional ``code_version_identity(options)`` hook: a
+    """A transform's optional ``code_version_identity(options)`` hook (or
+    ``code_version_identity(options, project_dir)``, chosen by arity): a
     JSON-serializable extra identity `compute_model_code_version` folds in,
     for a transform whose own selected behavior carries a version a file hash
     cannot see.
@@ -382,6 +383,10 @@ def transform_code_version_identity(
         raise AttributeError(
             f"Transform '{module_path}' `code_version_identity` must be callable"
         )
+    # The two-argument form is for an option that names a project file whose
+    # content decides the output, as with `validate_options` (issue #1158).
+    if _accepts_project_dir(hook):
+        return hook(dict(options), project_dir)
     return hook(dict(options))
 
 

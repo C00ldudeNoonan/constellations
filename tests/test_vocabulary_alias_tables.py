@@ -144,7 +144,7 @@ def test_vocab_sourced_alias_table_honors_configured_column_names() -> None:
 
 def test_resolver_version_is_reported_for_code_version_identity() -> None:
     assert link_entities.code_version_identity(
-        {"mentions": "mentions", "aliases": "vocab.sector"}
+        {"mentions": "mentions", "aliases": "vocab.sector"}, Path(".")
     ) == {"resolver": "alias_table", "resolver_version": ALIAS_RESOLVER_VERSION}
 
 

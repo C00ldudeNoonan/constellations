@@ -127,6 +127,10 @@ sends it to nobody.
 A build does not look again at the records a share named with `--source`. That
 is checked when the share is accepted.
 
+- **A new rule on a `repo` or `workflow`** cannot be checked for a session that was
+  accepted before anyone asked. A `deny` takes all of those out, and their rows
+  stay. The person can send the session again.
+
 ## Share what an agent session found
 
 The same path carries a person's findings from an agent session, once
@@ -136,6 +140,10 @@ writes a note with one `## ` section per finding, each opening with a line like
 `stel share propose FINDINGS --session LANDED`. Every group record the session
 used travels with it and is checked here. See "Share an agent session" in the
 reference.
+
+A rule can also match on the repository a session worked in and the workflows it
+ran. The sender's file then states them, and nothing here can check that they are
+true. See "Rules on a repository or workflow" in the reference.
 
 ## See which sessions used the same records
 

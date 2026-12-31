@@ -36,6 +36,7 @@ from .evaluate import (
     evaluate_share,
 )
 from .redaction import ShareRedactionError, redact_share
+from .submission import StatedFacts
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +80,9 @@ def permitted_shares(
     `origin_id` of its row, so a `deny` on the session added later takes it out
     of the next build. A rule that names only the id a Codex session's threads
     share is checked when the share arrives and not here: the row does not
-    keep that id.
+    keep that id. A rule on a repository or workflow is asked with what the
+    sender stated, which the row keeps in `session_facts`. A session that stated
+    nothing, because no rule asked then, is refused by a `deny` that asks now.
     """
     path = project_dir / SHARING_POLICY_FILENAME
     policy: SharingPolicy | PolicyUnavailable
@@ -118,7 +121,11 @@ def _permitted(
         )
     access_groups = _groups(row["access_groups"])
     try:
-        verdict = _evaluate(kind, session_id, access_groups, policy)
+        stated = _stated_facts(row) if session_id else None
+    except ValidationError:
+        return "its `session_facts` are not valid"
+    try:
+        verdict = _evaluate(kind, session_id, access_groups, stated, policy)
     except ValidationError:
         # Not something `stel intake` writes. An error is a refusal.
         return (
@@ -127,7 +134,11 @@ def _permitted(
             else "its access groups are not valid"
         )
     if verdict.refusals:
-        return "; ".join(refusal.message for refusal in verdict.refusals)
+        reasons = "; ".join(refusal.message for refusal in verdict.refusals)
+        by_rule = {"denied_by_rule", "no_permission"}
+        if session_id and by_rule.intersection(refusal.code for refusal in verdict.refusals):
+            reasons += _facts_hint(stated, policy)
+        return reasons
 
     title, body = str(row["title"]), str(row["body"])
     version = verdict.org.policy_version or ""
@@ -152,10 +163,46 @@ def _permitted(
     )
 
 
+def _stated_facts(row: Mapping[str, Any]) -> StatedFacts | None:
+    """What the sender said of the session. None when the row does not say, as
+    one from before facts were stated does not."""
+    value = row.get("session_facts")
+    return None if value is None else StatedFacts.model_validate_json(value)
+
+
+def _facts_hint(stated: StatedFacts | None, policy: SharingPolicy | PolicyUnavailable) -> str:
+    if isinstance(policy, PolicyUnavailable):
+        return ""
+    missing = [
+        name
+        for name, asked, value in (
+            (
+                "repositories",
+                policy.sessions_matched_on("repo"),
+                None if stated is None else stated.repositories,
+            ),
+            (
+                "workflows",
+                policy.sessions_matched_on("workflow"),
+                None if stated is None else stated.workflows,
+            ),
+        )
+        if asked and value is None
+    ]
+    if not missing:
+        return ""
+    return (
+        f". A rule matches on the session's {' and '.join(missing)}, which its row does not "
+        "hold. The model that reads `stel_shares` needs `session_facts` among its fields, and "
+        "a share accepted before the rule has to be sent again"
+    )
+
+
 def _evaluate(
     kind: str,
     session_id: Any,
     access_groups: tuple[str, ...],
+    stated: StatedFacts | None,
     policy: SharingPolicy | PolicyUnavailable,
 ) -> ShareVerdict:
     is_session = kind in _SESSION_KINDS
@@ -165,6 +212,8 @@ def _evaluate(
             content=kind if is_session else None,
             session_id=session_id,
             session_group_id=None,
+            repositories=None if stated is None else stated.repositories,
+            workflows=None if stated is None else stated.workflows,
             # The person's side is not checked here, so this decides nothing.
             explicit_consent=False,
             is_public=False,

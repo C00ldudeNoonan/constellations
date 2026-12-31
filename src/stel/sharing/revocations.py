@@ -100,7 +100,9 @@ def read_revocations(adapter: WarehouseAdapter) -> tuple[Revocation, ...]:
     """Every tombstone, the oldest first."""
     if not adapter.relation_exists(REVOCATION_RELATION):
         return ()
-    require_columns(adapter, REVOCATION_RELATION, revocation_schema(), "traced_ids")
+    require_columns(
+        adapter, REVOCATION_RELATION, revocation_schema(), "traced_ids", optional=frozenset()
+    )
     rows: list[dict[str, Any]] = []
     with adapter.table_snapshot(
         REVOCATION_RELATION, columns=tuple(revocation_schema())

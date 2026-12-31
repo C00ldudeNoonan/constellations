@@ -551,6 +551,7 @@ stel grants revoke <subject> <attribute> [value] --target T   # remove one value
 stel grants identity set <subject> <principal> --target T     # the warehouse principal the subject reads as
 stel grants identity clear <subject> --target T               # remove it; denies under --enforce-warehouse-identity
 stel suggest dbt --from RELATION --dbt-project DIR       # propose `description:` for under-documented dbt models
+stel suggest opportunities [--since D] [--until D] [--output FILE]  # propose sources and processing from searches that found nothing
 stel share propose NOTE --access-group G [--org-policy PATH] [--source ID] [--title T] [--accept HASH]  # dry run of sharing a personal note; --accept starts the 24-hour hold
 stel share send NOTE --output FILE [--org-policy PATH] [--release-hold]  # after the hold: check again, write the submission file
 stel share propose FINDINGS --session LANDED --access-group G [--accept HASH]  # dry run of sharing an agent session's findings, with every group record the session used
@@ -5464,6 +5465,67 @@ Each of these is a way a well-meaning suggestion could destroy work:
 Descriptions are ordinary prose and may contain colons, quotes, or newlines.
 They are emitted as quoted YAML scalars, so a description cannot introduce
 keys into the file it lands in.
+
+### Searches that found nothing
+
+`stel suggest opportunities` reads the [MCP query log](#append-only-logs) and
+ranks the questions that came back empty (issue #1129). Each becomes a proposal
+to add a source or fix processing. It calls no model, changes nothing and files
+nothing: the report is for you to decide on.
+
+```bash
+stel suggest opportunities                              # print the last 30 days
+stel suggest opportunities --output opportunities/2026-12.yml
+```
+
+The target needs `mcp_query_log: {enabled: true}`. `--since` and `--until` choose
+other days, both included, in UTC. An existing file is not overwritten without
+`--force`, since it may hold your review. With a DuckDB warehouse, stop
+`stel mcp serve` first: a server that has answered a search holds the file.
+
+Each proposal in the `opportunity_report/v1` file has:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `new_source` when a keyword search without a filter found nothing, otherwise `processing`. A starting guess, not a finding |
+| `evidence` | The log relation, model and `query_fingerprint` to look up, with `people`, `distinct_queries`, `empty_searches`, `days` and `last_empty`. `clear_searches` is how often the question was asked and got a clear result, so 4 of 5 reads differently from 4 of 40 |
+| `explanations`, `options` | Why it may have been empty, and what could be done, always including `do-nothing` |
+| `review` | A date 30 days out, what to count then, and when the count cannot tell you anything |
+| `decision`, `useful` | Yours to fill in: the id of the option you chose, and whether the proposal was worth reading |
+
+Proposals are ordered by most people, then most days, then most searches, then
+the most recent, so the same log always gives the same order. At most 20 are
+listed, and `not_listed` counts the rest. A period with no signal says so in
+`summary`.
+
+**Who sees whose searches** (ADR-0105):
+
+- **A group report shows a question only when at least 3 different people had it
+  come back empty.** `--min-people` can raise that and not lower it. The report
+  never says whether anything was left out. If fewer than 3 people searched, it
+  gives no totals. The same words must have been used, apart from case and
+  spacing, so expect a group report to be short or empty.
+- **A personal report shows your own signals and is marked `personal`.** You get
+  one in a project with `personal: true`, or with `--personal` when you are the
+  only person using a project. If the log ever named someone else, the group
+  rules apply instead and the report says so.
+- **Query text is left out.** `--include-query-text` adds it, in lower case, and
+  only with `--output`: it is never printed. The log has text only while
+  `capture_query_text` is on. A question can hold anything someone typed, so
+  read the file before you commit or send it.
+- **Nobody is named.** People are counted by `principal_id`, ignoring case. A
+  service identity that several people share counts as one person. One person
+  with two different identities counts as two.
+
+**What counts as finding nothing.** A search that was served by a healthy index
+and returned no result. Left out as unclear are failed searches, searches a
+degraded index answered, rows that contradict themselves, and merged searches
+where the group's half failed. A search the group answered counts as answered.
+A search that names nobody counts for nobody. An empty result can also mean that
+the person was not allowed to see the answer, which the log cannot show.
+
+Not built yet: signals from shared sessions, such as repeated manual steps, and
+a report at the review date on whether each accepted proposal worked.
 
 ## Serving readiness and coordination
 

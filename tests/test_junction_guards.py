@@ -25,7 +25,7 @@ from stel.classic_ml.artifacts import (
 )
 from stel.cli import cli
 from stel.cli_services.context import ConfigClickError
-from stel.cli_services.promote import _writable_output
+from stel.cli_services.promote import writable_output
 from stel.graph_export import (
     NODES_DIRNAME,
     GraphExportError,
@@ -152,7 +152,9 @@ def test_promote_output_through_a_junctioned_parent_is_refused(
     make_junction(project / "golden_sets", project / "real")
 
     with pytest.raises(ConfigClickError, match="symlink"):
-        _writable_output(Path("golden_sets/search.yml"), project)
+        writable_output(
+        Path("golden_sets/search.yml"), project, what="A golden set"
+    )
 
 
 def _clean_project(project: Path, target_path: str) -> None:

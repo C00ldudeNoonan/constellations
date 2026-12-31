@@ -71,6 +71,7 @@ from stel.mcp_server.service import (
     OrgPolicyProblem,
     _load_org_policy,
 )
+from stel.opportunities import parse_log_row
 from stel.search import (
     SearchFilter,
     SearchOutcome,
@@ -1895,6 +1896,28 @@ def test_a_zero_result_query_is_logged_as_such() -> None:
     assert row["result_count"] == 0
     assert row["returned_chunk_ids"] == []
     assert row["top_score"] is None
+
+
+@pytest.mark.parametrize("degraded", [False, True])
+def test_an_empty_search_row_reads_as_an_opportunity_only_when_healthy(degraded: bool) -> None:
+    """`stel suggest opportunities` reads this row (issue #1129), so a column
+    the service renames or stops filling fails here."""
+    repository = FakeRepository(_fixture_rows())
+    service, _ = _service(repository=repository, search=EmptySearch(degraded=degraded))
+    try:
+        service.search_context(
+            SearchContextRequest(model="context_search", query="nothing here", mode="text")
+        )
+    finally:
+        service.close()
+
+    search = parse_log_row(repository.logged[0])
+    assert search is not None
+    assert search.outcome == ("unclear" if degraded else "empty")
+    assert (search.person, search.model) == ("local-user", "context_search")
+    assert search.fingerprint == query_fingerprint("nothing here")
+    assert search.keyword_only
+    assert not search.filtered
 
 
 def test_a_denied_request_logs_nothing() -> None:

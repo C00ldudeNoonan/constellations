@@ -118,8 +118,10 @@ def render_golden_set(draft: Draft) -> str:
     return _HEADER.format(context_model=draft.context_model) + body
 
 
-def _writable_output(output: Path, project_dir: Path) -> Path:
-    """Confine the drafted file to the project and refuse symlinked paths.
+def writable_output(output: Path, project_dir: Path, *, what: str) -> Path:
+    """Confine a drafted file to the project and refuse symlinked paths.
+
+    `what` names the file in the refusal, such as "A promoted golden set".
 
     Two reasons, one of which is a hole rather than a policy. `load_golden_set`
     refuses to *read* a symlinked golden set, so writing one produces a file
@@ -135,7 +137,7 @@ def _writable_output(output: Path, project_dir: Path) -> Path:
         output,
         project_dir,
         surface="--output",
-        hint="A promoted golden set is a project file; keep it in the project.",
+        hint=f"{what} is a project file; keep it in the project.",
     )
     probe = project_dir / output
     project_root = project_dir.resolve()
@@ -143,8 +145,8 @@ def _writable_output(output: Path, project_dir: Path) -> Path:
         if is_link(probe):
             raise ConfigClickError(
                 f"--output path '{output}' passes through a symlink at "
-                f"{probe}. A promoted golden set is a reviewed file, and the "
-                "loader refuses to read one through a link."
+                f"{probe}. {what} is a reviewed file, and stel does not write "
+                "or read one through a link."
             )
         parent = probe.parent
         if parent == probe or probe.resolve() == project_root:
@@ -190,7 +192,7 @@ def promote_from_candidates(
     rendered = render_golden_set(draft)
     if not write:
         return rendered, draft
-    destination = _writable_output(output, project_dir)
+    destination = writable_output(output, project_dir, what="A promoted golden set")
     if destination.exists() and not force:
         raise ConfigClickError(
             f"{output} already exists; re-drafting would discard the review "

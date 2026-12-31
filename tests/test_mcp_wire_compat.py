@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import socket
 import subprocess
 import sys
 import threading
@@ -55,6 +54,7 @@ from tests.support_mcp_wire import (
     VERSION_ALLOWED,
     VERSION_HIDDEN,
 )
+from tests.support_ports import start_on_free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -384,24 +384,6 @@ class _SseClient:
 # ─── processes ─────────────────────────────────────────────────────────────
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
-def _wait_for_port(port: int, process: subprocess.Popen[Any], log: Path) -> None:
-    deadline = time.monotonic() + STARTUP_SECONDS
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            pytest.fail(f"stel mcp serve exited early:\n{log.read_text(encoding='utf-8')}")
-        with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                return
-        time.sleep(0.2)
-    pytest.fail(f"stel mcp serve never listened:\n{log.read_text(encoding='utf-8')}")
-
-
 def _spawn(
     project_dir: Path,
     serve_args: list[str],
@@ -485,32 +467,32 @@ def _network_server(
     project.mkdir()
     (project / "stel_project.yml").write_text("name: p\nversion: '0.1.0'\n", encoding="utf-8")
     query_log = tmp_path / "query_log.jsonl"
-    port = _free_port()
-    stderr_path = tmp_path / "stderr.txt"
-    with stderr_path.open("w", encoding="utf-8") as stderr:
-        process = _spawn(
+    port, process = start_on_free_port(
+        lambda port, stderr: _spawn(
             project,
             ["--transport", transport, "--host", "127.0.0.1", "--port", str(port), *extra_args],
             {QUERY_LOG_ENV: str(query_log), **extra_env},
             pipes=False,
             stderr=stderr,
-        )
-        clients: list[WireClient] = []
-        try:
-            _wait_for_port(port, process, stderr_path)
-            factory = _StreamableHttpClient if transport == "streamable-http" else _SseClient
+        ),
+        tmp_path / "stderr.txt",
+        seconds=STARTUP_SECONDS,
+    )
+    clients: list[WireClient] = []
+    try:
+        factory = _StreamableHttpClient if transport == "streamable-http" else _SseClient
 
-            def connect(headers: Mapping[str, str]) -> WireClient:
-                client = factory(f"http://127.0.0.1:{port}", headers)
-                clients.append(client)
-                return client
+        def connect(headers: Mapping[str, str]) -> WireClient:
+            client = factory(f"http://127.0.0.1:{port}", headers)
+            clients.append(client)
+            return client
 
-            yield Served(transport, port, query_log, connect)
-        finally:
-            for client in clients:
-                client.close()
-            process.terminate()
-            process.wait(timeout=30)
+        yield Served(transport, port, query_log, connect)
+    finally:
+        for client in clients:
+            client.close()
+        process.terminate()
+        process.wait(timeout=30)
 
 
 @contextmanager

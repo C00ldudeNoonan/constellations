@@ -99,6 +99,7 @@ _SEARCH_FILTER_OPERATORS = [
 ]
 _GRAPH_FORMATS = ("jsonl", "jsonld", "turtle", "graphiti")
 _DEFAULT_MIN_EVIDENCE = 3
+_DEFAULT_MIN_PEOPLE = 3
 _MAX_CONTEXT_TIMEOUT_SECONDS = 600.0
 _DEFAULT_CONTEXT_TIMEOUT_SECONDS = 30.0
 
@@ -5361,7 +5362,7 @@ def _echo_revoke(run: RevokeRun, verdict: Verdict) -> None:
 
 @cli.group()
 def suggest() -> None:
-    """Propose context improvements from the agent-transcript corpus (#361)."""
+    """Propose context improvements from how agents use it (#361)."""
 
 
 @suggest.command("dbt")
@@ -5439,6 +5440,105 @@ def suggest_dbt(
     skipped = [outcome for outcome in outcomes if not outcome.applied]
     for outcome in skipped:
         click.echo(f"skipped {outcome.target}: {outcome.reason}", err=True)
+
+
+@suggest.command("opportunities")
+@click.option(
+    "--since",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    default=None,
+    help="First day to read, in UTC. Default: 30 days, ending with --until.",
+)
+@click.option(
+    "--until",
+    type=click.DateTime(formats=["%Y-%m-%d"]),
+    default=None,
+    help="Last day to read, in UTC. Default: today.",
+)
+@click.option(
+    "--min-people",
+    type=click.IntRange(min=_DEFAULT_MIN_PEOPLE),
+    default=_DEFAULT_MIN_PEOPLE,
+    show_default=True,
+    help="Different people a question must have failed before a group report shows it.",
+)
+@click.option(
+    "--personal",
+    is_flag=True,
+    help=(
+        "You are the only person using this project: show your own signals, marked "
+        "personal. Ignored when the log names anyone else."
+    ),
+)
+@click.option(
+    "--include-query-text",
+    is_flag=True,
+    help="Put the question's text in the file, if the log has it. Needs --output.",
+)
+@click.option(
+    "--output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Write the report here, inside the project. Without this it is printed.",
+)
+@click.option(
+    "--force", is_flag=True, help="Overwrite an existing report, discarding its review."
+)
+@_project_context_options
+@click.pass_context
+def suggest_opportunities(
+    ctx: click.Context,
+    since: datetime | None,
+    until: datetime | None,
+    min_people: int,
+    personal: bool,
+    include_query_text: bool,
+    output: Path | None,
+    force: bool,
+) -> None:
+    """Propose sources and processing from searches that found nothing (#1129).
+
+    Reads the MCP query log and ranks the questions that came back empty, each
+    with its evidence, its alternatives and a review date. The report is a file
+    for a person to decide on: stel changes nothing and files nothing.
+    """
+    from .adapters import AdapterError
+    from .cli_services.context import ConfigClickError
+    from .cli_services.opportunities import find_opportunities
+    from .config import ConfigError
+    from .profile import ProfileError
+
+    if include_query_text and output is None:
+        raise click.UsageError(
+            "--include-query-text needs --output: people's questions are written "
+            "to a file you choose, never printed."
+        )
+    try:
+        rendered, report = find_opportunities(
+            ctx.obj["project_dir"],
+            profiles_dir=ctx.obj["profiles_dir"],
+            target=ctx.obj["target"],
+            since=None if since is None else since.date(),
+            until=None if until is None else until.date(),
+            min_people=min_people,
+            personal=personal,
+            include_query_text=include_query_text,
+            output=output,
+            force=force,
+            today=datetime.now(UTC).date(),
+        )
+    except (ConfigError, ProfileError) as e:
+        raise ConfigClickError(str(e)) from e
+    except AdapterError as e:
+        raise click.ClickException(str(e)) from e
+
+    if output is None:
+        click.echo(rendered, nl=False)
+        return
+    click.echo(report.summary)
+    for note in report.notes:
+        click.echo(note, err=True)
+    click.echo(f"Wrote {len(report.proposals)} proposal(s) to {output}.")
 
 
 @cli.group()

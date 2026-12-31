@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from stel import cli
 from stel.graph_export import GRAPH_FORMATS
+from stel.opportunities import DEFAULT_MIN_PEOPLE
 from stel.retrieval.servability import (
     DEFAULT_CONTEXT_TIMEOUT_SECONDS,
     MAX_CONTEXT_TIMEOUT_SECONDS,
@@ -33,6 +34,7 @@ def test_search_literals_match_the_enums() -> None:
 def test_graph_and_suggest_literals_match_their_modules() -> None:
     assert cli._GRAPH_FORMATS == GRAPH_FORMATS
     assert cli._DEFAULT_MIN_EVIDENCE == DEFAULT_MIN_EVIDENCE
+    assert cli._DEFAULT_MIN_PEOPLE == DEFAULT_MIN_PEOPLE
 
 
 def test_mcp_timeout_literals_match_the_servability_bounds() -> None:

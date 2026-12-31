@@ -1995,10 +1995,19 @@ default suite covers it with deterministic unit tests.
 holds no writer claim on it, so nothing keeps two overlapping `stel run`,
 `stel build` or `stel adopt` processes apart: both read state at the start, both
 process the same documents (provider calls are paid twice), and their publishes
-interleave. Each publish is transactional, but the run-level logic that assumes
-a single writer (removal reconciliation against the state read at the start,
-`--full-refresh` racing an incremental run, the unchanged-parent sync watermark)
-is not protected. Serialize writers yourself, for example with one CI concurrency
+interleave. Each publish is transactional, so no table is half-written, and
+MotherDuck refuses one of two runs that publish the same rows at the same moment.
+It does not refuse runs that overlap otherwise. Two results were seen on
+MotherDuck on 2026-12-30:
+
+- A slower run overwrites newer rows, or a `--full-refresh` drops a row that the
+  other run added. The next run repairs both.
+- **A model keeps old rows, and later runs skip it as unchanged.** This happens
+  when the slower run publishes a model just before the other run records that
+  model as up to date. It stays wrong until its parent changes again or you
+  rebuild it with `stel run --select <model> --full-refresh`.
+
+Serialize writers yourself, for example with one CI concurrency
 group per database. Queries and `stel serve` are not writers. `stel writer-claim`
 is BigQuery only and says so on an `md:` target. The decision and the claim
 design that was set aside are in ADR-0074.

@@ -1430,6 +1430,35 @@ def test_scope_membership_is_judged_on_every_link_not_the_bounded_list() -> None
     assert len(response.results[0].entities) == 1
 
 
+def test_max_entities_cannot_change_what_a_scope_matches() -> None:
+    """#1154: the caller's cap is presentation too, down to none at all."""
+    results: list[Any] = []
+    for max_entities in (None, 0):
+        service, _ = _scoped_service()
+        try:
+            response = service.search_context(
+                SearchContextRequest(
+                    model="context_search",
+                    query="rates",
+                    mode="text",
+                    entity_scope=EntityScope(term="Federal Reserve"),
+                    max_entities=max_entities,
+                )
+            )
+        finally:
+            service.close()
+        assert response.error is None
+        results.append(response)
+
+    whole, bare = results
+    assert whole.results
+    assert [hit.entities for hit in bare.results] == [()] * len(whole.results)
+    assert [(h.context_id, h.matched_terms) for h in bare.results] == [
+        (h.context_id, h.matched_terms) for h in whole.results
+    ]
+    assert bare.entity_scope_applied == whole.entity_scope_applied
+
+
 def test_an_undeclared_scope_is_refused_before_retrieval_runs() -> None:
     """No embedding call, no warehouse read, for a request that cannot work.
 

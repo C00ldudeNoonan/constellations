@@ -98,6 +98,9 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "filters": None,
             "entity_scope": None,
             "detail": "lean",
+            "snippet_chars": None,
+            "max_entities": None,
+            "response_budget_chars": None,
             "scope": "personal",
             "group_model": None,
             "schema_version": "mcp_context/v2",
@@ -112,6 +115,8 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "safe_error_code",
             "error",
             "scopes",
+            "truncated",
+            "rows_dropped",
         ],
     },
     "get_document": {
@@ -810,6 +815,28 @@ def test_search_context_full_detail_inlines_provenance(client: WireClient) -> No
     assert hit["freshness"]["status"] == "fresh"
     assert hit["interval"]["recorded_from"]
     assert hit["lineage"]["search_index_unique_id"] == "search_index.context_demo.context_search"
+
+
+def test_search_context_shorter_results(client: WireClient) -> None:
+    """The new keys reach a client that asked, and no other: the exact keys of a
+    default response are in `test_search_context_response` (issue #1154)."""
+    asked = {"model": "context_search", "query": "inflation", "response_budget_chars": 5000}
+    titles = _structured(_call(client, "search_context", asked | {"detail": "titles"}))
+    cut = _structured(
+        _call(client, "search_context", asked | {"snippet_chars": 8, "max_entities": 0})
+    )
+    refused = _call(client, "search_context", asked | {"snippet_chars": -1})
+
+    assert (titles["detail"], titles["truncated"], titles["rows_dropped"]) == (
+        "titles", False, 0,
+    )  # fmt: skip
+    (row,) = titles["results"]
+    assert (row["document_id"], row["title"]) == (DOC_ALLOWED, None)
+    assert "snippet" not in row
+    (hit,) = cut["results"]
+    assert (hit["snippet"], hit["entities"]) == ("Consumer", [])
+    assert refused["isError"] is True
+    assert "snippet_chars" in refused["content"][0]["text"]
 
 
 def test_get_document_response(client: WireClient) -> None:

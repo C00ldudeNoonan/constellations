@@ -62,6 +62,13 @@ request. It must be at least `limit`, and the operator bounds it with
 `max_candidates` (default 1000, the portable maximum) the same way
 `max_results` bounds the response.
 
+**A query with no words.** `search_context` returns `text_no_match_reason:
+no_searchable_terms` when the index keeps no word of the query, as with `(*)` or
+`the`, so an agent can tell a query to rewrite from an index with no answer. In
+`text` mode there are no results; in `hybrid` mode they come from the vector
+search alone. It is null otherwise, and always in `vector` mode. See
+[Text queries are literal](reference.md#text-queries-are-literal).
+
 Note that a `filters` argument does **not** need a wider candidate set to
 avoid starving the result page. stel applies declared attribute filters as
 *prefilters* inside the store, so the candidates a mode returns already
@@ -206,10 +213,11 @@ for the same `limit` of `group_model`, with the same `query`, `mode`,
   position among its own scope's hits, counted from 1; it is null on a search
   that merged nothing.
 - **`scopes`** has one entry per side asked: `scope`, `model`, `status`,
-  `result_count`, `degraded`, `entity_scope_applied` and `error`.
+  `result_count`, `degraded`, `entity_scope_applied`, `text_no_match_reason` and
+  `error`.
   `result_count` is how many hits that side answered with, which can be more
-  than the merged list kept. The top-level `degraded`, `entity_scope_applied`
-  and `safe_error_code` describe the personal half.
+  than the merged list kept. The top-level `degraded`, `entity_scope_applied`,
+  `text_no_match_reason` and `safe_error_code` describe the personal half.
 - **Nothing is deduplicated.** A document both sides hold can appear twice,
   once per scope.
 - **Your server decides first.** `model`, `limit`, `mode`, `entity_scope` and

@@ -898,7 +898,7 @@ class DuckDBStore(RetrievalStore):
     ) -> pa.Table:
         _validate_query_limit(limit)
         _validate_query_projection(columns)
-        if not query or not query.strip():
+        if not query:
             raise RetrievalError("DuckDB text search requires a query string")
         if not _IDENTIFIER_RE.fullmatch(text_field):
             raise RetrievalError("DuckDB text field name is invalid")
@@ -929,6 +929,23 @@ class DuckDBStore(RetrievalStore):
             parameters=[query],
             operation="text search",
         )
+
+    def has_searchable_terms(
+        self, collection: str, query: str, *, text_field: str
+    ) -> bool | None:
+        # One index covers every full-text field, so the field changes nothing.
+        del text_field
+        # The macro and the table that `create_fts_index` made for this index.
+        # It drops stop words before stemming, so tokens are compared unstemmed.
+        index_schema = _quote_identifier(f"fts_main_{collection}")
+        rows = self._query(
+            self._connection(),
+            f"SELECT count(*) FROM (SELECT unnest({index_schema}.tokenize(?)) AS term) "
+            f"WHERE term <> '' AND term NOT IN (SELECT sw FROM {index_schema}.stopwords)",
+            parameters=[query],
+            operation="text search",
+        )
+        return bool(rows[0][0])
 
     # ── internals ───────────────────────────────────────────────────────────
 

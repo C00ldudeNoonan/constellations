@@ -678,6 +678,10 @@ Query-time embedding sits above the store:
 `TextQuery.text` is literal UTF-8 query text, never provider query syntax,
 Lucene/SQL, or a backend expression. The adapter must bind, escape, or otherwise
 translate it as data and rejects unsupported size/encoding before native I/O.
+`tests/test_retrieval_conformance.py` holds every store to this. When the text
+channel finds nothing, `RetrievalStore.has_searchable_terms` answers from the
+published index's own tokenizer whether it could have, and the outcome carries
+`no_searchable_terms` if not.
 
 The internal authorized request is a discriminated union. Every variant carries
 a core-created `AuthorizedSearchContext` containing the index and physical

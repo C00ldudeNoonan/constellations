@@ -275,6 +275,10 @@ class SearchResult:
         }
 
 
+# The index's own tokenizer keeps no word of the query (issue #1157).
+NO_SEARCHABLE_TERMS = "no_searchable_terms"
+
+
 @dataclass(frozen=True, slots=True)
 class SearchOutcome:
     """Ranked results plus the generation-pinned lease's serving status.
@@ -284,12 +288,17 @@ class SearchOutcome:
     tell a stale answer from a healthy one -- the gap issue #617's ask 3
     describes. `safe_error_code` is set only when `degraded` is, mirroring
     the same ledger column `stel serving status` already explains in words.
+
+    `text_no_match_reason` says why the text channel could not match anything,
+    `NO_SEARCHABLE_TERMS` being the only reason. Null in vector mode, which has
+    no text channel; in hybrid mode there can be vector hits beside it.
     """
 
     results: tuple[SearchResult, ...]
     degraded: bool
     safe_error_code: str | None
     member_generations: Mapping[str, str] = dataclass_field(default_factory=dict)
+    text_no_match_reason: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -960,6 +969,14 @@ def _search_group(
                         limit=request.limit,
                     ), degraded, error_code,
                     {members[index].model: leases[index].pinned_generation for index in selected},
+                    # Only if every member says so: members may be in stores
+                    # whose tokenizers differ.
+                    NO_SEARCHABLE_TERMS
+                    if all(
+                        outcome.text_no_match_reason == NO_SEARCHABLE_TERMS
+                        for outcome in outcomes.values()
+                    )
+                    else None,
                 )
     except (AdapterError, RetrievalError) as error:
         raise SearchError(str(error)) from None
@@ -1178,6 +1195,9 @@ def _search(
                         timings,
                         withdrawn,
                     )
+                    text_no_match_reason = _text_no_match_reason(
+                        model, store, physical_collection, request, ranked, timings
+                    )
                 with timings.phase("lease"):
                     coordinator.validate_query(lease)
     except SearchError:
@@ -1238,6 +1258,7 @@ def _search(
         ),
         degraded=lease.status == STATUS_DEGRADED,
         safe_error_code=lease.safe_error_code,
+        text_no_match_reason=text_no_match_reason,
     )
 
 
@@ -1634,6 +1655,30 @@ def _execute_query(
         if search_config.document_id_field is None:
             return _rrf(legs)
         return _rrf_by_document(legs, document_id_field=search_config.document_id_field)
+
+
+def _text_no_match_reason(
+    model: ModelConfig,
+    store: Any,
+    collection: str,
+    request: SearchRequest,
+    ranked: Sequence[_ScoredRow],
+    timings: PhaseTimings,
+) -> str | None:
+    """Why the text channel matched nothing, asked of the store only when it did not."""
+    if request.mode == SearchMode.VECTOR:
+        return None
+    if any(leg != "vector" for row in ranked for leg in row.contributing_ranks):
+        return None
+    search_config = model.search
+    assert request.query is not None
+    assert search_config is not None and search_config.full_text is not None
+    with timings.phase("text_search"):
+        kept = [
+            store.has_searchable_terms(collection, request.query, text_field=field)
+            for field in search_config.full_text.fields
+        ]
+    return NO_SEARCHABLE_TERMS if all(answer is False for answer in kept) else None
 
 
 def _visible_rows(

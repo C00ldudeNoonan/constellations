@@ -204,6 +204,7 @@ class ScopeReport(BaseModel):
     result_count: int = 0
     degraded: bool = False
     entity_scope_applied: AppliedEntityScope | None = None
+    text_no_match_reason: str | None = None
     error: ToolError | None = None
 
 
@@ -434,9 +435,14 @@ class SearchContextResponse(BaseModel):
     # (issue #628).
     entity_scope_applied: AppliedEntityScope | None = None
     safe_error_code: str | None = None
+    # `no_searchable_terms` when the index's tokenizer keeps no word of the
+    # query, so the text channel could match nothing; hybrid may still have
+    # vector results. A string and not a Literal, so that a server one reason
+    # ahead can still be read (issue #1157; additive, per ADR-0008).
+    text_no_match_reason: str | None = None
     error: ToolError | None = None
     # One entry per scope the call asked; empty with no `mcp-upstream`. On a
-    # merged search the three fields above describe the personal half, and this
+    # merged search the fields above describe the personal half, and this
     # is where the group's half says the same of itself.
     scopes: tuple[ScopeReport, ...] = ()
 

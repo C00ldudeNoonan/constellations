@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -1682,7 +1682,9 @@ class LanceDBStore(RetrievalStore):
                 raise RetrievalError("LanceDB text query is invalid")
             if not _COLLECTION_RE.fullmatch(text_field):
                 raise RetrievalError("LanceDB text search field is invalid")
-            builder = table.search(query, query_type="fts", fts_columns=[text_field])
+            # Never the bare string: LanceDB reads one wrapped in double quotes
+            # as a phrase query, which an index without positions refuses (#1157).
+            builder = table.search(_literal_match(query, text_field), query_type="fts")
             where = _compile_predicates(predicates)
             if where is not None:
                 builder = builder.where(where, prefilter=True)
@@ -1697,6 +1699,76 @@ class LanceDBStore(RetrievalStore):
         except Exception as error:
             failure = _operation_failed("text search", "lancedb_text_search_failed", error)
         raise failure
+
+    def has_searchable_terms(
+        self, collection: str, query: str, *, text_field: str
+    ) -> bool | None:
+        # LanceDB has no call that tokenizes a string, so ask its own index: a
+        # document holding exactly the query, indexed in memory under the
+        # published index's settings, matches the query if any term survives.
+        try:
+            indexes = self._open_owned_table(collection).list_indices()
+            settings = next(
+                (
+                    _tokenizer_settings(index.index_details)
+                    for index in indexes
+                    if index.columns == [text_field] and index.index_type == "FTS"
+                ),
+                None,
+            )
+            if settings is None:
+                return None
+            native = import_optional_dependency(
+                "lancedb", extra="lancedb", feature="LanceDB retrieval"
+            )
+            index_module = import_optional_dependency(
+                "lancedb.index", extra="lancedb", feature="LanceDB retrieval"
+            )
+            probe = native.connect("memory://").create_table("probe", [{"text": query}])
+            probe.create_index("text", config=index_module.FTS(**settings))
+            found = probe.search(_literal_match(query, "text"), query_type="fts").limit(1)
+            return found.to_arrow().num_rows > 0
+        except Exception as error:
+            # The search itself already answered; failing to explain an empty
+            # page must not turn it into an error. Only the type is logged.
+            log.debug("LanceDB query terms could not be read [%s]", type(error).__name__)
+            return None
+
+
+# `index_details` name -> `lancedb.index.FTS` argument.
+_FTS_TOKENIZER_ARGUMENTS = {
+    "ascii_folding": "ascii_folding",
+    "base_tokenizer": "base_tokenizer",
+    "language": "language",
+    "lower_case": "lower_case",
+    "max_ngram_length": "ngram_max_length",
+    "max_token_length": "max_token_length",
+    "min_ngram_length": "ngram_min_length",
+    "prefix_only": "prefix_only",
+    "remove_stop_words": "remove_stop_words",
+    "stem": "stem",
+}
+
+
+def _tokenizer_settings(details: Any) -> dict[str, Any] | None:
+    """The FTS arguments that rebuild a published index's tokenizer, or None.
+
+    None when the index does not report a setting, or has one `FTS` cannot
+    express: a tokenizer that is only nearly the same could wrongly say that a
+    query has no terms.
+    """
+    if not isinstance(details, Mapping) or not _FTS_TOKENIZER_ARGUMENTS.keys() <= details.keys():
+        return None
+    if details.get("custom_stop_words") or details.get("lance_tokenizer"):
+        return None
+    return {argument: details[name] for name, argument in _FTS_TOKENIZER_ARGUMENTS.items()}
+
+
+def _literal_match(query: str, text_field: str) -> Any:
+    query_module = import_optional_dependency(
+        "lancedb.query", extra="lancedb", feature="LanceDB retrieval"
+    )
+    return query_module.MatchQuery(query, text_field)
 
 
 def _operation_failed(

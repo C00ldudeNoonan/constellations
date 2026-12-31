@@ -204,6 +204,58 @@ def test_a_sessions_findings_reach_a_group_search_hit_and_leave_with_the_session
     assert world.titles("quorum timeout") == []
 
 
+def test_a_rule_on_a_repository_follows_a_session_into_the_index(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #1137: what the sender stated is asked about again at every build."""
+    session = "0f5a2c1e-0000-4aaa-8bbb-000000000001"
+    landed = world.mine / "transcripts" / f"claude-code-{session}.json"
+    worked = {
+        "repository": {
+            "identity": "github.com/acme/platform", "status": "known", "source": "checkout"
+        },
+        "workflows": [],
+    }
+    landed.write_text(document(session, exchange(0), **worked).model_dump_json(), "utf-8")
+    findings = world.mine / "notes" / "stall.md"
+    findings.write_text(
+        "# Why it stalled\n\n## The lock\nExchanges: 0\n\nRaise the quorum timeout.\n",
+        encoding="utf-8",
+    )
+    policy = world.group / "sharing.yml"
+    original = policy.read_text(encoding="utf-8")
+    rule = (
+        "  - id: platform-sessions\n    direction: out\n    match:\n      kind: [session]\n"
+        "      repo: [github.com/acme/platform]\n    action: allow\n    access_groups: [team]\n"
+    )
+    policy.write_text(original + rule, encoding="utf-8")
+    propose = (
+        "share", "propose", str(findings), "--session", str(landed), "--access-group", "team",
+        "--org-policy", str(policy),
+    )
+    shown = world.stel(*propose, project=world.mine)
+    world.stel(*propose, "--accept", offered_hash(shown.output), project=world.mine)
+    world.clock.now += timedelta(hours=24)
+    file = world.root / "stall.json"
+    world.stel(
+        "share", "send", "--session", str(landed), "--output", str(file),
+        "--org-policy", str(policy), project=world.mine,
+    )
+    world.intake(file)
+    world.build()
+    assert world.titles("quorum timeout") == ["Why it stalled"]
+    # The operator's tables hold what was stated, and no reader's hit does.
+    assert "github.com/acme" not in str(world.find("quorum timeout"))
+
+    deny = rule.replace("platform-sessions", "no-platform").replace("allow", "deny")
+    deny = deny.replace("    access_groups: [team]\n", "")
+    policy.write_text(original + rule + deny, encoding="utf-8")
+    world.build()
+    assert world.titles("quorum timeout") == []
+    assert "a `deny` rule applies" in caplog.text
+    assert world.landed() == ["Why it stalled"]
+
+
 _BQ_PROJECT = os.environ.get("STEL_BQ_TEST_PROJECT")
 
 

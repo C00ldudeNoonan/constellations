@@ -21,3 +21,13 @@ rules:
   #     kind: [session]
   #   action: allow
   #   access_groups: [team]
+  # A rule can match on where a session worked and what it ran. Keep
+  # `kind: [session]` on a `deny` or `hold`: a note has no repository, and
+  # without it the rule covers every note too.
+  # - id: release-review
+  #   direction: out
+  #   match:
+  #     kind: [session]
+  #     repo: [github.com/acme/platform]
+  #     workflow: [release, "release-*"]
+  #   action: hold

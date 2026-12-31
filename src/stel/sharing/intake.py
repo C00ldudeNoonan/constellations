@@ -57,11 +57,12 @@ from .revocations import (
 from .submission import (
     MAX_SOURCES,
     ClearedFindings,
-    SessionShareSubmission,
+    SessionSubmission,
     SessionWithdrawal,
     ShareFileError,
     ShareSubmission,
     ShareWithdrawal,
+    StatedFacts,
     Submission,
     parse_share_file,
     session_share_content_hash,
@@ -135,6 +136,8 @@ class SubmissionReview:
     cleared: tuple[CredentialFinding, ...]
     # The same from the sender, by their claim. None if they made none.
     cleared_by_sender: ClearedFindings | None
+    # What the sender said of a session's repositories and workflows.
+    stated: StatedFacts | None
     verdict: ShareVerdict
     previous: LandedShare | None
     review_hash: str
@@ -179,7 +182,7 @@ _STILL_WAITING = "If the share's own file has not been accepted yet, delete that
 # Every `kind` a session lands as. A withdrawal of the session covers them all.
 SESSION_KINDS = ("findings", "transcript")
 
-AnySubmission = Submission | SessionShareSubmission
+AnySubmission = Submission | SessionSubmission
 
 
 def receive_share(
@@ -252,7 +255,7 @@ def _receive_submission(
                     adapter,
                     declared,
                     group,
-                    is_session=isinstance(submission, SessionShareSubmission),
+                    is_session=isinstance(submission, SessionSubmission),
                 ),
                 group,
             ),
@@ -487,6 +490,7 @@ def _review_submission(
         if submission.source_context_ids is None
         else tuple(sorted(set(submission.source_context_ids)))
     )
+    stated = _stated(submission)
     row = LandingRow(
         share_id=share_id_for(
             owner_subject=sender.subject, kind=submission.kind, origin_id=submission.origin_id
@@ -509,6 +513,7 @@ def _review_submission(
         prepared_at=_in_utc(submission.prepared_at),
         accepted_at=now,
         accepted_by=accepted_by,
+        session_facts=None if stated is None else stated.model_dump_json(),
     )
     _refuse_what_was_taken_back(adapter, row)
     previous = None if adapter is None else read_landed(adapter, row.share_id)
@@ -546,6 +551,7 @@ def _review_submission(
         replaced=redacted.replaced,
         cleared=cleared,
         cleared_by_sender=claim,
+        stated=stated,
         verdict=verdict,
         previous=previous,
         review_hash=review_hash,
@@ -627,7 +633,7 @@ def _landed_content_hash(
     access_groups: tuple[str, ...],
     source_ids: tuple[str, ...] | None,
 ) -> str:
-    if isinstance(submission, SessionShareSubmission):
+    if isinstance(submission, SessionSubmission):
         return session_share_content_hash(
             content=submission.kind,
             session_id=submission.origin_id,
@@ -636,6 +642,7 @@ def _landed_content_hash(
             body=redacted.body,
             access_groups=access_groups,
             source_context_ids=source_ids or (),
+            stated=submission.stated_facts(),
         )
     return share_content_hash(
         title=redacted.title,
@@ -650,7 +657,8 @@ def _evaluate(
     sources: tuple[ResolvedSource | UnresolvedSource, ...] | None,
     group: Group,
 ) -> ShareVerdict:
-    session = submission if isinstance(submission, SessionShareSubmission) else None
+    session = submission if isinstance(submission, SessionSubmission) else None
+    stated = _stated(submission)
     return evaluate_share(
         ShareFacts(
             kind="document" if session is None else "session",
@@ -660,6 +668,10 @@ def _evaluate(
             # that check: the reviewer and the person's own side are the rest.
             session_id=None if session is None else session.origin_id,
             session_group_id=None if session is None else session.session_group_id,
+            # Claims too. A file that states none, from a sender who skipped the
+            # check or whose copy of the policy did not ask, leaves them unknown.
+            repositories=None if stated is None else stated.repositories,
+            workflows=None if stated is None else stated.workflows,
             # The person's side is not checked here, so this decides nothing.
             explicit_consent=False,
             is_public=False,
@@ -669,6 +681,10 @@ def _evaluate(
         person=PersonPolicyNotHeld(),
         org=group.policy,
     )
+
+
+def _stated(submission: AnySubmission) -> StatedFacts | None:
+    return submission.stated_facts() if isinstance(submission, SessionSubmission) else None
 
 
 def _resolved_sources(

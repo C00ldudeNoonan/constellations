@@ -316,7 +316,7 @@ def _with_rule(**rule: Any) -> dict[str, Any]:
     ("answer", "reason"),
     [
         # Read leniently, each of these would be a `deny` that is dropped.
-        (_served(ALLOWS, policy=_with_rule(match={"repo": [SENTINEL]})), "matching on `repo`"),
+        (_served(ALLOWS, policy=_with_rule(match={"topic": [SENTINEL]})), "matching on `topic`"),
         (_served(ALLOWS, policy=_with_rule(match={"kind": ["session"], SENTINEL: ["x"]})),
          "[rules.1.match]"),
         (_served(ALLOWS, policy=_with_rule()), "does not match the `policy_version`"),

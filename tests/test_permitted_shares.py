@@ -178,3 +178,33 @@ def test_a_session_the_policy_does_not_allow_now_is_left_out(
     assert _permitted(tmp_path, **changes) == []
 
     assert reason in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("facts", "reason"),
+    [
+        ('{"repositories": ["github.com/acme/billing"], "workflows": null}', None),
+        ('{"repositories": ["github.com/acme/platform"], "workflows": null}', "`deny` rule"),
+        # Accepted before the rule, or read by a model without the field.
+        (None, "`session_facts` among its fields"),
+        ('{"repositories": null, "workflows": ["release"]}', "has to be sent again"),
+        ("{}", "its `session_facts` are not valid"),
+    ],
+    ids=["another-repository", "denied", "none", "the-other-fact", "malformed"],
+)
+def test_a_rule_on_a_repository_is_asked_again_at_every_build(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, facts: str | None, reason: str | None
+) -> None:
+    """Issue #1137, ADR-0107."""
+    _policy(
+        tmp_path,
+        SESSION_RULE,
+        {"id": "no", "direction": "out", "action": "deny",
+         "match": {"kind": ["session"], "repo": ["github.com/acme/platform"]}},
+    )
+
+    shares = _permitted(tmp_path, kind="findings", origin_id=SESSION, session_facts=facts)
+
+    assert bool(shares) is (reason is None)
+    assert (reason or "") in caplog.text
+    assert "github.com" not in caplog.text

@@ -57,15 +57,18 @@ from ..sharing.ledger import (
 from ..sharing.notes import Note, NoteError, NoteId, discover_notes, note_id_for, read_note
 from ..sharing.org_policy import OrgPolicy, org_policy_from_file, org_policy_from_server
 from ..sharing.redaction import ShareRedactionError, redact_share
+from ..sharing.session_facts import SessionFacts, unknown_facts
 from ..sharing.session_sources import SourcesNotRecorded, session_sources
 from ..sharing.submission import (
     MAX_SOURCES,
     ClearedFindings,
     ClearedShareSubmission,
+    SessionFactsSubmission,
     SessionShareSubmission,
     SessionWithdrawal,
     ShareSubmission,
     ShareWithdrawal,
+    StatedFacts,
     session_share_content_hash,
     share_content_hash,
     text_problem,
@@ -100,6 +103,8 @@ class SessionShare:
     # Why the sources are not known. With one the share is refused, and
     # nothing overrides it.
     gap: str | None
+    # Its repositories and workflows, for the rules that match on them.
+    facts: SessionFacts
 
 
 @dataclass(frozen=True)
@@ -115,6 +120,9 @@ class Preview:
     body: str
     access_groups: tuple[str, ...]
     source_context_ids: tuple[str, ...] | None
+    # The part of a session's facts that leaves with it: what the org's rules
+    # match on. None when they match on neither, or neither is known.
+    stated: StatedFacts | None
     content_hash: str
     replaced: Mapping[str, int]
     # What looks like a credential and the person said is not one.
@@ -411,13 +419,19 @@ def _require_as_accepted(preview: Preview, proposal: Proposal, *, release_hold: 
             "is redacted differently now than when you proposed it"
             if preview.session is None
             else "is redacted differently now than when you proposed it, or its session has "
-            "used other group records since"
+            "used other group records since, or the group's rules now ask for other facts "
+            "about it"
         )
         raise ShareRefused(
             f"{preview.note.id} {why}, so this is not what you accepted. Propose it again"
         )
     if preview.verdict.decision == "hold" and not release_hold:
-        held_by = (*preview.verdict.person.policy_refs, *preview.verdict.org.policy_refs)
+        held_by = [
+            ref
+            for side in (preview.verdict.person, preview.verdict.org)
+            if side.outcome == "hold"
+            for ref in side.policy_refs
+        ]
         raise ShareRefused(
             f"a `hold` rule applies ({', '.join(held_by)}). Add --release-hold to send it anyway"
         )
@@ -425,8 +439,22 @@ def _require_as_accepted(preview: Preview, proposal: Proposal, *, release_hold: 
 
 def _session_submission(
     preview: Preview, session: SessionShare, *, now: datetime
-) -> SessionShareSubmission:
+) -> SessionShareSubmission | SessionFactsSubmission:
     assert preview.source_context_ids is not None  # a session with a gap is refused
+    if preview.stated is not None:
+        return SessionFactsSubmission(
+            kind=session.content,
+            origin_id=session.session_id,
+            session_group_id=session.session_group_id,
+            prepared_at=now,
+            title=preview.title,
+            body=preview.body,
+            access_groups=preview.access_groups,
+            source_context_ids=preview.source_context_ids,
+            content_hash=preview.content_hash,
+            not_a_credential=_cleared_claim(preview),
+            stated=preview.stated,
+        )
     return SessionShareSubmission(
         kind=session.content,
         origin_id=session.session_id,
@@ -825,7 +853,7 @@ def _session_share(
         ref = refs.get(named(session_id))
         return None if ref is None else _involved_document(ref)
 
-    def share(documents: int | None, gap: str | None) -> SessionShare:
+    def share(documents: int | None, gap: str | None, facts: SessionFacts) -> SessionShare:
         return SessionShare(
             session_id=document.session_id,
             session_group_id=document.session_group_id,
@@ -834,6 +862,7 @@ def _session_share(
             findings=findings,
             documents=documents,
             gap=gap,
+            facts=facts,
         )
 
     # A subagent's document found by its name joins in even if the session does
@@ -849,13 +878,14 @@ def _session_share(
         ]
         found = session_sources(document, landed=landed, also=also)
     except SourcesNotRecorded as error:
-        return (), share(None, str(error))
+        # The same documents hold the facts, so a gap in one is a gap in both.
+        return (), share(None, str(error), unknown_facts("see Sources"))
     if len(found.context_ids) > MAX_SOURCES:
         raise ShareRefused(
             f"this session used {len(found.context_ids):,} group records, and a share carries "
             f"at most {MAX_SOURCES:,}"
         )
-    return found.context_ids, share(found.documents, None)
+    return found.context_ids, share(found.documents, None, found.facts)
 
 
 def _involved_document(ref: DocumentRef) -> TranscriptDocument:
@@ -894,6 +924,8 @@ def _prepare(
             content=None if session is None else session.content,
             session_id=None if session is None else session.session_id,
             session_group_id=None if session is None else session.session_group_id,
+            repositories=None if session is None else session.facts.repositories,
+            workflows=None if session is None else session.facts.workflows,
             # Running this command for this note or session, in this form, is
             # the consent. The person's own `deny` and `hold` rules still apply.
             explicit_consent=True,
@@ -909,12 +941,14 @@ def _prepare(
     except ShareRedactionError as error:
         raise ShareRefused(str(error)) from error
     _require_shareable_text(note.id, redacted.title, redacted.body)
+    stated = None if session is None else _facts_to_state(session.facts, org.policy)
     content_hash = _content_hash(
         session,
         title=redacted.title,
         body=redacted.body,
         access_groups=access_groups,
         source_context_ids=source_context_ids,
+        stated=stated,
     )
     # Before a `Preview` exists, so that nothing can print the text it refused.
     try:
@@ -935,6 +969,7 @@ def _prepare(
         body=redacted.body,
         access_groups=access_groups,
         source_context_ids=source_context_ids,
+        stated=stated,
         content_hash=content_hash,
         replaced=redacted.replaced,
         cleared=cleared,
@@ -942,6 +977,20 @@ def _prepare(
         org_policy_source=org.source,
         policy_errors=tuple(errors),
     )
+
+
+def _facts_to_state(
+    facts: SessionFacts, org: SharingPolicy | PolicyUnavailable
+) -> StatedFacts | None:
+    """What the group needs to check its own rules, and nothing it does not ask
+    for: a repository or a command can be the person's own business."""
+    if isinstance(org, PolicyUnavailable):
+        return None
+    repositories = facts.repositories if org.sessions_matched_on("repo") else None
+    workflows = facts.workflows if org.sessions_matched_on("workflow") else None
+    if repositories is None and workflows is None:
+        return None
+    return StatedFacts(repositories=repositories, workflows=workflows)
 
 
 def _sources_known_here(session: SessionShare | None) -> tuple[()] | None:
@@ -968,6 +1017,7 @@ def _content_hash(
     body: str,
     access_groups: tuple[str, ...],
     source_context_ids: tuple[str, ...] | None,
+    stated: StatedFacts | None,
 ) -> str:
     if session is None:
         return share_content_hash(
@@ -992,6 +1042,7 @@ def _content_hash(
         body=body,
         access_groups=access_groups,
         source_context_ids=source_context_ids or (),
+        stated=stated,
     )
 
 

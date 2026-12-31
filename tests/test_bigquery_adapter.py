@@ -7467,15 +7467,27 @@ def test_integration_dataframe_type_drift_is_refused_before_any_write() -> None:
         adapter._reset_storage_for_test()
 
 
-def _share_row() -> LandingRow:
+def _share_row(session_facts: str | None = None) -> LandingRow:
     at = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
     return LandingRow(
         share_id="s", kind="document", owner_subject="ana", owner_verified_by="operator",
         origin_id="a" * 32, origin_locator=None, title="t", body="b", submitted_content_hash="h",
         content_hash="h", access_groups=("eng", "platform"), policy_ref="org:notes",
         policy_version="v", source_context_ids=None, prepared_at=at, accepted_at=at,
-        accepted_by="operator-1",
+        accepted_by="operator-1", session_facts=session_facts,
     )
+
+
+def _landing_adapter(client: _FakeClient) -> BigQueryAdapter:
+    """The fake has no Arrow result, which is how a table's columns are read."""
+    adapter = _adapter(client)
+
+    def columns(table: str) -> pl.DataFrame:
+        fields = client.tables[f"proj.ds.{table}"]
+        return pl.DataFrame(schema={field.name: pl.String for field in fields})
+
+    adapter.read_table_schema = columns  # ty: ignore[invalid-assignment]
+    return adapter
 
 
 @pytest.mark.parametrize("exists", [False, True])
@@ -7495,7 +7507,7 @@ def test_a_landed_share_is_sent_with_access_groups_as_an_array(exists: bool) -> 
             for name in landing_schema()
         ]
 
-    land(_adapter(client), _share_row())
+    land(_landing_adapter(client), _share_row())
 
     payload, table, job_config = client.loads[0]
     assert LANDING_RELATION in table
@@ -7506,6 +7518,30 @@ def test_a_landed_share_is_sent_with_access_groups_as_an_array(exists: bool) -> 
     assert frame["access_groups"].to_list() == [["eng", "platform"]]
     merged = [sql for sql, _ in client.queries if "MERGE" in sql]
     assert bool(merged) is exists
+
+
+@pytest.mark.parametrize("stated", [None, '{"repositories":null,"workflows":[]}'])
+def test_a_landing_table_from_an_earlier_stel_gains_the_facts_when_one_has_them(
+    stated: str | None,
+) -> None:
+    """Issue #1137. Not run against BigQuery: what is pinned is what it is sent."""
+    client = _FakeClient()
+    client.tables[f"proj.ds.{LANDING_RELATION}"] = [
+        SimpleNamespace(
+            name=name,
+            field_type="TIMESTAMP" if name.endswith("_at") else "STRING",
+            mode="REPEATED" if name in ("access_groups", "source_context_ids") else "NULLABLE",
+        )
+        for name in landing_schema()
+        if name != "session_facts"
+    ]
+
+    land(_landing_adapter(client), _share_row(stated))
+
+    frame = pl.read_parquet(io.BytesIO(client.loads[0][0]))
+    assert ("session_facts" in frame.columns) is (stated is not None)
+    (merge,) = [sql for sql, _ in client.queries if "MERGE" in sql]
+    assert ("session_facts" in merge) is (stated is not None)
 
 
 # --- a column that is empty in every row (issue #1134) -------------------------

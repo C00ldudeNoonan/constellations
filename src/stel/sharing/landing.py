@@ -74,6 +74,15 @@ class LandingRow:
     prepared_at: datetime
     accepted_at: datetime
     accepted_by: str
+    # The `StatedFacts` of a session as JSON text, so that a build can ask the
+    # policy again. One column and not two arrays: BigQuery has no null array,
+    # and "ran no workflow" is not "not stated". None for everything else.
+    session_facts: str | None
+
+
+# Added in ADR-0107. A relation made before it does not have it until a row
+# needs it, so a group whose rules never ask for a fact keeps the relation it has.
+_FACTS_COLUMN = "session_facts"
 
 
 @dataclass(frozen=True)
@@ -116,7 +125,13 @@ def landing_schema() -> dict[str, pl.DataType]:
 def read_landed(adapter: WarehouseAdapter, share_id: str) -> LandedShare | None:
     if not adapter.relation_exists(LANDING_RELATION):
         return None
-    require_columns(adapter, LANDING_RELATION, landing_schema(), "access_groups")
+    require_columns(
+        adapter,
+        LANDING_RELATION,
+        landing_schema(),
+        "access_groups",
+        optional=frozenset({_FACTS_COLUMN}),
+    )
     rows: list[dict[str, Any]] = []
     with adapter.table_snapshot(
         LANDING_RELATION,
@@ -148,14 +163,24 @@ def land(adapter: WarehouseAdapter, row: LandingRow) -> None:
     import polars as pl
 
     values = {field.name: getattr(row, field.name) for field in dataclasses.fields(row)}
+    schema = landing_schema()
+    lacks_facts = (
+        adapter.relation_exists(LANDING_RELATION)
+        and _FACTS_COLUMN not in adapter.read_table_schema(LANDING_RELATION).schema
+    )
+    if lacks_facts and row.session_facts is None:
+        del schema[_FACTS_COLUMN], values[_FACTS_COLUMN]
     values["access_groups"] = list(row.access_groups)
     if row.source_context_ids is not None:
         values["source_context_ids"] = list(row.source_context_ids)
     adapter.materialize_incremental(
         LANDING_RELATION,
-        pl.DataFrame([values], schema=landing_schema()),
+        pl.DataFrame([values], schema=schema),
         key_col=_KEY,
-        on_schema_change="fail",
+        # The relation's columns were checked when its row was read.
+        on_schema_change=(
+            "append_new_columns" if lacks_facts and row.session_facts is not None else "fail"
+        ),
     )
 
 
@@ -166,14 +191,20 @@ def remove(adapter: WarehouseAdapter, share_id: str) -> None:
 
 
 def require_columns(
-    adapter: WarehouseAdapter, relation: str, schema: dict[str, pl.DataType], array: str
+    adapter: WarehouseAdapter,
+    relation: str,
+    schema: dict[str, pl.DataType],
+    array: str,
+    *,
+    optional: frozenset[str],
 ) -> None:
     """Refuse a relation that has not exactly the columns stel gave it. `array`
-    is one that has to be a real array."""
+    is one that has to be a real array, and `optional` are those a relation made
+    by an earlier stel may lack."""
     import polars as pl
 
     present = dict(adapter.read_table_schema(relation).schema)
-    if set(present) != set(schema) or not isinstance(present[array], pl.List):
+    if set(present) | optional != set(schema) or not isinstance(present[array], pl.List):
         raise LandingError(
             f"`{relation}` does not have the columns `stel intake` writes, so something "
             "else made it. Rename or drop it"

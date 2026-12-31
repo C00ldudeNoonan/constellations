@@ -105,10 +105,9 @@ def test_an_unknown_version_is_refused_first(version: object) -> None:
     assert len(message.splitlines()) == 2
 
 
-@pytest.mark.parametrize("matcher", ["repo", "workflow", "topic"])
-def test_an_unimplemented_matcher_is_refused_by_name(matcher: str) -> None:
-    message = _refused(_policy(_rule(match={matcher: [SECRET], "session": ["s-1"]})))
-    assert f"does not implement matching on `{matcher}`" in message
+def test_an_unimplemented_matcher_is_refused_by_name() -> None:
+    message = _refused(_policy(_rule(match={"topic": [SECRET], "session": ["s-1"]})))
+    assert "does not implement matching on `topic`" in message
 
 
 @pytest.mark.parametrize("layer", ["person", "org"])
@@ -151,7 +150,8 @@ def test_a_bad_value_is_located_and_never_repeated(rule: dict[Any, Any], expecte
 
 @pytest.mark.parametrize(
     "match",
-    ["match:", "match: {}", "match: {session: }", "match: {session: []}", "match: {kind: }"],
+    ["match:", "match: {}", "match: {session: }", "match: {session: []}", "match: {kind: }",
+     "match: {repo: }", "match: {workflow: []}"],
 )
 def test_an_emptied_match_does_not_become_match_everything(match: str) -> None:
     """`session:` with its values deleted is YAML null. Read as "not set" it
@@ -330,7 +330,10 @@ def test_the_documented_policy_loads_and_does_what_the_reference_says() -> None:
         ("platform-sessions", "allow", ("session",)),
         ("platform-notes", "allow", ("document",)),
         ("incident-review", "deny", ("session",)),
+        ("release-review", "hold", ("session",)),
     ]
+    assert policy.rules[3].repositories == ("github.com/acme/platform",)
+    assert policy.rules[3].workflows == ("release", "release-*")
 
 
 def test_a_policy_sent_as_data_is_the_same_policy() -> None:
@@ -348,7 +351,9 @@ def test_a_policy_sent_as_data_is_validated_like_a_file_and_never_quoted() -> No
     rule = {"id": "a", "direction": "out", "action": "deny"}
     for rules, reason in (
         ([{**rule, secret: 1}], "[rules.0]"),
-        ([{**rule, "match": {"repo": [secret]}}], "does not implement matching on `repo`"),
+        ([{**rule, "match": {"topic": [secret]}}], "does not implement matching on `topic`"),
+        ([{**rule, "match": {"repo": [secret]}}], "[rules.0.match.repo.0]"),
+        ([{**rule, "match": {"workflow": [f"/{secret}"]}}], "[rules.0.match.workflow.0]"),
         ([{**rule, "match": {"kind": [secret]}}], "[rules.0.match.kind.0]"),
         ([{**rule, "action": "allow"}], "must list `access_groups`"),
         ([rule, rule], "another rule has this `id`"),

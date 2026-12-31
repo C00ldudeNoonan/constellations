@@ -52,6 +52,8 @@ def _session(**changes: Any) -> ShareFacts:
         "content": "findings",
         "session_id": "s-1",
         "session_group_id": None,
+        "repositories": None,
+        "workflows": None,
         "explicit_consent": False,
         "is_public": False,
         "access_groups": ("eng",),

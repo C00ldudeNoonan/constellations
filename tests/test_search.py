@@ -301,6 +301,56 @@ def test_array_user_filter_survives_publication_and_incremental_rerun(tmp_path: 
         assert hits[0].metadata["category"] == ["prices", "economic"]
 
 
+def test_a_long_document_leaves_room_and_the_cli_can_cap_or_restore_it(tmp_path: Path) -> None:
+    """Issue #1156, on a real index: the long report's chunks all rank above the
+    short document's, and filled the page."""
+    project = _write_project(tmp_path)
+    parts = [f"tariff tariff tariff part{number} " + "x" * 960 for number in range(6)]
+    for name, body in {
+        "long.json": "\n\n".join(parts),
+        "short.json": "A tariff note. " + "Other words follow here. " * 30,
+    }.items():
+        (project / "data" / name).write_text(
+            json.dumps({"title": name, "body": body, "category": "trade"}), encoding="utf-8"
+        )
+    run_project(project)
+
+    def titles(*arguments: str) -> list[tuple[str, int | None]]:
+        found = CliRunner().invoke(
+            cli,
+            ["--project-dir", str(project), "search", "--model", "release_search", "--query",
+             "tariff", "--mode", "text", "--output", "json", *arguments],
+        )
+        assert found.exit_code == 0, found.output
+        return [
+            (hit["document_id"], hit["more_chunks_matched"]) for hit in json.loads(found.output)
+        ]
+
+    by_chunk = titles("--limit", "3", "--group-by", "chunk")
+    long = by_chunk[0][0]
+    assert [document for document, _ in by_chunk] == [long] * 3
+    default = titles("--limit", "3")
+    assert [document == long for document, _ in default] == [True, False, True]
+    total = 3 + (by_chunk[0][1] or 0)
+    assert default[0][1] == total - 2
+    assert titles("--max-chunks-per-document", "1") == [(long, total - 1), (default[1][0], 0)]
+
+    path = project / "models" / "search.yml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace("document_id_field: document_id", "document_id_field: null"),
+        encoding="utf-8",
+    )
+    with pytest.raises(SearchError, match="declares no document_id_field"):
+        search(
+            project,
+            SearchRequest(
+                model="release_search", query="tariff", mode=SearchMode.TEXT,
+                max_chunks_per_document=1,
+            ),
+        )
+
+
 def test_search_cli_emits_stable_json_and_human_provenance(
     published_project: Path,
 ) -> None:

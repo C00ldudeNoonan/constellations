@@ -666,6 +666,22 @@ def show(ctx: click.Context, model_name: str, limit: int) -> None:
     help="Candidates requested per retrieval mode before fusion.",
 )
 @click.option(
+    "--max-chunks-per-document",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Most results from one document. 1 gives one result per document.",
+)
+@click.option(
+    "--group-by",
+    type=click.Choice(["document", "chunk"]),
+    default="document",
+    show_default=True,
+    help=(
+        "Order of a text or vector search. 'document' puts every document's best "
+        "chunk before any second one; 'chunk' keeps the order of the index."
+    ),
+)
+@click.option(
     "--filter",
     "filter_values",
     type=(
@@ -710,6 +726,8 @@ def search_command(
     mode: str,
     limit: int,
     candidate_limit: int | None,
+    max_chunks_per_document: int | None,
+    group_by: str,
     filter_values: tuple[tuple[str, str, str], ...],
     fields: tuple[str, ...],
     vector_json: str | None,
@@ -725,7 +743,7 @@ def search_command(
     """
     from .cli_services.context import CONFIG_ERRORS as _CONFIG_ERRORS
     from .cli_services.context import ConfigClickError
-    from .search import SearchError, SearchMode, SearchRequest
+    from .search import SearchError, SearchGrouping, SearchMode, SearchRequest
     from .search import search as run_search
     _configure_output(
         verbose, diagnostics_file=diagnostics_file, json_output=output_format == "json"
@@ -748,6 +766,8 @@ def search_command(
             candidate_limit=candidate_limit,
             filters=filters,
             fields=fields,
+            max_chunks_per_document=max_chunks_per_document,
+            group_by=SearchGrouping(group_by),
         )
         outcome = run_search(
             project_dir,

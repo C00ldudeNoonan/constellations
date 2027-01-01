@@ -34,12 +34,13 @@ from stel.mcp_server.contracts import (
     ScopeReport,
     SearchContextRequest,
     SearchContextResponse,
+    SearchContextResult,
     ToolError,
 )
 from stel.mcp_server.federation import interleave
 from stel.mcp_server.server import create_mcp_server
 from stel.mcp_server.service import ContextServerSettings, ContextService
-from stel.mcp_server.upstream import HttpGroupContext
+from stel.mcp_server.upstream import HttpGroupContext, UpstreamFailure
 from stel.search import SearchError
 from stel.transcripts.context_calls import parse_context_call
 from stel.transcripts.events import ContextCall, ContextRead
@@ -123,6 +124,22 @@ def test_a_groups_own_ranks_order_its_hits_and_number_nothing() -> None:
         ("hit 2", 2),
         ("hit 11", 2),
         ("hit 12", 3),
+    ]
+
+
+def test_a_hit_the_merge_cut_is_counted_with_its_document() -> None:
+    def hit(number: int, document: int, more: int | None) -> SearchContextResult:
+        return group_hit(number, document_id=f"{document:032x}", more_chunks_matched=more)
+
+    merged = interleave(
+        [hit(1, 1, 4), hit(2, 1, 4), hit(3, 1, 4)],
+        # The same document id on the other side is another document, and an
+        # older group server counts nothing.
+        [hit(1, 1, None), hit(2, 1, None)],
+        limit=2,
+    )
+    assert [(item.scope, item.more_chunks_matched) for item in merged] == [
+        ("personal", 6), ("group", None),
     ]
 
 
@@ -599,6 +616,64 @@ def test_the_new_arguments_are_never_on_the_wire(
     assert {params["arguments"]["model"] for params in sent} == {"filings"}
     # `titles` is newer than some groups too (ADR-0109).
     assert sent[0]["arguments"]["detail"] == "lean"
+
+
+def test_grouping_is_sent_only_when_asked_for(
+    scripted: ScriptedServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older group server refuses both arguments, so a search that uses
+    neither must not carry them (#1156)."""
+    scripted.on_call = lambda handler, message: send_json(
+        handler, 200, rpc_result(message, tool_result({"schema_version": "mcp_context/v2"}))
+    )
+    client = _client(monkeypatch, scripted.url)
+    request = SearchContextRequest(model="filings", query="q", mode="text")
+    for update in (
+        {}, {"max_chunks_per_document": 1}, {"group_by": "chunk"},
+    ):
+        assert client.search_context(
+            request.model_copy(update=update), within_seconds=20
+        ).error is None
+
+    sent = [call["message"]["params"]["arguments"] for call in scripted.calls()]
+    names = ("max_chunks_per_document", "group_by")
+    assert [{name: item[name] for name in names if name in item} for item in sent] == [
+        {}, {"max_chunks_per_document": 1}, {"group_by": "chunk"},
+    ]
+
+
+class _NewerRequest(SearchContextRequest):
+    """A request with an argument that this version's own server does not know."""
+
+    from_the_future: int = 1
+
+
+def test_an_older_group_server_refuses_and_the_personal_hits_stay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stel's real server, asked with an argument it does not know, stands for a
+    group server older than `max_chunks_per_document`."""
+    with group_server(json_response=True) as (url, _):
+        client = _client(monkeypatch, url)
+        request = _NewerRequest(model="context_search", query="inflation")
+        unexplained = client.search_context(request, within_seconds=20)
+        capped = request.model_copy(update={"max_chunks_per_document": 1})
+        explained = client.search_context(capped, within_seconds=20)
+        service = personal_service(client, context_search=TwoHitSearch())
+        try:
+            merged = service.search_context(
+                capped.model_copy(update={"group_model": "context_search"})
+            )
+        finally:
+            service.close()
+
+    assert unexplained.error == UpstreamFailure.NOT_THE_CONTRACT.value
+    assert explained.error == UpstreamFailure.ARGUMENTS_REFUSED.value
+    assert explained.error is not None and not explained.error.retryable
+    assert merged.error is None
+    assert [hit.scope for hit in merged.results] == ["personal"]
+    assert merged.scopes[-1].status == "missing"
+    assert merged.scopes[-1].error == UpstreamFailure.ARGUMENTS_REFUSED.value
 
 
 def test_the_client_keeps_to_the_time_it_is_given(

@@ -40,6 +40,7 @@ def shortened(
             citation=hit.citation,
             scope=hit.scope,
             scope_rank=hit.scope_rank,
+            more_chunks_matched=hit.more_chunks_matched,
         )
     # Sliced as text, so a character is never split; the server's byte cap has
     # been applied already and still holds.

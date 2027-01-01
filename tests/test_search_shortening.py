@@ -44,8 +44,9 @@ from tests.support_mcp_wire import FakeRepository, _fixture_rows
 
 TITLED = {"title": "Prices in July", "section": "Économie"}
 
-# Recorded from the code before these arguments existed, plus the field every
-# response has gained since: `text_no_match_reason` (#1157).
+# Recorded from the code before these arguments existed, plus the two fields that
+# every response has gained since: `text_no_match_reason` (#1157) and
+# `more_chunks_matched` (#1156).
 DEFAULT_RESPONSE = (
     '{"schema_version":"mcp_context/v2","results":[{"rank":1,"score":1.0,'
     '"document_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",'
@@ -67,7 +68,8 @@ DEFAULT_RESPONSE = (
     '"freshness":null,"lineage":null,'
     '"attributes":{"title":"Prices in July","section":"Économie"},'
     '"matched_terms":[],"served_model":"context_search","served_generation":"g-test",'
-    '"scope":null,"scope_rank":null}],"detail":"lean","degraded":false,'
+    '"scope":null,"scope_rank":null,"more_chunks_matched":1}],"detail":"lean",'
+    '"degraded":false,'
     '"entity_scope_applied":null,"safe_error_code":null,'
     '"text_no_match_reason":null,"error":null,"scopes":[]}'
 )
@@ -218,7 +220,7 @@ def test_a_titles_row_is_what_opens_the_document_and_nothing_else() -> None:
     assert response.detail == "titles"
     assert set(row) == {
         "rank", "score", "document_id", "document_version_id", "context_id", "chunk_id",
-        "title", "citation",
+        "title", "citation", "more_chunks_matched",
     }  # fmt: skip
     assert row["title"] == "Prices in July"
     assert None not in row["citation"].values()

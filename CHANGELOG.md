@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.37.0 - 2027-01-01
 
 - **Overlapping runs on MotherDuck can leave old rows that later runs skip** (#920, ALE-949; ADR-0074). This was suspected and has now been seen on the live service. stel does not prevent it, so run one writer at a time for each `md:` database. The MotherDuck section of the reference says what can go wrong and how to rebuild a model. New live tests cover two overlapping runs.
 

@@ -1,6 +1,6 @@
 # ADR-0110: Text and vector searches take turns between documents by default, and a hit says what its document held back
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-31
 - **Prompted by:** #1156 (ALE-1520, theme ALE-48); extends
   [ADR-0036](0036-hybrid-search-fuses-documents-not-chunks.md) to searches with

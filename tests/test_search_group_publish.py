@@ -255,6 +255,16 @@ def test_query_group_routes_and_fuses_published_members(
         )
         assert embedding_calls == ["example"]
 
+        # The group says a query has no words only as each member does (#1157).
+        reasons = {
+            query: _search_group(
+                session, SearchRequest(model="filings", query=query, mode=SearchMode.TEXT),
+                members, max_fanout=4, policy_filters=(), timings=PhaseTimings(),
+            ).text_no_match_reason
+            for query in ("(*)", "zebra")
+        }
+        assert reasons == {"(*)": "no_searchable_terms", "zebra": None}
+
         seen_adapter_failure: list[bool] = []
         warehouse = session.warehouse
         validate = ServingCoordinator.validate_query

@@ -469,6 +469,25 @@ def test_a_group_call_spends_the_local_rate_limit() -> None:
     assert len(group.asked) == 1
 
 
+def test_each_side_says_why_its_own_text_channel_matched_nothing() -> None:
+    """Two indexes may keep different words, so neither answers for the other
+    (issue #1157). A group server from before the field leaves it null."""
+    group = FakeGroupContext(
+        search=SearchContextResponse(text_no_match_reason="no_searchable_terms")
+    )
+    service = personal_service(group)
+    merged = _search(service, group_model="filings", mode="text")
+    older = _search(
+        personal_service(FakeGroupContext()), group_model="filings", mode="text"
+    )
+
+    assert merged.text_no_match_reason is None
+    assert [report.text_no_match_reason for report in merged.scopes] == [
+        None, "no_searchable_terms",
+    ]
+    assert [report.text_no_match_reason for report in older.scopes] == [None, None]
+
+
 def test_whatever_a_group_calls_its_own_answer_it_is_labelled_group() -> None:
     """A group server may have an upstream itself, and label by its own lights."""
     group = FakeGroupContext(
@@ -541,7 +560,14 @@ def test_the_new_arguments_are_never_on_the_wire(
         # The client keeps the rule itself, whatever a caller hands it.
         client.search_context(
             SearchContextRequest(
-                model="filings", query="inflation", scope="group", group_model="other"
+                model="filings",
+                query="inflation",
+                scope="group",
+                group_model="other",
+                detail="titles",
+                snippet_chars=160,
+                max_entities=0,
+                response_budget_chars=4000,
             ),
             within_seconds=20,
         )
@@ -571,6 +597,8 @@ def test_the_new_arguments_are_never_on_the_wire(
         ["entity_id", "hops", "limit", "model", "relation_types", "schema_version"],
     ]
     assert {params["arguments"]["model"] for params in sent} == {"filings"}
+    # `titles` is newer than some groups too (ADR-0109).
+    assert sent[0]["arguments"]["detail"] == "lean"
 
 
 def test_the_client_keeps_to_the_time_it_is_given(

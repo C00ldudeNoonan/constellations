@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.37.0 - 2027-01-01
 
 - **A search can ask for shorter results** (#1154, ALE-1519, theme ALE-48; ADR-0109). `search_context` takes `detail: titles` (rank, score, ids, title and citation, about 400 characters a result where the default was 1,600 on the demo), `snippet_chars`, `max_entities`, and `response_budget_chars`, which drops results from the end and says how many in `rows_dropped` instead of refusing. Each can only ask for less than the server allows, and a call that uses none gets the response it always did. They work on a group's results whatever version the group's server runs. `title` is the attribute the search model declares `returned: true`, and null without one. The query log has five new columns: `detail`, `snippet_chars`, `max_entities`, `response_budget_chars` and `rows_dropped`.
 

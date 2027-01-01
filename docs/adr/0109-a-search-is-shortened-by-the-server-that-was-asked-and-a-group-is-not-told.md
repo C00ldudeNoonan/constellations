@@ -1,6 +1,6 @@
 # ADR-0109: A search is shortened by the server that was asked, and a group is not told
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-31
 - **Prompted by:** #1154 (ALE-1519)
 

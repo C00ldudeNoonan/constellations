@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import dagster as dg
 import pytest
 from dagster._core.test_utils import create_run_for_test
-from dagster_stel import StelProject, build_stel_assets, build_stel_downstream_sensor
+from dagster_stel import (
+    StelProject,
+    build_stel_assets,
+    build_stel_downstream_sensor,
+    build_stel_revoke_job,
+)
 from dagster_stel.assets import CHECK_NAME
 from dagster_stel.downstream import REFRESH_INPUTS_TAG, REFRESH_TAG
 from driver import DagsterSession
@@ -150,3 +156,68 @@ def test_a_refresh_that_is_under_way_is_not_asked_for_again(world: World) -> Non
     asked = {request.tags[REFRESH_TAG] for request in again.run_requests or []}
     assert asked == {"shop/totals_mart", "shop/digest_mail"}
     assert board.tags[REFRESH_INPUTS_TAG]
+
+
+def test_a_revoke_shares_the_pool_of_the_builds_and_needs_a_target() -> None:
+    project = _project(target="prod")
+
+    (node,) = build_stel_revoke_job(project).all_node_defs
+    assert isinstance(node, dg.OpDefinition)
+    assert node.pool == build_stel_assets(project).op.pool == "stel_shop_prod"
+    # Otherwise a project that lets the profile choose would fail every night.
+    with pytest.raises(dg.DagsterInvalidDefinitionError, match="target"):
+        build_stel_revoke_job(_project())
+
+
+@pytest.fixture
+def revoking(tmp_path: Path) -> tuple[World, DagsterSession]:
+    world = World(tmp_path, "revoked", real=None)
+    return world, DagsterSession(dataclasses.replace(world.scenario, target="dev"))
+
+
+def test_a_revoke_is_tried_again_only_when_stel_is_busy(
+    revoking: tuple[World, DagsterSession],
+) -> None:
+    world, session = revoking
+    revoke = world.recorded("revoke_again")
+    busy = revoke.changed()
+    held = recordings.load("held")["busy"].payload["metadata"]
+    busy["metadata"] |= {"outcome": "busy", "error": held["error"]}
+    world.reply(busy, 1)
+    world.reply(revoke.payload, 0)
+
+    assert session.revoke().state == "success"
+    assert len(world.calls()) == 2
+
+
+def test_an_unfinished_revoke_fails_once_with_what_to_do(
+    revoking: tuple[World, DagsterSession],
+) -> None:
+    """Somebody's text is still readable: the run must not pass, or be repeated."""
+    world, session = revoking
+    payload = world.recorded("revoke").changed()
+    error = {"code": "revocation_incomplete", "message": "still in: notes", "retryable": False}
+    payload["metadata"] |= {
+        "outcome": "failed", "error": {**error, "action": "Run `stel build --full-refresh`"},
+    }  # fmt: skip
+    world.reply(payload, 1)
+
+    unfinished = session.revoke()
+
+    assert unfinished.state == "failed"
+    assert "still in: notes" in unfinished.log
+    assert "stel build --full-refresh" in unfinished.log
+    assert len(world.calls()) == 1
+    # The share's id names what a person took back, and Dagster keeps its log.
+    assert payload["revocations"][0]["share_id"] not in unfinished.metadata
+
+
+def test_a_killed_revoke_says_it_is_still_due(revoking: tuple[World, DagsterSession]) -> None:
+    world, session = revoking
+    world.reply(world.recorded("revoke").payload, 137, behavior="cut")
+
+    killed = session.revoke()
+
+    assert killed.state == "failed"
+    assert "stays due" in killed.log
+    assert killed.refreshed == ()

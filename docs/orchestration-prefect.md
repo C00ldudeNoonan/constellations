@@ -164,6 +164,51 @@ that started during a refresh would find it not yet recorded, and start it again
 A run that crashed may not have given its slot back. A build therefore waits
 `slot_timeout_seconds` at most, and then fails with the name of the limit.
 
+## Delete what people took back
+
+When a person takes back a share, an operator accepts it with `stel intake`, and
+[`stel revoke`](reference.md#delete-what-was-taken-back) deletes what was built from
+it. A flow can run the second part:
+
+```python
+from prefect import flow
+
+from prefect_stel import StelProject, revoke_stel
+
+# The project you build with, with its target named.
+shop = StelProject(
+    project_dir="/opt/pipelines/shop",
+    command=["uv", "run", "--project", "/opt/stel", "stel"],
+    target="prod",
+)
+
+
+def notes_board() -> None:
+    """Whatever refreshes the dashboard that reads `notes`."""
+
+
+@flow
+def revoke_shares() -> None:
+    revoke_stel(shop, refresh={"notes_board": notes_board})
+```
+
+It runs `stel revoke --json` and has no config. stel knows what is due, so there is
+no list and no age to pass. With nothing due it succeeds, changes nothing and
+refreshes nothing, so you can schedule it.
+
+- **`target` must be set on the `StelProject`**, because the command deletes. Build
+  with that same project, or the two share neither the concurrency limit nor what is
+  remembered of the refreshes.
+- **It raises `StelRevokeError` if anything is left**, with what stel says to do about
+  it, and the share stays due. Only `busy`, or a failure stel calls retryable, is
+  tried again.
+- **`refresh` is what `build_stel` takes.** A refresh is not a deletion: a copy your
+  dashboard or snapshot kept is still there.
+- **The assets are reported by the next build**, because `stel revoke` does not report
+  each model.
+- **Prefect stores counts**: how many shares were due, finished, unfinished and
+  unverified. The notice for the person is a file in the stel project.
+
 ## Cancelling
 
 When a flow run is cancelled the build sends SIGINT to stel and everything it
@@ -214,7 +259,7 @@ would wait for the slot this run holds.
 
 ## What is not here
 
-- **Other commands.** Only `stel build` is run. `stel test`, `stel plan
+- **Other commands.** Only `stel build` and `stel revoke` are run. `stel test`, `stel plan
   --pending` and `stel source freshness` are in the contract and not yet in the
   package; `share`, `intake`, `grants` and the recovery commands are outside
   the contract on purpose. If you call them yourself: `stel source freshness`

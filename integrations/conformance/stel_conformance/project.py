@@ -6,6 +6,9 @@ recordings, and the cases marked **R** in ADR-0096 run real stel on it, so the
 two cannot describe different projects.
 
 Only the standard library: an integration's environment has no stel in it.
+
+A variant reads the shares a group's people sent, in place of a folder: the same
+three models, in a project where `stel revoke` has something to do.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ MODELS = ("notes", "totals", "digest")
 # Each declared downstream, and the one model it reads.
 DOWNSTREAMS = {"notes_board": "notes", "totals_mart": "totals", "digest_mail": "digest"}
 PROJECT_NAME = "shop"
+TARGET = "dev"
 
 _PASSING_TEST = "- not_null: note_id"
 _FAILING_TEST = "- matches_regex: {column: note_id, pattern: '^z'}"
@@ -43,7 +47,7 @@ def run(deps):
     if control.get("hang"):
         (_CONTROL / "pid").write_text(str(os.getpid()), encoding="utf-8")
         (_CONTROL / "started").write_text("", encoding="utf-8")
-        while True:
+        while not (_CONTROL / "released").exists():
             time.sleep(0.05)
     return deps["notes"].select("note_id")
 '''
@@ -145,6 +149,24 @@ def write_project(root: Path, *, guard: bool = False, failing_test: bool = False
         _write(root / name, text)
 
 
+def read_shares(root: Path) -> None:
+    """Make `notes` hold the landed shares instead of the documents of a folder."""
+    source = root / "sources" / "src.yml"
+    _write(
+        source,
+        "version: 2\nsources:\n  - name: docs\n    path: warehouse://stel_shares\n"
+        "    key_column: share_id\n",
+    )
+    for name in ("models/notes.yml", "transforms/totals.py"):
+        path = root / name
+        _write(path, path.read_text(encoding="utf-8").replace("note_id", "share_id"))
+    _write(
+        root / "sharing.yml",
+        "version: sharing_policy/v1\nrules:\n  - id: notes\n    direction: out\n"
+        "    match:\n      kind: [document]\n    action: allow\n    access_groups: [team]\n",
+    )
+
+
 def fix_test(root: Path) -> None:
     """Correct the test, with no new data."""
     path = root / "models" / "notes.yml"
@@ -155,8 +177,13 @@ def fix_test(root: Path) -> None:
 def tell_totals(root: Path, **orders: bool) -> None:
     """`raise=True`, `hang=True`, `signal=True`, or nothing to make it pass again."""
     _write(root / "control" / "totals.json", json.dumps(orders))
-    for leftover in ("started", "pid"):
+    for leftover in ("started", "pid", "released"):
         (root / "control" / leftover).unlink(missing_ok=True)
+
+
+def release_totals(root: Path) -> None:
+    """Let a hanging `totals`, and any that would hang after it, go on."""
+    _write(root / "control" / "released", "")
 
 
 def delete_a_document(root: Path) -> None:

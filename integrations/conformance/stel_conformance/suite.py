@@ -11,8 +11,7 @@ supplying a `conformance_driver` fixture (`contract.Driver`):
 
 Each test is named for its row in the table. A case marked **R** there also
 runs against a real stel when `STEL_CONFORMANCE_STEL` holds the command that
-starts one; otherwise that half is skipped. Cases 14 and 21 are not here: see
-the README beside this package.
+starts one; otherwise that half is skipped.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ import pytest
 
 from . import processes, recordings
 from .contract import Build, Driver, Observed
-from .project import DOWNSTREAMS, MODELS
+from .project import DOWNSTREAMS, MODELS, TARGET
 from .world import World, real_command
 
 _APPROVAL_OPTIONS = ("--approve-source-deletions", "--accept-reprocess", "--accept-cost")
@@ -303,6 +302,47 @@ def test_13_a_cancelled_build_is_interrupted_once_and_leaves_nothing_running(
     assert after.state == "success", after.log
 
 
+@pytest.mark.parametrize("limited", [True, False], ids=["limited", "unlimited"])
+def test_14_two_builds_at_once_wait_or_are_busy_and_do_not_mix(
+    anywhere: _MakeWorld, conformance_driver: Driver, limited: bool
+) -> None:
+    world = anywhere("chain")
+    session = conformance_driver(world.scenario)
+    overlap = world.overlap(limited=limited)
+    calls_before_release: list[int] = []
+
+    def release() -> None:
+        calls_before_release.append(len(world.calls()))
+        overlap.release()
+
+    first, second = session.build_twice_at_once(dataclasses.replace(overlap, release=release))
+
+    assert first.state == "success", first.log
+    assert first.published == frozenset(MODELS)
+    if limited:
+        # The orchestrator held the second back, so stel was not started for it.
+        assert calls_before_release == [1]
+        assert second.state == "success", second.log
+        assert "notes" not in second.published
+    else:
+        # stel refused it each time, while the first was still running.
+        assert calls_before_release == [2 + world.scenario.max_retries]
+        assert second.state == "failed"
+        assert "busy" in second.log
+        assert "stel writer-claim status" in second.log
+        assert second.published == frozenset()
+        assert _refreshes(first, second) == _EACH_ONCE
+    assert _refreshes(first, second)["notes_board"] == 1
+    assert set(_refreshes(first, second)) == set(DOWNSTREAMS)
+
+    world.given("unchanged")
+    after = session.build(Build())
+    assert after.state == "success", after.log
+    # What the two left behind is whole: `notes` has nothing new to report.
+    assert "notes" not in after.published
+    assert "notes_board" not in after.refreshed
+
+
 def test_15_a_model_with_no_row_fails_the_run_even_at_exit_0(
     stubbed: _MakeWorld, conformance_driver: Driver
 ) -> None:
@@ -408,6 +448,26 @@ def test_20_the_graph_is_the_same_with_and_without_a_search_model(
     assert with_search.edges == chain | {("notes", "notes_search")}
     assert "stel" not in sys.modules
 
+
+def test_21_a_revoke_run_twice_refreshes_each_downstream_after_the_first_only(
+    stubbed: _MakeWorld, conformance_driver: Driver
+) -> None:
+    world = stubbed("revoked")
+    session = conformance_driver(dataclasses.replace(world.scenario, target=TARGET))
+    world.given("first")
+    session.build(Build())
+    world.given("revoke")
+    first = session.revoke()
+    world.given("revoke_again")
+    again = session.revoke()
+
+    assert first.state == "success", first.log
+    assert again.state == "success", again.log
+    assert _refreshes(first) == _EACH_ONCE
+    assert again.refreshed == ()
+    # stel decides what is due: no session, no age and no approval is passed.
+    where = ["--project-dir", str(world.root), "--target", TARGET]
+    assert world.calls()[1:] == [["revoke", "--json", *where]] * 2
 
 
 __all__ = ["anywhere", "stubbed", *(name for name in dir() if name.startswith("test_"))]

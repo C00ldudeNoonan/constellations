@@ -508,3 +508,19 @@ retried step (case 4 tests it).
   Prefect's own runner raised in the flow's main thread, stel got one Ctrl+Break,
   nothing was left running, and the run ended `Cancelled`. Neither package has
   run in a deployed orchestrator, on Prefect Cloud, or against a cloud warehouse.
+
+- **#1113 and #1126 (ALE-1269, ALE-1270), 2026-12-31: cases 14 and 21 are in the
+  suite**, and both integrations pass them.
+
+  - **Case 14** runs with the orchestrator's limit and without it, against the stub
+    and real stel. With the limit, stel is not started for the second build until the
+    first has ended. Without it, stel answers `busy` and the second run fails.
+  - **Case 21** runs against the stub, with results recorded from real stel. Neither
+    package could run a revoke, so each gained the smallest thing that can:
+    `build_stel_revoke_job` and `revoke_stel`. They take no session, age or approval.
+    They need an explicit target, because `stel revoke` does. The revoke result has
+    no row for each model, so the next build reports the models it changed.
+  - **`dagster-stel` has run in one self-hosted Dagster** on a single Windows machine,
+    with the webserver, the daemon and the code server as separate processes. That is
+    not Dagster+ or a remote deployment. `prefect-stel` has run on neither Prefect Cloud
+    nor a remote worker.

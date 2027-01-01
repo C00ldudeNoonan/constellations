@@ -4726,7 +4726,7 @@ server stops. Give the store its own `path` to keep the warehouse file free; a
 run that publishes the index still needs the store's file, and is refused while
 the server has it open.
 
-Three behaviors are worth knowing before choosing it:
+Four behaviors are worth knowing before choosing it:
 
 **Approximate vector search is opt-in.** DuckDB will not build a persistent
 HNSW index unless `hnsw_experimental_persistence` is set, because that index
@@ -4751,6 +4751,24 @@ not compact on delete, so an incrementally churned index would grow without
 bound; the BM25 index is a snapshot of the table at build time rather than a
 live view. Both are rebuilt when a publish completes, which keeps publish cost
 predictable and query cost flat.
+
+**Text search drops digits by default.** The default `fts_ignore` pattern,
+`(\.|[^a-z])+`, treats every character that is not a letter as a space, and
+single letters are stop words. So `10-K`, `Q3` and `2024` have no searchable
+terms, and `sp500` is searched as `sp`, which also finds `sp600`. To search for
+such identifiers, keep the digits:
+
+```yaml
+          local:
+            type: duckdb
+            path: ./target/stel.duckdb
+            fts_ignore: "[^a-z0-9]+"
+```
+
+The next `stel run` rebuilds the text index with the new pattern, even if no
+row changed; until then the index keeps the old one. `10-K` is then searched as
+`10`, because `k` is still a stop word. LanceDB keeps digits, and has no setting
+for this.
 
 **Hybrid search is composed, not native.** DuckDB has no operator that blends
 `vss` and `fts` ranking, so hybrid runs both legs and stel fuses them with
@@ -5056,6 +5074,23 @@ stel search --model chunk_search --query "inflation" \
 stel search --model chunk_search --query "labor market" \
   --filter category in '["employment", "wages"]'
 ```
+
+### Text queries are literal
+
+A text query is never query syntax. Quotes, brackets, `*`, `-`, `:`, `AND`, `OR`
+and `NOT` are read as they are in a document, so `COUNT(*)` finds a chunk that
+contains it and `NOT revenue` still finds `revenue`. There is no phrase search:
+quotes change nothing. A chunk matches if it has any of the query's words.
+
+The index drops punctuation and stop words, so a query such as `(*)` or `the`
+has nothing to search for. That is not an error. A text search returns no
+results, a hybrid search returns the vector results alone, and `stel search`
+says so on stderr with the code `no_searchable_terms`, also under
+`--output json`. The MCP server returns the code as
+[`text_no_match_reason`](mcp-reference.md#limits-and-errors). A query whose
+words are in no document gets no code. Which words are dropped depends on the
+store: see [DuckDB-native search](#duckdb-native-search) for identifiers such as
+`10-K`.
 
 ### How hybrid ranks
 

@@ -113,6 +113,7 @@ TOOL_CONTRACT: dict[str, dict[str, Any]] = {
             "degraded",
             "entity_scope_applied",
             "safe_error_code",
+            "text_no_match_reason",
             "error",
             "scopes",
             "truncated",

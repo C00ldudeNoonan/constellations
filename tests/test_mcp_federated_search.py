@@ -469,6 +469,25 @@ def test_a_group_call_spends_the_local_rate_limit() -> None:
     assert len(group.asked) == 1
 
 
+def test_each_side_says_why_its_own_text_channel_matched_nothing() -> None:
+    """Two indexes may keep different words, so neither answers for the other
+    (issue #1157). A group server from before the field leaves it null."""
+    group = FakeGroupContext(
+        search=SearchContextResponse(text_no_match_reason="no_searchable_terms")
+    )
+    service = personal_service(group)
+    merged = _search(service, group_model="filings", mode="text")
+    older = _search(
+        personal_service(FakeGroupContext()), group_model="filings", mode="text"
+    )
+
+    assert merged.text_no_match_reason is None
+    assert [report.text_no_match_reason for report in merged.scopes] == [
+        None, "no_searchable_terms",
+    ]
+    assert [report.text_no_match_reason for report in older.scopes] == [None, None]
+
+
 def test_whatever_a_group_calls_its_own_answer_it_is_labelled_group() -> None:
     """A group server may have an upstream itself, and label by its own lights."""
     group = FakeGroupContext(

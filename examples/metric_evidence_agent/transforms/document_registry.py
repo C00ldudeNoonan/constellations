@@ -14,8 +14,10 @@ from stel.agent_context import (
 )
 
 _RECORDED_AT = datetime(2026, 7, 1, 12, tzinfo=UTC)
-_REFRESH_DUE_AT = datetime(2027, 1, 1, tzinfo=UTC)
-_STALE_AFTER = datetime(2027, 4, 1, tzinfo=UTC)
+# Far off on purpose: the example's documents never change, so a real date would
+# turn them stale one day, as 2027-01-01 did.
+_REFRESH_DUE_AT = datetime(2100, 1, 1, tzinfo=UTC)
+_STALE_AFTER = datetime(2100, 4, 1, tzinfo=UTC)
 
 
 def run(deps: dict[str, pl.DataFrame]) -> pl.DataFrame:

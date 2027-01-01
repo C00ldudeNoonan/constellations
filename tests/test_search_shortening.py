@@ -44,7 +44,8 @@ from tests.support_mcp_wire import FakeRepository, _fixture_rows
 
 TITLED = {"title": "Prices in July", "section": "Économie"}
 
-# Recorded from the code before these arguments existed.
+# Recorded from the code before these arguments existed, plus the field every
+# response has gained since: `text_no_match_reason` (#1157).
 DEFAULT_RESPONSE = (
     '{"schema_version":"mcp_context/v2","results":[{"rank":1,"score":1.0,'
     '"document_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",'
@@ -67,7 +68,8 @@ DEFAULT_RESPONSE = (
     '"attributes":{"title":"Prices in July","section":"Économie"},'
     '"matched_terms":[],"served_model":"context_search","served_generation":"g-test",'
     '"scope":null,"scope_rank":null}],"detail":"lean","degraded":false,'
-    '"entity_scope_applied":null,"safe_error_code":null,"error":null,"scopes":[]}'
+    '"entity_scope_applied":null,"safe_error_code":null,'
+    '"text_no_match_reason":null,"error":null,"scopes":[]}'
 )
 
 

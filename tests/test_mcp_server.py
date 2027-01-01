@@ -584,8 +584,9 @@ def _temporal() -> dict[str, Any]:
         "ingested_at": observed,
         "materialized_at": observed,
         "freshness_checked_at": observed,
-        "refresh_due_at": datetime(2027, 1, 1, tzinfo=UTC),
-        "stale_after": datetime(2027, 1, 1, tzinfo=UTC),
+        # Compared with the real clock, so not a date that will arrive.
+        "refresh_due_at": datetime(2100, 1, 1, tzinfo=UTC),
+        "stale_after": datetime(2100, 1, 1, tzinfo=UTC),
     }
 
 
@@ -1886,6 +1887,34 @@ class EmptySearch(FakeSearch):
         return SearchOutcome(
             results=(), degraded=self.degraded, safe_error_code=self.safe_error_code
         )
+
+
+def test_a_search_with_no_searchable_terms_says_so() -> None:
+    """An agent can tell a query to rewrite from an index with no answer (#1157)."""
+
+    class NoTermsSearch(FakeSearch):
+        def execute(self, *args: Any, **kwargs: Any) -> SearchOutcome:
+            return replace(
+                super().execute(*args, **kwargs),
+                results=(),
+                text_no_match_reason="no_searchable_terms",
+            )
+
+    replies = []
+    for double in (NoTermsSearch(), FakeSearch()):
+        service, _ = _service(search=double)
+        try:
+            replies.append(
+                service.search_context(
+                    SearchContextRequest(model="context_search", query="(*)", mode="text")
+                )
+            )
+        finally:
+            service.close()
+
+    assert [(reply.error, reply.text_no_match_reason) for reply in replies] == [
+        (None, "no_searchable_terms"), (None, None),
+    ]
 
 
 def test_a_zero_result_query_is_logged_as_such() -> None:

@@ -487,6 +487,65 @@ def test_error_text_never_carries_the_database_path(tmp_path: Path) -> None:
 
 # ─── review follow-ups (PR #400) ────────────────────────────────────────────
 
+_IDENTIFIER_TEXTS = {
+    "10k": "the annual 10-K report",
+    "8k": "the 8-K notice",
+    "q3": "Q3 results beat",
+    "sp500": "the sp500 index closed",
+    "sp600": "the sp600 index closed",
+}
+
+
+@pytest.mark.parametrize(
+    ("ignore", "expected"),
+    [
+        # The default drops digits. What is left of 10-K and Q3 is a stop word,
+        # and what is left of sp500 is also what is left of sp600.
+        (None, {"10-K": set(), "Q3": set(), "sp500": {"sp500", "sp600"}}),
+        # What docs/reference.md says to set to keep them.
+        (r"[^a-z0-9]+", {"10-K": {"10k"}, "Q3": {"q3"}, "sp500": {"sp500"}}),
+    ],
+)
+def test_digits_are_searchable_only_when_the_profile_keeps_them(
+    tmp_path: Path, ignore: str | None, expected: dict[str, set[str]]
+) -> None:
+    """The documented limit of the default tokenizer, and the setting that lifts
+    it (issue #1157). An index already published takes the setting the next
+    time its indexes are built, so the change is made on one here."""
+
+    default = DuckDBConfig(path=str(tmp_path / "ids.duckdb"))
+
+    def opened(config: DuckDBConfig) -> DuckDBStore:
+        return DuckDBStore(
+            config, project_name="proj", target_name="dev", alias="default",
+            role=StoreRole.PUBLISH,
+        )
+
+    with opened(default) as store:
+        name = store.physical_collection("ctx")
+        store.create_collection(_spec(name))
+        rows = [
+            IndexedRow(
+                key,
+                {
+                    "id": key, "body": body, "tenant_id": "acme",
+                    "access_groups": [], "embedding": [1.0, 0.0, 0.0],
+                },
+                f"fp-{key}",
+            )
+            for key, body in _IDENTIFIER_TEXTS.items()
+        ]
+        store.upsert(name, rows, id_field="id", mutation_digest="ids")
+        store.ensure_indexes(_spec(name))
+    chosen = default if ignore is None else default.model_copy(update={"fts_ignore": ignore})
+    with opened(chosen) as store:
+        store.ensure_indexes(_spec(name))
+        for query, ids in expected.items():
+            table = store.text_search(name, query, text_field="body", limit=5)
+            assert set(table.column("id").to_pylist()) == ids, query
+            assert store.has_searchable_terms(name, query, text_field="body") is bool(ids)
+
+
 MULTI_FIELD_SCHEMA = pa.schema(
     [
         pa.field("id", pa.string()),

@@ -1040,4 +1040,22 @@ class RetrievalStore(ABC):
         limit: int,
         columns: Sequence[str] | None = None,
         predicates: Sequence[RetrievalPredicate] = (),
-    ) -> pa.Table: ...
+    ) -> pa.Table:
+        """Rank rows by BM25 over `text_field`.
+
+        `query` is literal text, never the store's query syntax: quotes,
+        operators and punctuation are tokenized as they are in a document, so
+        no query string is malformed (issue #1157).
+        """
+
+    @abstractmethod
+    def has_searchable_terms(
+        self, collection: str, query: str, *, text_field: str
+    ) -> bool | None:
+        """Whether the published text index keeps any word of `query`.
+
+        Must be answered with that index's own tokenizer, stop words included,
+        never a separate guess at them: False tells a reader that no document
+        could have matched. None is "this store cannot tell". Asked only after
+        a text search found nothing.
+        """

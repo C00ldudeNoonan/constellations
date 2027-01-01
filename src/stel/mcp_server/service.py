@@ -1816,6 +1816,7 @@ class ContextService:
             degraded=outcome.degraded,
             entity_scope_applied=applied,
             safe_error_code=outcome.safe_error_code,
+            text_no_match_reason=outcome.text_no_match_reason,
             scopes=(
                 ()
                 if self._own_scope is None
@@ -1827,6 +1828,7 @@ class ContextService:
                         result_count=len(results),
                         degraded=outcome.degraded,
                         entity_scope_applied=applied,
+                        text_no_match_reason=outcome.text_no_match_reason,
                     ),
                 )
             ),
@@ -3184,6 +3186,7 @@ def _group_report(
         result_count=result_count,
         degraded=reply.degraded,
         entity_scope_applied=reply.entity_scope_applied,
+        text_no_match_reason=reply.text_no_match_reason,
         error=reply.error,
     )
 

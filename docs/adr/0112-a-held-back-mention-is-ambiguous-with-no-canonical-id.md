@@ -1,6 +1,6 @@
 # ADR-0112: A mention the ordinary-word guard holds back is `ambiguous` with no canonical ID
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-31
 - **Prompted by:** #1158 (ALE-1522, theme ALE-52)
 

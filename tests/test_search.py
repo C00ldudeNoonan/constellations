@@ -491,6 +491,88 @@ def test_search_follows_the_ledger_activation_pointer(
         search(published_project, request)
 
 
+# ─── a query with no words to search for (issue #1157) ─────────────────────
+
+
+@pytest.mark.parametrize("store_type", ["lancedb", "duckdb"])
+def test_a_query_with_no_searchable_terms_says_so(tmp_path: Path, store_type: str) -> None:
+    """An empty page says why when the index keeps no word of the query, and
+    hybrid still answers from the vectors."""
+    project = _write_project(tmp_path)
+    profiles = project / "profiles.yml"
+    if store_type == "duckdb":
+        text = profiles.read_text(encoding="utf-8")
+        text = text.replace("type: lancedb", "type: duckdb")
+        profiles.write_text(
+            text.replace("path: target/lancedb", "path: target/index.duckdb"), encoding="utf-8"
+        )
+    run_project(project)
+
+    def ask(query: str, mode: SearchMode, *filters: SearchFilter) -> tuple[int, str | None]:
+        outcome = search(
+            project,
+            SearchRequest(model="release_search", query=query, mode=mode, filters=filters),
+        )
+        return len(outcome.results), outcome.text_no_match_reason
+
+    for query in ("(*)", '""', "the"):
+        assert ask(query, SearchMode.TEXT) == (0, "no_searchable_terms")
+        assert ask(query, SearchMode.HYBRID) == (3, "no_searchable_terms")
+        # No text channel, so nothing to say about one.
+        assert ask(query, SearchMode.VECTOR) == (3, None)
+    # A word that no document has, and one that a filter leaves out, are words.
+    labor = SearchFilter("category", SearchFilterOperator.EQUAL, "labor")
+    assert ask("zebra", SearchMode.TEXT) == (0, None)
+    assert ask("zebra", SearchMode.HYBRID) == (3, None)
+    assert ask("inflation", SearchMode.TEXT, labor) == (0, None)
+    assert ask("inflation", SearchMode.TEXT) == (1, None)
+
+
+@pytest.mark.parametrize(
+    ("mode", "rows", "said"),
+    [
+        ("text", 0, "a text search cannot match anything"),
+        ("hybrid", 3, "the results come from the vector search alone"),
+    ],
+)
+def test_search_cli_notes_a_query_with_no_terms_on_stderr(
+    published_project: Path, mode: str, rows: int, said: str
+) -> None:
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--project-dir", str(published_project), "search", "--model", "release_search",
+            "--query", "(*)", "--mode", mode, "--output", "json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(json.loads(result.stdout)) == rows
+    assert said in result.stderr
+    assert "(no_searchable_terms)" in result.stderr
+
+
+def test_an_index_whose_tokenizer_cannot_be_rebuilt_gives_no_reason() -> None:
+    """Nearly the same tokenizer could say a query has no terms when it has."""
+    from lancedb.index import FTS
+
+    from stel.retrieval.lancedb import _tokenizer_settings
+
+    details = {
+        "ascii_folding": True, "base_tokenizer": "simple", "custom_stop_words": None,
+        "lance_tokenizer": None, "language": "English", "lower_case": True,
+        "max_ngram_length": 3, "max_token_length": 40, "min_ngram_length": 3,
+        "prefix_only": False, "remove_stop_words": True, "stem": False,
+        "with_position": False,
+    }
+    assert _tokenizer_settings(details) == {
+        key: value for key, value in vars(FTS(stem=False)).items() if key != "with_position"
+    }
+    assert _tokenizer_settings(None) is None
+    assert _tokenizer_settings({**details, "custom_stop_words": ["acme"]}) is None
+    assert _tokenizer_settings({k: v for k, v in details.items() if k != "stem"}) is None
+
+
 # ─── where a query's wall clock goes (issue #519) ──────────────────────────
 
 

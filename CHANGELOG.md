@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## v0.37.0 - 2027-01-01
+
+- **`link_entities` can hold back names that are also ordinary words** (#1158, ALE-1522, theme ALE-52; ADR-0112). With `ordinary_word_guard: require_context`, a mention of `LOW` or `NOW` links only beside a marker you declare (`$`, `NYSE:`, parentheses after a name) or when another name of the same entity is in the document. A mention it holds back gets status `ambiguous`, a `status_reason`, a null `canonical_id` and a `held_canonical_id`. `warn` changes no link and names the aliases. `namespace_rules` sets `match_methods`, `case_sensitive` and the guard for each `entity_namespace`, so one model can match companies `normalized` and tickers `exact`. A model that declares none of these options keeps its `code_version`, columns and links.
+
+- `stel plan` says how many aliases of a declared vocabulary the guard flags, and says that it cannot count those of an alias table (#1158). `plan.json` has it as `alias_guard`; the schema version stays 5.
+
+- A transform's `code_version_identity` hook may take `(options, project_dir)`, for an option that names a project file (#1158).
+
+- **A search can ask for shorter results** (#1154, ALE-1519, theme ALE-48; ADR-0109). `search_context` takes `detail: titles` (rank, score, ids, title and citation, about 400 characters a result where the default was 1,600 on the demo), `snippet_chars`, `max_entities`, and `response_budget_chars`, which drops results from the end and says how many in `rows_dropped` instead of refusing. Each can only ask for less than the server allows, and a call that uses none gets the response it always did. They work on a group's results whatever version the group's server runs. `title` is the attribute the search model declares `returned: true`, and null without one. The query log has five new columns: `detail`, `snippet_chars`, `max_entities`, `response_budget_chars` and `rows_dropped`.
+
+- **Fixed: on LanceDB, a text or hybrid search failed when the whole query was in double quotes** (#1157, ALE-1521, theme ALE-48), such as `"net interest margin"`, with `lancedb_text_search_failed`. LanceDB read it as a phrase query, which stel's index does not support. Quotes are now ignored, as in every other query. Nothing needs to be republished. A query of only spaces no longer fails on DuckDB.
+
+- A search says when its query has no words the index keeps, such as `(*)` or `the` (#1157): `stel search` prints a note with `no_searchable_terms` on stderr, and `search_context` returns it in the new optional field `text_no_match_reason`. Hybrid search still returns vector results. The reference now says that a DuckDB store drops digits by default, so `10-K` and `Q3` are not found by text search, and which setting keeps them. See [Text queries are literal](docs/reference.md#text-queries-are-literal).
 
 - **`dagster-stel` and `prefect-stel` can run `stel revoke`** (#1113, #1126, theme ALE-1142; ADR-0096), with `build_stel_revoke_job` and `revoke_stel`. They pass no list and no age, because stel knows what is due. They wait for the same limit as the builds, and refresh the declared downstreams of what was deleted. Both need `target` on the `StelProject`.
 

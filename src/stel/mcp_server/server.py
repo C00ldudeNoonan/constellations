@@ -4,7 +4,9 @@
 # be evaluated where it is in scope rather than looked up later by name.
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 from ..interactive_auth import refuse_interactive_auth
 from ..optional_dependencies import import_optional_dependency
@@ -157,7 +159,10 @@ def create_mcp_server(
         candidate_limit: int | None = None,
         filters: list[BusinessFilter] | None = None,
         entity_scope: EntityScope | None = None,
-        detail: Literal["lean", "full"] = "lean",
+        detail: Literal["titles", "lean", "full"] = "lean",
+        snippet_chars: Annotated[int, Field(ge=0)] | None = None,
+        max_entities: Annotated[int, Field(ge=0)] | None = None,
+        response_budget_chars: Annotated[int, Field(ge=1)] | None = None,
         scope: Literal["personal", "group"] = "personal",
         group_model: str | None = None,
         schema_version: Literal["mcp_context/v2"] = MCP_CONTEXT_SCHEMA_VERSION,
@@ -182,11 +187,28 @@ def create_mcp_server(
         term it actually matched — so a hit reached through the hierarchy is
         never indistinguishable from an exact one.
 
-        `detail` is `lean` (the default) or `full`. Lean results carry the
-        passage, its ids, `citation`, `entities` and `attributes`; `full` adds
-        each result's `interval`, `freshness` and `lineage`. For one chunk's
-        lineage without paying for it on every result, call
-        `get_context_lineage`.
+        `detail` is `titles`, `lean` (the default) or `full`. Lean results
+        carry the passage, its ids, `citation`, `entities` and `attributes`;
+        `full` adds each result's `interval`, `freshness` and `lineage`. For
+        one chunk's lineage without paying for it on every result, call
+        `get_context_lineage`. `titles` is for choosing what to open with
+        `get_document`: rank, score, ids, `title` and `citation`. `title` is
+        null when the model declares none; go by `citation.source_uri` then.
+
+        Rough cost of one result, in characters: `titles` 400; `lean` 850, plus
+        its snippet (up to 2,000), plus 200 for each entity (up to 50); `full`
+        900 more than `lean`. To pay for less of a `lean` or `full` result:
+
+        - `snippet_chars` cuts each snippet to that many characters; 0 sends
+          none. 300 is usually enough to pick a document.
+        - `max_entities` keeps at most that many entities on each result; 0
+          sends none.
+        - `response_budget_chars` drops results from the end until the whole
+          response has at most that many characters. `truncated` then says
+          whether any were dropped and `rows_dropped` how many.
+
+        Each can only ask for less than the server would send; one above the
+        server's own limit is an `invalid_request`.
 
         `scope` and `group_model` are for a personal server that also reads a
         group's context server; `list_context_models` labels each model with
@@ -219,6 +241,9 @@ def create_mcp_server(
                     filters=tuple(filters or ()),
                     entity_scope=entity_scope,
                     detail=detail,
+                    snippet_chars=snippet_chars,
+                    max_entities=max_entities,
+                    response_budget_chars=response_budget_chars,
                     scope=scope,
                     group_model=group_model,
                 ),

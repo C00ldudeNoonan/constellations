@@ -771,6 +771,19 @@ def search_command(
             err=True,
         )
 
+    if outcome.text_no_match_reason is not None:
+        # Stderr for the same reason as the warning above.
+        rest = (
+            "the results come from the vector search alone"
+            if outcome.results
+            else "a text search cannot match anything"
+        )
+        click.echo(
+            f"Note: '{model_name}' indexes none of the words in this query, so {rest} "
+            f"({outcome.text_no_match_reason})",
+            err=True,
+        )
+
     if output_format == "json":
         click.echo(
             json.dumps([result.to_dict() for result in outcome.results], indent=2)

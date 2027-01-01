@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -24,8 +25,8 @@ def declared_dependencies(options: Mapping[str, Any]) -> tuple[str, ...]:
     return declared_link_dependencies(options)
 
 
-def code_version_identity(options: Mapping[str, Any]) -> dict[str, str]:
-    return declared_link_code_version_identity(options)
+def code_version_identity(options: Mapping[str, Any], project_dir: Path) -> dict[str, str]:
+    return declared_link_code_version_identity(options, project_dir)
 
 
 def declared_incremental_contract(options: Mapping[str, Any]) -> IncrementalContract:

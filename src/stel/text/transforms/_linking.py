@@ -7,8 +7,10 @@ matching or vector similarity) is delegated to the resolver selected by the
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -18,14 +20,26 @@ from ...entity_link_options import (
     parse_entity_link_options,
     parse_vocabulary_alias_source,
 )
-from ...transforms import IncrementalContract, TransformContext
+from ...ordinary_words import FlagReason, OrdinaryWords, load_ordinary_words
+from ...transforms import IncrementalContract, ReferenceDep, TransformContext
 from ..linking import (
     EntityResolver,
     LinkStatus,
+    NamespaceResolution,
     entity_link_id,
     get_resolver,
     vocabulary_alias_rows,
 )
+from ._ordinary_word_guard import (
+    ORDINARY_WORD_GUARD_VERSION,
+    GuardedMention,
+    OrdinaryWordGuardPass,
+)
+
+log = logging.getLogger(__name__)
+
+# Aliases a run's warning names; the rest are counted.
+_NAMED_ALIASES = 10
 
 _LINK_SCHEMA: dict[str, pl.DataType] = {
     "entity_link_id": pl.String(),
@@ -41,6 +55,13 @@ _LINK_SCHEMA: dict[str, pl.DataType] = {
     "resolver": pl.String(),
     "resolver_version": pl.String(),
     "alias_set_version": pl.String(),
+}
+
+# Added only under `ordinary_word_guard: require_context`, so a table built
+# without the guard keeps its columns.
+_GUARD_SCHEMA: dict[str, pl.DataType] = {
+    "status_reason": pl.String(),
+    "held_canonical_id": pl.String(),
 }
 
 
@@ -82,13 +103,28 @@ def declared_link_dependencies(options: Mapping[str, Any]) -> tuple[str, ...]:
     `_dep_frames` enforces the same set at runtime; declaring it lets the
     compiler reject a misspelled or stale `depends_on` before any model is
     materialized."""
-    parsed = parse_entity_link_options(options)
-    if _vocab_aliases(parsed) is not None:
-        return (parsed.mentions,)
-    return (parsed.mentions, parsed.aliases)
+    return _dependencies(parse_entity_link_options(options))
 
 
-def declared_link_code_version_identity(options: Mapping[str, Any]) -> dict[str, str]:
+def _dependencies(options: Any) -> tuple[str, ...]:
+    documents = _documents_model(options)
+    return (
+        options.mentions,
+        *(() if _vocab_aliases(options) is not None else (options.aliases,)),
+        *(() if documents is None else (documents,)),
+    )
+
+
+def _documents_model(options: Any) -> str | None:
+    """The model the guard reads the text around a mention from, if any."""
+    if not isinstance(options, AliasTableResolverOptions) or options.context_markers is None:
+        return None
+    return options.context_markers.documents
+
+
+def declared_link_code_version_identity(
+    options: Mapping[str, Any], project_dir: Path
+) -> dict[str, str]:
     """The active resolver's name and version.
 
     A built-in transform module has no project-local file, so
@@ -98,9 +134,18 @@ def declared_link_code_version_identity(options: Mapping[str, Any]) -> dict[str,
     `ALIAS_RESOLVER_VERSION` bump invalidates an already-materialized
     incremental model's rows the same way a project-local transform file
     edit would.
+
+    The word list and the guard's rules join it only where they decide a link,
+    so a release that edits the bundled list leaves every other model alone.
     """
-    resolver = get_resolver(parse_entity_link_options(options).resolver)
-    return {"resolver": resolver.name, "resolver_version": resolver.version}
+    parsed = parse_entity_link_options(options)
+    resolver = get_resolver(parsed.resolver)
+    identity = {"resolver": resolver.name, "resolver_version": resolver.version}
+    if isinstance(parsed, AliasTableResolverOptions) and parsed.requires_context:
+        words = load_ordinary_words(parsed.ordinary_words, project_dir)
+        identity["ordinary_word_guard_version"] = ORDINARY_WORD_GUARD_VERSION
+        identity["ordinary_words"] = words.fingerprint()
+    return identity
 
 
 def declared_link_incremental_contract(options: Mapping[str, Any]) -> IncrementalContract:
@@ -112,13 +157,23 @@ def declared_link_incremental_contract(options: Mapping[str, Any]) -> Incrementa
     rows are keyed by `entity_link_id`. This holds for every resolver, since
     the shared driver fixes those output columns."""
     parsed = parse_entity_link_options(options)
-    vocab_name = _vocab_aliases(parsed)
+    reference_deps: list[str | ReferenceDep] = []
+    if _vocab_aliases(parsed) is None:
+        reference_deps.append(parsed.aliases)
+    if isinstance(parsed, AliasTableResolverOptions) and parsed.context_markers is not None:
+        markers = parsed.context_markers
+        if markers.documents is not None:
+            # A mention only reads its own document's text, so an edited
+            # document re-links that document and no other.
+            reference_deps.append(
+                ReferenceDep(markers.documents, join_key=markers.documents_id_field)
+            )
     return IncrementalContract(
         parent_key="document_id",
         child_key="entity_link_id",
         parent_source=parsed.mentions,
         parent_source_key=parsed.document_id_field,
-        reference_deps=() if vocab_name is not None else (parsed.aliases,),
+        reference_deps=tuple(reference_deps),
     )
 
 
@@ -137,12 +192,40 @@ def run_links(
     reference = resolver.build_reference(aliases_frame, options)
     reference_version = reference.fingerprint
 
+    def resolve(signal: Any) -> dict[str, NamespaceResolution]:
+        return reference.resolve(signal) if signal is not None else {}
+
+    guard: OrdinaryWordGuardPass | None = None
+    if isinstance(options, AliasTableResolverOptions) and options.guard != "off":
+        words = load_ordinary_words(options.ordinary_words, ctx.project_dir)
+        _warn_of_ordinary_words(aliases_frame, options, words)
+        if options.requires_context:
+            documents = _documents_model(options)
+            guard = OrdinaryWordGuardPass(
+                options,
+                words,
+                resolve=resolve,
+                mentions=[
+                    GuardedMention(
+                        mention_id=mention.mention_id,
+                        document_id=mention.document_id,
+                        text=mention.signal,
+                        start=mention.passthrough.get("start"),
+                        end=mention.passthrough.get("end"),
+                    )
+                    for mention in mentions
+                ],
+                documents=None if documents is None else deps[documents],
+            )
+
     rows: list[dict[str, Any]] = []
     ambiguous_pairs: list[tuple[str, str]] = []
     for mention in mentions:
-        resolutions = (
-            reference.resolve(mention.signal) if mention.signal is not None else {}
-        )
+        held: dict[str, FlagReason] = {}
+        if guard is None:
+            resolutions = resolve(mention.signal)
+        else:
+            resolutions, held = guard.outcome(mention.mention_id)
         if not resolutions:
             rows.append(
                 _link_row(
@@ -160,6 +243,21 @@ def run_links(
             continue
         for namespace in sorted(resolutions):
             resolution = resolutions[namespace]
+            if namespace in held:
+                rows.extend(
+                    _held_row(
+                        mention,
+                        options,
+                        reference_version,
+                        resolver.version,
+                        namespace=namespace,
+                        canonical_id=candidate.canonical_id,
+                        method=resolution.method,
+                        reason=f"{held[namespace]}_without_context",
+                    )
+                    for candidate in resolution.candidates
+                )
+                continue
             if resolution.status == "ambiguous":
                 ambiguous_pairs.append((mention.mention_id, namespace))
             for candidate in resolution.candidates:
@@ -189,14 +287,39 @@ def run_links(
     return pl.DataFrame(rows, schema=schema, strict=False)
 
 
+def _warn_of_ordinary_words(
+    aliases_frame: pl.DataFrame, options: AliasTableResolverOptions, words: OrdinaryWords
+) -> None:
+    """Under `warn`, name the aliases in the log. For an alias table this is the
+    only place they can be named, since `stel plan` does not read one."""
+    flagged: set[str] = set()
+    pairs = aliases_frame.select(options.namespace_field, options.alias_text_field).unique()
+    for namespace, alias in pairs.iter_rows():
+        rule = options.rule_for(namespace)
+        if rule.guard == "warn" and words.flag(alias, rule.min_alias_chars) is not None:
+            flagged.add(alias)
+    if not flagged:
+        return
+    named = ", ".join(sorted(flagged)[:_NAMED_ALIASES])
+    more = len(flagged) - _NAMED_ALIASES
+    log.warning(
+        "%d aliases in '%s' are ordinary words or too short, and link wherever the "
+        "word is used: %s%s. `ordinary_word_guard: require_context` holds them back.",
+        len(flagged),
+        options.aliases,
+        named,
+        f" and {more} more" if more > 0 else "",
+    )
+
+
 def _dep_frames(
     deps: dict[str, pl.DataFrame],
     options: Any,
     ctx: TransformContext,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     vocab_name = _vocab_aliases(options)
+    expected = set(_dependencies(options))
     if vocab_name is not None:
-        expected = {options.mentions}
         if set(deps) != expected:
             raise ValueError(
                 "Entity linking expects a dependency named by the `mentions` "
@@ -231,7 +354,6 @@ def _dep_frames(
             }
         )
         return deps[options.mentions], aliases_frame
-    expected = {options.mentions, options.aliases}
     if set(deps) != expected:
         raise ValueError(
             "Entity linking expects dependencies named by the `mentions` and "
@@ -281,6 +403,8 @@ def _input_mentions(
         )
 
     schema = dict(_LINK_SCHEMA)
+    if isinstance(options, AliasTableResolverOptions) and options.requires_context:
+        schema.update(_GUARD_SCHEMA)
     for output_name, field_name in passthrough_fields.items():
         schema[output_name] = frame.schema[field_name]
     if options.include_mention_text:
@@ -371,4 +495,45 @@ def _link_row(
     }
     if options.include_mention_text:
         row["mention_text"] = mention.text
+    return row
+
+
+def _held_row(
+    mention: _Mention,
+    options: Any,
+    reference_version: str,
+    resolver_version: str,
+    *,
+    namespace: str,
+    canonical_id: str,
+    method: str,
+    reason: str,
+) -> dict[str, Any]:
+    """A match the guard did not make a link of.
+
+    `canonical_id` is null, because readers of `ambiguous` rows count and draw
+    the entity it names (ADR-0112). `held_canonical_id` says what it would have
+    linked to."""
+    row = _link_row(
+        mention,
+        options,
+        reference_version,
+        resolver_version,
+        namespace=namespace,
+        canonical_id=None,
+        method=method,
+        score=None,
+        status="ambiguous",
+    )
+    row["entity_link_id"] = entity_link_id(
+        mention_id=mention.mention_id,
+        document_id=mention.document_id,
+        entity_namespace=namespace,
+        canonical_id=canonical_id,
+        match_method=method,
+        status="ambiguous",
+        status_reason=reason,
+    )
+    row["status_reason"] = reason
+    row["held_canonical_id"] = canonical_id
     return row

@@ -486,6 +486,43 @@ def test_an_agent_can_scope_a_search_to_a_declared_class(built: Path) -> None:
         assert hit["citation"]["source_uri"].startswith("data/")
 
 
+def test_the_tool_description_says_what_a_result_costs(built: Path) -> None:
+    """An agent picks a level by the figures in `search_context`'s description, so
+    they are held to what a real corpus costs (issue #1154)."""
+
+    def found(**arguments: Any) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for query in (
+            "connection pool exhausted", "webhooks late", "slow", "outage root cause",
+            "payments api", "error rate alert",
+        ):  # fmt: skip
+            body = _call(
+                built,
+                "search_context",
+                {"model": "knowledge_search", "query": query, "mode": "text"} | arguments,
+            )
+            assert body["error"] is None
+            rows += body["results"]
+        return rows
+
+    def mean(rows: list[dict[str, Any]]) -> float:
+        texts = [json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in rows]
+        return sum(map(len, texts)) / len(texts)
+
+    whole = found()
+    titles = found(detail="titles")
+    bare = mean(found(snippet_chars=0, max_entities=0))
+    entities = sum(len(row["entities"]) for row in whole) / len(whole)
+
+    assert all(row["title"] for row in titles)
+    assert mean(titles) == pytest.approx(400, rel=0.15)
+    assert bare == pytest.approx(850, rel=0.15)
+    assert (mean(whole) - mean(found(max_entities=0))) / entities == pytest.approx(
+        200, rel=0.15
+    )
+    assert mean(found(detail="full")) - mean(whole) == pytest.approx(900, rel=0.15)
+
+
 def test_an_agent_can_walk_two_hops_of_cited_relations(built: Path) -> None:
     """The README's step 6: `get_entity_neighbors` from a declared term, every
     edge typed and cited back to the passage that asserts it (ALE-424)."""

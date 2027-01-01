@@ -231,7 +231,8 @@ limits count as reasons too. The group is given what is left of
 `--timeout-seconds` after your half, at most `mcp-upstream`'s own
 `timeout_seconds`, and is reported as `timeout` when nothing is left. When the
 two halves together would exceed `--max-response-bytes`, the group's is left
-out whole and reported as `response_limit`: ask for a smaller `limit`. A
+out whole and reported as `response_limit`: ask for a smaller `limit`, or set
+[`response_budget_chars`](#asking-for-shorter-results). A
 personal half with no room left even for that report is refused with
 `response_limit`, before the group is asked.
 
@@ -370,9 +371,9 @@ out of rule ids. The query log records who asked, when it is on.
 The tool is additive in `mcp_context/v2`. A client that finds it missing treats
 the group as having no policy, and shares nothing.
 
-## Lean and full results
+## Titles, lean and full results
 
-`search_context` takes `detail`, `lean` (the default) or `full`. A lean result
+`search_context` takes `detail`: `titles`, `lean` (the default) or `full`. A lean result
 carries the passage and what an agent needs to cite and label it: `rank`,
 `score`, the document, version, context and chunk ids, `snippet`,
 `source_version`, `entities`, `citation`, `attributes` and `matched_terms`.
@@ -394,6 +395,84 @@ Making `lean` the default removed fields a caller used to receive, which
 bump for, so the schema is now `mcp_context/v2` (issue #812). A caller that
 read `interval`, `freshness` or `lineage` off search results passes
 `"detail": "full"` and sees the v1 content under the v2 marker.
+
+`detail: "titles"` is less than lean, for choosing which document to open. A row
+has only these keys, and a key with nothing in it is left out:
+
+```json
+{
+  "rank": 1,
+  "score": 1.0,
+  "document_id": "61cd5ca4…",
+  "document_version_id": "cb6d2495…",
+  "context_id": "41a767ba…",
+  "chunk_id": "ac1ef7d5…",
+  "title": "T-1110: Search results slow, then fine after refresh",
+  "citation": {"source_uri": "data/tickets/t-1110.json", "chunk_index": 0}
+}
+```
+
+`document_id` and `document_version_id` are what `get_document` takes, with the
+`model` you searched; on a server that reads a group, pass the row's `scope` too.
+
+`title` is the attribute named `title` that the search model declares with
+`returned: true`, as the demo, personal and group templates do. When the model
+declares none, declares it `returned: false`, or the value is not text or is
+blank, `title` is `null`: the key is always there, and `citation.source_uri` is
+what is left to go by. stel does not make a title up from the text.
+
+### Asking for shorter results
+
+Three more arguments make one call cheaper. Each only shortens: leave all of them
+out and the response is what it always was.
+
+| Argument | What it does | The most it accepts |
+| --- | --- | --- |
+| `snippet_chars` | Cuts each `snippet` to this many characters. `0` sends an empty one. `snippet_truncated` is `true` when anything was cut | `max_snippet_bytes`, 2,000 by default |
+| `max_entities` | Keeps at most this many `entities` per result. `0` sends none | `max_entities_per_context`, 50 by default |
+| `response_budget_chars` | Drops results from the end until the response fits | `--max-response-bytes`, 256,000 by default |
+
+A value above the last column is an `invalid_request`, as a `limit` above the
+server's is. The snippet's byte limit still applies, so text that is not ASCII can
+be cut before `snippet_chars` is reached; no character is ever split. A `titles`
+row has no snippet and no entities, so the first two change nothing there.
+
+`response_budget_chars` counts the whole response as compact JSON. With it set, the
+response has two more fields: `truncated`, and `rows_dropped`, how many results you
+would otherwise have received. It never counts anything you may not see. A
+response over `--max-response-bytes` also loses results instead of being refused.
+What surrounds the results is not cut, so a budget too small for even one result
+returns none, and may still be exceeded by a few hundred characters.
+
+All of this happens last. Which results there are is already decided by what you
+may read, what was taken back, `entity_scope` and `limit`, and a result can match
+an `entity_scope` through an entity that `max_entities` then leaves out;
+`matched_terms` still names it.
+
+**What a result costs**, in characters of compact JSON, measured over 48 results
+from the demo template's knowledge base:
+
+| Call | Mean per result |
+| --- | --- |
+| `detail: "titles"` | 372 |
+| `snippet_chars: 0, max_entities: 0` | 848 |
+| `snippet_chars: 160, max_entities: 0` | 1,011 |
+| `snippet_chars: 300` | 1,495 |
+| The default | 1,622 |
+| `detail: "full"` | 2,539 |
+
+Those passages are short, about 420 characters. Longer ones raise the default and
+`full`, whose snippets go up to 2,000 bytes; the first three rows stay as they are.
+
+**With a group.** Your own server does the shortening, on the group's results too,
+and does not tell the group: its server may be older and refuse an argument it does
+not know. So the short rows arrive whatever version the group runs, and what
+travels between the two servers is not smaller. A group reply that is over your
+`--max-response-bytes` before it is shortened is still
+[reported as too large](#when-the-group-does-not-answer). In a merged search the
+rows are dropped from the end of the merged list, and each side's `result_count` in
+`scopes` stays what that side answered with. With `scope: "group"`, the group's
+server has already applied its own limits, so yours do not cap the first two.
 
 ## How current an index is
 

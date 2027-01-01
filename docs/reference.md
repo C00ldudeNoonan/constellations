@@ -7803,7 +7803,8 @@ have found.
 every tool: `logged_at`, `tool`, `request_id`, `client_name`,
 `client_version`, `transport`, `principal_id`, `tenant_id`, `model_name`,
 `target_id`, `mode`, `query_fingerprint`, `requested_limit`,
-`candidate_limit`, `filters`, `result_count`, `zero_results`,
+`candidate_limit`, `filters`, `detail`, `snippet_chars`, `max_entities`,
+`response_budget_chars`, `rows_dropped`, `result_count`, `zero_results`,
 `returned_chunk_ids`, `top_score`, `served_generation`, `served_degraded`,
 `served_safe_error_code`, `phase_ms`, `elapsed_ms`, `error_code`, `scope`,
 `group_model`, `group_result_count`, `group_error_code`. Written **after** authorization and policy
@@ -7833,6 +7834,13 @@ from a `term` is the same: `target_id` is null and the term is recorded as
 `query_fingerprint`, with its text in `query_text` only under
 `capture_query_text`. Every row carries the whole column set, so a
 reader never has to know which release added which column.
+
+`detail`, `snippet_chars`, `max_entities` and `response_budget_chars` are what a
+search asked for, null where it did not say (`detail` is `lean` then), and
+`rows_dropped` is how many results
+[`response_budget_chars`](mcp-reference.md#asking-for-shorter-results) left out, null
+without one. `result_count`, `zero_results` and `returned_chunk_ids` are from before
+that, so a small budget never reads as a question the index could not answer.
 
 `client_name` and `client_version` come from the MCP `initialize` handshake,
 and are the only way to tell which client is querying an index: a desktop chat

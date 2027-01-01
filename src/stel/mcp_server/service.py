@@ -120,6 +120,7 @@ from .repository import (
 )
 from .serving_state import freshness as serving_freshness
 from .serving_state import read_activations
+from .shortening import shortened, with_rows_dropped
 from .upstream import GroupContext, HttpGroupContext, UpstreamFailure
 
 
@@ -755,6 +756,11 @@ class ContextService:
             "requested_limit": None,
             "candidate_limit": None,
             "filters": None,
+            "detail": None,
+            "snippet_chars": None,
+            "max_entities": None,
+            "response_budget_chars": None,
+            "rows_dropped": None,
             "result_count": None,
             "zero_results": None,
             "returned_chunk_ids": [],
@@ -845,7 +851,7 @@ class ContextService:
         # concurrency.
         pending: list[Mapping[str, Any]] = []
         return self._respond_and_log(
-            lambda: self._search_context(request, pending, caller),
+            lambda: self._search_within_budget(request, pending, caller),
             lambda error: SearchContextResponse(error=error),
             pending=pending,
             error_row=lambda error: self._error_log_row(request, error, caller),
@@ -904,6 +910,12 @@ class ContextService:
             # cannot be reconstructed from the results.
             "candidate_limit": request.candidate_limit,
             "filters": _filters_json(request.filters, capture_values=captures_text),
+            # How short an answer was asked for: whether callers use the levels,
+            # and whether a short one costs a second call (issue #1154).
+            "detail": request.detail,
+            "snippet_chars": request.snippet_chars,
+            "max_entities": request.max_entities,
+            "response_budget_chars": request.response_budget_chars,
         }
         if request.group_model is not None:
             columns["group_model"] = request.group_model
@@ -1423,6 +1435,30 @@ class ContextService:
             return FreshnessStatus.UNKNOWN
         return statuses[0]
 
+    def _search_within_budget(
+        self,
+        request: SearchContextRequest,
+        pending_log: list[Mapping[str, Any]],
+        caller: CallerInfo | None,
+    ) -> SearchContextResponse:
+        """The search, less the last rows that `response_budget_chars` has no
+        room for. The log row keeps what the search found and says how many of
+        its rows were not sent, so that a small budget is not a question the
+        index could not answer."""
+        response = self._search_context(request, pending_log, caller)
+        budget = request.response_budget_chars
+        if budget is None or response.error is not None:
+            return response
+        kept = with_rows_dropped(
+            response,
+            fits=lambda shorter: (
+                len(shorter.model_dump_json()) <= budget
+                and not self._exceeds_response_limit(shorter)
+            ),
+        )
+        pending_log[-1] = {**pending_log[-1], "rows_dropped": kept.rows_dropped}
+        return kept
+
     def _search_context(
         self,
         request: SearchContextRequest,
@@ -1476,6 +1512,12 @@ class ContextService:
         """The personal results merged with the group's answer to the same
         question, or the personal results and why there is no such answer."""
 
+        def too_big(response: SearchContextResponse) -> bool:
+            # With a budget, rows are dropped to fit instead, at the end.
+            return request.response_budget_chars is None and (
+                self._exceeds_response_limit(response)
+            )
+
         def without_group(error: ToolError) -> SearchContextResponse:
             missing = ScopeReport(
                 scope="group", model=request.group_model, status="missing", error=error
@@ -1483,7 +1525,7 @@ class ContextService:
             return own.model_copy(update={"scopes": (*own.scopes, missing)})
 
         too_large = without_group(UpstreamFailure.MERGED_TOO_LARGE.value)
-        if self._exceeds_response_limit(too_large):
+        if too_big(too_large):
             # The personal half leaves no room even to report on the group's, so
             # it is refused as one that is too large is, before anything is sent.
             raise _response_too_large()
@@ -1498,7 +1540,7 @@ class ContextService:
         )
         if reply.error is not None:
             explained = without_group(reply.error)
-            if not self._exceeds_response_limit(explained):
+            if not too_big(explained):
                 return explained
             # The group's own message is what does not fit; its code does.
             return without_group(
@@ -1511,11 +1553,15 @@ class ContextService:
         )
         merged = own.model_copy(
             update={
-                "results": interleave(own.results, reply.results, limit=request.limit),
+                "results": interleave(
+                    own.results,
+                    [shortened(hit, request) for hit in reply.results],
+                    limit=request.limit,
+                ),
                 "scopes": (*own.scopes, answered),
             }
         )
-        return too_large if self._exceeds_response_limit(merged) else merged
+        return too_large if too_big(merged) else merged
 
     def _seconds_to_ask_the_group(self, started: float) -> float:
         """What is left of the request's deadline, less the time to merge.
@@ -1556,9 +1602,13 @@ class ContextService:
         return reply.model_copy(
             update={
                 "results": tuple(
-                    hit.model_copy(update={"scope": "group", "scope_rank": None})
+                    shortened(hit, request).model_copy(
+                        update={"scope": "group", "scope_rank": None}
+                    )
                     for hit in reply.results
                 ),
+                # The group was asked for `lean`; see `HttpGroupContext`.
+                "detail": "titles" if request.detail == "titles" else reply.detail,
                 "scopes": (
                     _group_report(
                         request.model, reply, result_count=len(reply.results)
@@ -1671,6 +1721,7 @@ class ContextService:
                 MCPErrorCode.INVALID_REQUEST,
                 f"limit must not exceed {self._settings.max_results}",
             )
+        self._refuse_more_than_the_caps(request)
         if request.candidate_limit is not None:
             if request.candidate_limit > self._settings.max_candidates:
                 raise ContextServiceError(
@@ -1783,14 +1834,17 @@ class ContextService:
             excluded = len(readable) - len(scoped)
             readable = scoped
         results = tuple(
-            self._search_result(
-                resource,
-                hit,
-                row,
-                registry,
-                links,
-                matched_terms=matches.get(str(row["context_id"]), ()),
-                detail=request.detail,
+            shortened(
+                self._search_result(
+                    resource,
+                    hit,
+                    row,
+                    registry,
+                    links,
+                    matched_terms=matches.get(str(row["context_id"]), ()),
+                    detail=request.detail,
+                ),
+                request,
             )
             for hit, row, registry in readable[: request.limit]
         )
@@ -1833,6 +1887,27 @@ class ContextService:
                 )
             ),
         )
+
+    def _refuse_more_than_the_caps(self, request: SearchContextRequest) -> None:
+        """A length above the server's own is refused, as `limit` is, and not
+        quietly served as the shorter one."""
+        for name, asked, cap in (
+            ("snippet_chars", request.snippet_chars, self._settings.max_snippet_bytes),
+            (
+                "max_entities",
+                request.max_entities,
+                self._settings.max_entities_per_context,
+            ),
+            (
+                "response_budget_chars",
+                request.response_budget_chars,
+                self._settings.max_response_bytes,
+            ),
+        ):
+            if asked is not None and asked > cap:
+                raise ContextServiceError(
+                    MCPErrorCode.INVALID_REQUEST, f"{name} must not exceed {cap}"
+                )
 
     def _query_log_row(
         self,

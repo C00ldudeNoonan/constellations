@@ -560,7 +560,14 @@ def test_the_new_arguments_are_never_on_the_wire(
         # The client keeps the rule itself, whatever a caller hands it.
         client.search_context(
             SearchContextRequest(
-                model="filings", query="inflation", scope="group", group_model="other"
+                model="filings",
+                query="inflation",
+                scope="group",
+                group_model="other",
+                detail="titles",
+                snippet_chars=160,
+                max_entities=0,
+                response_budget_chars=4000,
             ),
             within_seconds=20,
         )
@@ -590,6 +597,8 @@ def test_the_new_arguments_are_never_on_the_wire(
         ["entity_id", "hops", "limit", "model", "relation_types", "schema_version"],
     ]
     assert {params["arguments"]["model"] for params in sent} == {"filings"}
+    # `titles` is newer than some groups too (ADR-0109).
+    assert sent[0]["arguments"]["detail"] == "lean"
 
 
 def test_the_client_keeps_to_the_time_it_is_given(

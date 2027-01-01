@@ -48,7 +48,16 @@ MAX_GROUP_MESSAGE_CHARS = 500
 # Request fields addressed to this server, about which side to ask. The group's
 # contract may predate them and refuses an argument it does not know, so they
 # are never on the wire (ADR-0082).
-NEVER_SENT = frozenset({"scope", "group_model"})
+# The lengths are cut here from the hits the group answers with (ADR-0109).
+NEVER_SENT = frozenset(
+    {
+        "scope",
+        "group_model",
+        "snippet_chars",
+        "max_entities",
+        "response_budget_chars",
+    }
+)
 
 
 class UpstreamFailure(Enum):
@@ -203,6 +212,10 @@ class HttpGroupContext:
     def search_context(
         self, request: SearchContextRequest, *, within_seconds: float
     ) -> SearchContextResponse:
+        if request.detail == "titles":
+            # A level the group's contract may predate, made here from a lean
+            # row, which has everything in it (ADR-0109).
+            request = request.model_copy(update={"detail": "lean"})
         return self._call(
             "search_context",
             request,

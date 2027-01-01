@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A search can ask for shorter results** (#1154, ALE-1519, theme ALE-48; ADR-0109). `search_context` takes `detail: titles` (rank, score, ids, title and citation, about 400 characters a result where the default was 1,600 on the demo), `snippet_chars`, `max_entities`, and `response_budget_chars`, which drops results from the end and says how many in `rows_dropped` instead of refusing. Each can only ask for less than the server allows, and a call that uses none gets the response it always did. They work on a group's results whatever version the group's server runs. `title` is the attribute the search model declares `returned: true`, and null without one. The query log has five new columns: `detail`, `snippet_chars`, `max_entities`, `response_budget_chars` and `rows_dropped`.
+
 - **Fixed: on LanceDB, a text or hybrid search failed when the whole query was in double quotes** (#1157, ALE-1521, theme ALE-48), such as `"net interest margin"`, with `lancedb_text_search_failed`. LanceDB read it as a phrase query, which stel's index does not support. Quotes are now ignored, as in every other query. Nothing needs to be republished. A query of only spaces no longer fails on DuckDB.
 
 - A search says when its query has no words the index keeps, such as `(*)` or `the` (#1157): `stel search` prints a note with `no_searchable_terms` on stderr, and `search_context` returns it in the new optional field `text_no_match_reason`. Hybrid search still returns vector results. The reference now says that a DuckDB store drops digits by default, so `10-K` and `Q3` are not found by text search, and which setting keeps them. See [Text queries are literal](docs/reference.md#text-queries-are-literal).

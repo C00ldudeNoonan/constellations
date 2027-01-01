@@ -584,8 +584,9 @@ def _temporal() -> dict[str, Any]:
         "ingested_at": observed,
         "materialized_at": observed,
         "freshness_checked_at": observed,
-        "refresh_due_at": datetime(2027, 1, 1, tzinfo=UTC),
-        "stale_after": datetime(2027, 1, 1, tzinfo=UTC),
+        # Compared with the real clock, so not a date that will arrive.
+        "refresh_due_at": datetime(2100, 1, 1, tzinfo=UTC),
+        "stale_after": datetime(2100, 1, 1, tzinfo=UTC),
     }
 
 
@@ -1428,6 +1429,35 @@ def test_scope_membership_is_judged_on_every_link_not_the_bounded_list() -> None
     # The bounded list the response carries is still capped at one entity --
     # the fix must not widen what a caller receives.
     assert len(response.results[0].entities) == 1
+
+
+def test_max_entities_cannot_change_what_a_scope_matches() -> None:
+    """#1154: the caller's cap is presentation too, down to none at all."""
+    results: list[Any] = []
+    for max_entities in (None, 0):
+        service, _ = _scoped_service()
+        try:
+            response = service.search_context(
+                SearchContextRequest(
+                    model="context_search",
+                    query="rates",
+                    mode="text",
+                    entity_scope=EntityScope(term="Federal Reserve"),
+                    max_entities=max_entities,
+                )
+            )
+        finally:
+            service.close()
+        assert response.error is None
+        results.append(response)
+
+    whole, bare = results
+    assert whole.results
+    assert [hit.entities for hit in bare.results] == [()] * len(whole.results)
+    assert [(h.context_id, h.matched_terms) for h in bare.results] == [
+        (h.context_id, h.matched_terms) for h in whole.results
+    ]
+    assert bare.entity_scope_applied == whole.entity_scope_applied
 
 
 def test_an_undeclared_scope_is_refused_before_retrieval_runs() -> None:

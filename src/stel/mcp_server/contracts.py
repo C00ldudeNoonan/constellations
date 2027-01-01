@@ -3,14 +3,16 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -270,7 +272,7 @@ class ListContextModelsResponse(BaseModel):
     scopes: tuple[ScopeReport, ...] = ()
 
 
-type SearchDetail = Literal["lean", "full"]
+type SearchDetail = Literal["titles", "lean", "full"]
 
 
 class SearchContextRequest(BaseModel):
@@ -298,8 +300,16 @@ class SearchContextRequest(BaseModel):
     # default because most reads want the passage and where it came from, not
     # the per-chunk lineage block, whose `resources` list repeats verbatim on
     # every result. `get_context_lineage` answers the deep question for one
-    # chunk; `full` inlines the block on every result.
+    # chunk; `full` inlines the block on every result. `titles` is less than
+    # `lean`: which document, and where in it (issue #1154).
     detail: SearchDetail = "lean"
+    # Less of each row, or of the list, than the server would give (issue
+    # #1154). None of them can ask for more: the service refuses one above its
+    # own cap. Applied by the server that receives the call and never sent to a
+    # group server, whose hits are cut to the same lengths here (ADR-0109).
+    snippet_chars: int | None = Field(default=None, ge=0)
+    max_entities: int | None = Field(default=None, ge=0)
+    response_budget_chars: int | None = Field(default=None, ge=1)
     # Which side `model` names, and a group model to ask the same question of
     # and merge with (ADR-0082). Read by the server that receives the call and
     # never sent to a group server: see `upstream.NEVER_SENT`.
@@ -381,10 +391,15 @@ class SearchContextResult(BaseModel):
     document_version_id: str
     context_id: str
     chunk_id: str
-    snippet: str
-    snippet_truncated: bool
-    source_version: str
-    entities: tuple[ContextEntity, ...]
+    # Only in a `detail: titles` row, where it is the `title` attribute the
+    # model declares `returned: true`, or null when it declares none. Other
+    # rows have it in `attributes`, and no `title` key (issue #1154).
+    title: str | None = None
+    # These four have defaults because a `titles` row leaves them out.
+    snippet: str = ""
+    snippet_truncated: bool = False
+    source_version: str = ""
+    entities: tuple[ContextEntity, ...] = ()
     citation: CitationDescriptor
     # Present only under `detail: full`, null under `lean` (mcp_context/v2,
     # issue #812). Null means "not requested", never "unknown": the response's
@@ -416,6 +431,35 @@ class SearchContextResult(BaseModel):
     scope_rank: int | None = None
 
 
+# What a `detail: titles` row says, besides a `title` that may be null. The ids
+# are what `get_document` and `get_context_lineage` take, and what transcript
+# capture reads.
+_TITLE_ROW_KEYS: Final = (
+    "rank",
+    "score",
+    "document_id",
+    "document_version_id",
+    "context_id",
+    "chunk_id",
+    "title",
+    "citation",
+    "scope",
+    "scope_rank",
+)
+
+
+def _title_row(row: dict[str, Any]) -> dict[str, Any]:
+    kept = {
+        key: row.get(key)
+        for key in _TITLE_ROW_KEYS
+        if key == "title" or row.get(key) is not None
+    }
+    citation = row.get("citation") or {}
+    return kept | {
+        "citation": {k: value for k, value in citation.items() if value is not None}
+    }
+
+
 class SearchContextResponse(BaseModel):
     model_config = _STRICT_CONFIG
 
@@ -445,6 +489,27 @@ class SearchContextResponse(BaseModel):
     # merged search the fields above describe the personal half, and this
     # is where the group's half says the same of itself.
     scopes: tuple[ScopeReport, ...] = ()
+    # Whether `response_budget_chars` cost rows, and how many. Counted among
+    # the rows this caller would have received without it, so it says nothing
+    # of any other. Absent, not null, when the call set no budget.
+    truncated: bool | None = None
+    rows_dropped: int | None = None
+
+    # No return annotation: pydantic would publish it as the output schema in
+    # place of the fields above.
+    @model_serializer(mode="wrap")
+    def _leave_out_what_was_not_asked_for(self, handler: SerializerFunctionWrapHandler):  # noqa: ANN202
+        """Keys that exist only for a caller who asked (issue #1154), so that a
+        call that does not is answered with the bytes it always was."""
+        body = handler(self)
+        if self.truncated is None:
+            body.pop("truncated", None)
+            body.pop("rows_dropped", None)
+        if self.detail == "titles":
+            return body | {"results": [_title_row(row) for row in body.get("results", ())]}
+        for row in body.get("results", ()):
+            row.pop("title", None)
+        return body
 
 
 class GetDocumentRequest(BaseModel):

@@ -9,7 +9,7 @@ import functools
 from typing import Any
 
 from prefect import flow
-from prefect_stel import StelBuildConfig, StelProject, build_stel
+from prefect_stel import StelBuildConfig, StelProject, build_stel, revoke_stel
 from stel_conformance.project import DOWNSTREAMS
 
 
@@ -30,4 +30,12 @@ def build_shop(
             name: functools.partial(_refresh, name, failing_refreshes) for name in DOWNSTREAMS
         },
         config=config,
+    )
+
+
+@flow
+def revoke_shop(project: dict[str, Any]) -> None:
+    revoke_stel(
+        StelProject(**project),
+        refresh={name: functools.partial(_refresh, name, []) for name in DOWNSTREAMS},
     )

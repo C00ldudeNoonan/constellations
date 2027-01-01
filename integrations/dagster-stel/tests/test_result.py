@@ -13,6 +13,7 @@ from dagster_stel.result import (
     UnsupportedResultError,
     build_command,
     parse_result,
+    parse_revoke_result,
 )
 from stel_conformance import recordings
 
@@ -52,6 +53,19 @@ def test_an_approval_is_added_only_when_a_person_gave_it() -> None:
     assert options(given) == [
         "--approve-source-deletions", "notes=abc", "--accept-reprocess", "--accept-cost",
     ]  # fmt: skip
+
+
+def test_a_revoke_is_read_by_its_own_schema_version() -> None:
+    revoked = recordings.load("revoked")["revoke"].changed()
+
+    result = parse_revoke_result(json.dumps(revoked))
+
+    assert result.counts == {"due": 1, "finished": 1, "unfinished": 0, "unverified": 0}
+    # Each payload counts its versions alone: neither may be read as the other.
+    with pytest.raises(UnsupportedResultError, match="schema_version 1"):
+        parse_result(json.dumps(revoked))
+    with pytest.raises(UnsupportedResultError, match="schema_version 2"):
+        parse_revoke_result(json.dumps(_first()))
 
 
 @pytest.mark.parametrize("stdout", ["", '{"metadata": {"outcome": "succ', "[]", '{"results": []}'])

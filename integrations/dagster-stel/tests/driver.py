@@ -12,12 +12,21 @@ import _thread
 import json
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import dagster as dg
-from dagster_stel import StelProject, build_stel_assets, build_stel_downstream_sensor
+from dagster_stel import (
+    StelProject,
+    build_stel_assets,
+    build_stel_downstream_sensor,
+    build_stel_revoke_job,
+)
 from dagster_stel.downstream import REFRESH_TAG
-from stel_conformance.contract import Build, Observed, Scenario
+from stel_conformance.contract import Build, Observed, Overlap, Scenario
+
+_WAIT_SECONDS = 120
+_OVERLAP_TAG = "conformance/overlap"
 
 
 class DagsterSession:
@@ -25,10 +34,12 @@ class DagsterSession:
 
     def __init__(self, scenario: Scenario) -> None:
         self.instance = dg.DagsterInstance.ephemeral()
+        self._home = scenario.project_dir.parent / "dagster"
         self.project = StelProject(
             project_dir=scenario.project_dir,
             command=scenario.command,
             manifest_path=scenario.manifest,
+            target=scenario.target,
             max_retries=scenario.max_retries,
             retry_delay_seconds=0,
             stop_grace_seconds=scenario.stop_grace_seconds,
@@ -76,6 +87,61 @@ class DagsterSession:
         finally:
             watcher.set()
         (run,) = self.instance.get_runs(limit=1)
+        return self._observe(run, refreshed=(*self._tick(), *self._tick()))
+
+    def revoke(self) -> Observed:
+        done = build_stel_revoke_job(self.project).execute_in_process(
+            instance=self.instance, raise_on_error=False
+        )
+        run = self.instance.get_run_by_id(done.run_id)
+        assert run is not None
+        return self._observe(run, refreshed=(*self._tick(), *self._tick()))
+
+    def build_twice_at_once(self, overlap: Overlap) -> tuple[Observed, Observed]:
+        # The in-memory instance has no pools. One on disk does, and each step
+        # waits for its slot there, whatever process or thread it runs in.
+        self._home.mkdir()
+        self.instance = dg.DagsterInstance.local_temp(str(self._home))
+        pool = self.build_assets.op.pool
+        assert pool is not None
+        storage = self.instance.event_log_storage
+        if overlap.limited:
+            storage.set_concurrency_slots(pool, 1)
+        first, second = (
+            threading.Thread(target=self._materialize, args=(name,)) for name in ("first", "second")
+        )
+        first.start()
+        _wait(overlap.started.exists)
+        second.start()
+        _wait(
+            lambda: (
+                not second.is_alive()
+                or (overlap.limited and storage.get_concurrency_info(pool).pending_step_count == 1)
+            )
+        )
+        overlap.release()
+        first.join(_WAIT_SECONDS)
+        second.join(_WAIT_SECONDS)
+        # The sensor is one for the project: what it starts is not either build's.
+        refreshed = (*self._tick(), *self._tick())
+        return (
+            self._observe(self._run_named("first"), refreshed=()),
+            self._observe(self._run_named("second"), refreshed=refreshed),
+        )
+
+    def _materialize(self, name: str) -> None:
+        dg.materialize(
+            [self.build_assets],
+            instance=self.instance,
+            tags={_OVERLAP_TAG: name},
+            raise_on_error=False,
+        )
+
+    def _run_named(self, name: str) -> dg.DagsterRun:
+        (run,) = self.instance.get_runs(dg.RunsFilter(tags={_OVERLAP_TAG: name}))
+        return run
+
+    def _observe(self, run: dg.DagsterRun, *, refreshed: tuple[str, ...]) -> Observed:
         entries = self.instance.all_logs(run.run_id)
         events = [entry.dagster_event for entry in entries if entry.dagster_event is not None]
         state = "success" if run.status == dg.DagsterRunStatus.SUCCESS else "failed"
@@ -90,7 +156,7 @@ class DagsterSession:
                 )
                 if key is not None
             ),
-            refreshed=(*self._tick(), *self._tick()),
+            refreshed=refreshed,
             log="\n".join(_shown(entry) for entry in entries),
             metadata=json.dumps(
                 {
@@ -121,6 +187,13 @@ class DagsterSession:
                 raise_on_error=False,
             )
         return started
+
+
+def _wait(until: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + _WAIT_SECONDS
+    while not until():
+        assert time.monotonic() < deadline, "the two builds did not overlap in time"
+        time.sleep(0.05)
 
 
 def _cancel_when(path: Path | None) -> threading.Event:

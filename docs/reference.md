@@ -4726,7 +4726,7 @@ server stops. Give the store its own `path` to keep the warehouse file free; a
 run that publishes the index still needs the store's file, and is refused while
 the server has it open.
 
-Three behaviors are worth knowing before choosing it:
+Four behaviors are worth knowing before choosing it:
 
 **Approximate vector search is opt-in.** DuckDB will not build a persistent
 HNSW index unless `hnsw_experimental_persistence` is set, because that index
@@ -4751,6 +4751,24 @@ not compact on delete, so an incrementally churned index would grow without
 bound; the BM25 index is a snapshot of the table at build time rather than a
 live view. Both are rebuilt when a publish completes, which keeps publish cost
 predictable and query cost flat.
+
+**Text search drops digits by default.** The default `fts_ignore` pattern,
+`(\.|[^a-z])+`, treats every character that is not a letter as a space, and
+single letters are stop words. So `10-K`, `Q3` and `2024` have no searchable
+terms, and `sp500` is searched as `sp`, which also finds `sp600`. To search for
+such identifiers, keep the digits:
+
+```yaml
+          local:
+            type: duckdb
+            path: ./target/stel.duckdb
+            fts_ignore: "[^a-z0-9]+"
+```
+
+The next `stel run` rebuilds the text index with the new pattern, even if no
+row changed; until then the index keeps the old one. `10-K` is then searched as
+`10`, because `k` is still a stop word. LanceDB keeps digits, and has no setting
+for this.
 
 **Hybrid search is composed, not native.** DuckDB has no operator that blends
 `vss` and `fts` ranking, so hybrid runs both legs and stel fuses them with
@@ -5056,6 +5074,23 @@ stel search --model chunk_search --query "inflation" \
 stel search --model chunk_search --query "labor market" \
   --filter category in '["employment", "wages"]'
 ```
+
+### Text queries are literal
+
+A text query is never query syntax. Quotes, brackets, `*`, `-`, `:`, `AND`, `OR`
+and `NOT` are read as they are in a document, so `COUNT(*)` finds a chunk that
+contains it and `NOT revenue` still finds `revenue`. There is no phrase search:
+quotes change nothing. A chunk matches if it has any of the query's words.
+
+The index drops punctuation and stop words, so a query such as `(*)` or `the`
+has nothing to search for. That is not an error. A text search returns no
+results, a hybrid search returns the vector results alone, and `stel search`
+says so on stderr with the code `no_searchable_terms`, also under
+`--output json`. The MCP server returns the code as
+[`text_no_match_reason`](mcp-reference.md#limits-and-errors). A query whose
+words are in no document gets no code. Which words are dropped depends on the
+store: see [DuckDB-native search](#duckdb-native-search) for identifiers such as
+`10-K`.
 
 ### How hybrid ranks
 
@@ -6070,6 +6105,111 @@ detect an edit against: changing a vocabulary's terms requires
 picked up incrementally. `ALIAS_RESOLVER_VERSION` changed when this shipped,
 so link rows already materialized against a hand-maintained table are
 recomputed once regardless of which source a model uses.
+
+#### Names that are also ordinary words
+
+Some names are also common words. A ticker table with `LOW`, `NOW` or `ALL` in
+it links every sentence that says "low", "now" or "all", because `normalized`
+ignores case. `match_methods: [exact]` stops most of that and leaves an
+upper-case heading such as `52-WEEK LOW REACHED`. Two groups of options deal
+with it, for `resolver: alias_table` only. All are off unless declared.
+
+```yaml
+- name: entity_links
+  depends_on: [ref('document_entities'), ref('entity_aliases'), ref('documents')]
+  transform:
+    type: python
+    module: stel.text.transforms.link_entities
+    options:
+      mentions: document_entities
+      aliases: entity_aliases
+      namespace_rules:
+        ticker:                    # an `entity_namespace` of the alias table
+          match_methods: [exact]
+          ordinary_word_guard: require_context
+          min_alias_chars: 2
+      context_markers:
+        prefixes: ["$", "NYSE:", "NYSE: "]
+        parentheses: true
+        documents: documents       # the model the mentions were detected in
+```
+
+**Match rules per namespace.** `namespace_rules` sets `match_methods`,
+`case_sensitive`, `ordinary_word_guard` and `min_alias_chars` for one
+`entity_namespace`. Each may also be set on the model, and a namespace takes the
+model's value for what its rule leaves out. `case_sensitive: true` keeps case in
+`normalized`, which still folds width and whitespace. With `aliases:
+vocab.<name>` the only namespace is the vocabulary's name, and a rule for another
+is refused by `stel compile`. The namespaces of an alias table are rows, so a
+misspelled one there has no effect.
+
+**The guard.** An alias is flagged when the whole of it is in the word list, or
+when it has fewer than `min_alias_chars` characters. `Now Foods` is not flagged.
+
+| `ordinary_word_guard` | Effect |
+|---|---|
+| `off` (default) | None |
+| `warn` | Changes no link. `stel plan` names the flagged aliases of a vocabulary, and a run that links documents names them in its log, for an alias table too |
+| `require_context` | A mention of a flagged alias links only with one of the two kinds of evidence below. Otherwise it is held back |
+
+Evidence is one of:
+
+- **A marker you declared, beside this mention.** `prefixes` are compared as
+  written, so `NYSE:` does not cover `NYSE: LOW`; declare both. `parentheses:
+  true` accepts `(LOW)` directly after another detected mention that is not
+  itself flagged, as in `Lowe's Companies (LOW)`.
+- **Another name of the same entity, in the same document.** Another mention must
+  resolve to the same `canonical_id` in the same namespace, through an alias
+  that is not flagged and has one meaning. `Lowe's` anywhere in a document lets
+  its `LOW` link, and with `normalized` its "low" too, so use `exact` for codes.
+
+A flagged mention is never evidence for another one, even when a marker let it
+link.
+
+A marker inside the mention's own text (`$LOW`) needs nothing more, and is taken
+off before the lookup. To read the text around a mention, `documents` names the
+model that has it, one row per document (`documents_id_field`, default
+`document_id`; `documents_text_field`, default `text`). It goes in `depends_on`.
+`start_field` and `end_field` must be offsets into that text. If a mention is not
+at its offsets, the run logs how many are not, and no marker is read for them.
+The model is read whole, as an alias table is. In an incremental model, an edited
+document re-links that document only.
+
+**What a held-back mention looks like.** `require_context` adds two columns to
+the table, `status_reason` and `held_canonical_id`:
+
+| Column | Held back | Any other row |
+|---|---|---|
+| `status` | `ambiguous` | as before |
+| `canonical_id` | null | as before |
+| `status_reason` | `ordinary_word_without_context` or `short_alias_without_context` | null |
+| `held_canonical_id` | the ID it would have linked to, one row per candidate | null |
+
+`canonical_id` is null so that a reader that keeps `ambiguous` rows, such as a
+star map or `link_namespace_counts`, does not count the entity. To count what was
+held back, group by `status_reason`. `on_ambiguity: error` does not fail on these
+rows; it is for a mention with several candidates.
+
+**The word list.** The bundled list is English: about 1,500 words written by hand
+for stel, under stel's MIT licence. `ordinary_words: words/de.txt` replaces it
+with a UTF-8 file in the project, one entry per line, without regard to case; a
+line that starts with `#` is a comment. The list is part of the model's
+`code_version` under `require_context`, so an edited entry re-links the model.
+
+Declaring any of these options changes the model's `code_version`, so it
+re-links once. On an incremental table that already exists, `require_context`
+also adds columns: run it with `--full-refresh`, or set `on_schema_change:
+append_new_columns`. A model that declares none of them is unchanged.
+
+`stel plan` prints one line for each model with a guard, and `plan.json` has the
+same in `alias_guard`:
+
+```
+  ordinary-word guard (require_context): 2 of 4 aliases in vocab.ticker flagged: LOW, NOW
+  ordinary-word guard (warn): aliases in entity_aliases not counted, because they are rows of a model and a plan reads no model table
+```
+
+#### Matching by similarity
 
 The resolver is selected by the `resolver:` option, defaulting to `alias_table`
 (above). Set `resolver: vector_similarity` to link by embedding similarity
@@ -7797,7 +7937,8 @@ have found.
 every tool: `logged_at`, `tool`, `request_id`, `client_name`,
 `client_version`, `transport`, `principal_id`, `tenant_id`, `model_name`,
 `target_id`, `mode`, `query_fingerprint`, `requested_limit`,
-`candidate_limit`, `filters`, `result_count`, `zero_results`,
+`candidate_limit`, `filters`, `detail`, `snippet_chars`, `max_entities`,
+`response_budget_chars`, `rows_dropped`, `result_count`, `zero_results`,
 `returned_chunk_ids`, `top_score`, `served_generation`, `served_degraded`,
 `served_safe_error_code`, `phase_ms`, `elapsed_ms`, `error_code`, `scope`,
 `group_model`, `group_result_count`, `group_error_code`. Written **after** authorization and policy
@@ -7827,6 +7968,13 @@ from a `term` is the same: `target_id` is null and the term is recorded as
 `query_fingerprint`, with its text in `query_text` only under
 `capture_query_text`. Every row carries the whole column set, so a
 reader never has to know which release added which column.
+
+`detail`, `snippet_chars`, `max_entities` and `response_budget_chars` are what a
+search asked for, null where it did not say (`detail` is `lean` then), and
+`rows_dropped` is how many results
+[`response_budget_chars`](mcp-reference.md#asking-for-shorter-results) left out, null
+without one. `result_count`, `zero_results` and `returned_chunk_ids` are from before
+that, so a small budget never reads as a question the index could not answer.
 
 `client_name` and `client_version` come from the MCP `initialize` handshake,
 and are the only way to tell which client is querying an index: a desktop chat
@@ -8974,7 +9122,8 @@ stel revoke --target prod
 Accepting a withdrawal records it in `stel_share_revocations` and removes the
 landed row. `stel revoke` deletes the rest. stel knows what is due, so it takes no
 list, and with nothing due it exits 0 and builds nothing. You can run it on a
-schedule. For each share taken back it:
+schedule, from [Dagster](orchestration-dagster.md#delete-what-people-took-back) or
+[Prefect](orchestration-prefect.md#delete-what-people-took-back) too. For each share taken back it:
 
 1. checks that the record and the row belong to the same owner;
 2. builds every model that is built from `stel_shares`, with its tests. Rows and
@@ -9706,7 +9855,10 @@ run results under `target-path`:
   next run would reprocess (with `reprocess_is_upper_bound` when an upstream
   change makes that a ceiling), the upstream models that caused it, and the
   estimated provider calls. `refusals` lists [what a run would
-  refuse](#what-a-run-would-refuse-plan). `schema_version: 5`. `--json` prints it. A plan that
+  refuse](#what-a-run-would-refuse-plan). `alias_guard` on a `link_entities` model
+  has `vocabulary`, `guard`, and the counts `aliases` and `flagged` with
+  `flagged_aliases`, which are null when [the aliases are rows of a
+  model](#names-that-are-also-ordinary-words). `schema_version: 5`. `--json` prints it. A plan that
   fails leaves the last successful one in place.
 - **`pending.json`** — written by `stel plan --pending`: per selected model,
   status (`pending`, `none`, `unsupported`, `upstream_missing`, `dry_run`),

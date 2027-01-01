@@ -20,7 +20,7 @@ from prefect.deployments import run_deployment
 
 from . import memory
 from .manifest import Graph
-from .result import BuildResult
+from .result import CommandResult
 
 if TYPE_CHECKING:
     from prefect.client.schemas.objects import FlowRun
@@ -51,8 +51,10 @@ def check_refreshes(graph: Graph, refresh: Mapping[str, Refresh]) -> None:
             )
 
 
-def refresh_due(result: BuildResult, scope: str, refresh: Mapping[str, Refresh]) -> list[str]:
-    """Refresh what this build says is due, one after another. Returns the names
+def refresh_due(
+    result: CommandResult, scope: str, refresh: Mapping[str, Refresh]
+) -> list[str]:
+    """Refresh what this command says is due, one after another. Returns the names
     of those whose refresh failed: one that fails does not stop the others."""
     failed = []
     for report in result.downstream:

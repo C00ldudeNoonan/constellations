@@ -17,7 +17,7 @@ Two rules keep it honest as stores are added:
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -422,6 +422,120 @@ def test_text_search_returns_no_rows_when_nothing_matches(
     table = store.text_search(name, "zzzznotpresent", text_field="body", limit=5)
 
     assert table.num_rows == 0
+
+
+def _publish_texts(store: RetrievalStore, texts: Sequence[str]) -> str:
+    """One row per text, whose `id` and `tenant_id` are its position."""
+    name = store.physical_collection("literal")
+    spec = _spec(store, name)
+    store.create_collection(spec)
+    store.upsert(
+        name,
+        [
+            IndexedRow(
+                str(position),
+                {
+                    "id": str(position),
+                    "body": text,
+                    "tenant_id": str(position),
+                    "rank": position,
+                    "access_groups": [],
+                    "embedding": [1.0, 0.0, 0.0],
+                },
+                f"fp-{position}",
+            )
+            for position, text in enumerate(texts)
+        ],
+        id_field="id",
+        mutation_digest="literal",
+    )
+    store.ensure_indexes(spec)
+    return name
+
+
+_LITERAL_TEXTS = (
+    "call COUNT(*) to count rows",
+    "total revenue rose",
+    'they said "hello world" again',
+    "open C:\\temp\\logs now",
+    "unrelated filler prose",
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("COUNT(*)", 0),
+        ("NOT revenue", 1),
+        ("revenue NOT total", 1),
+        ("revenue AND zebra", 1),
+        ("revenue OR zebra", 1),
+        ("-revenue", 1),
+        ("+revenue +zebra", 1),
+        ("revenue~2", 1),
+        ("revenue^2", 1),
+        ("tenant_id:revenue", 1),
+        ("(revenue", 1),
+        ("revenue)", 1),
+        ("revenue'", 1),
+        ('"revenue', 1),
+        # A phrase in this order is in no document: quotes ask for no phrase.
+        ('"world hello"', 2),
+        ("C:\\temp", 3),
+        ("revenue\\", 1),
+    ],
+)
+def test_a_text_query_is_literal_text(
+    store: RetrievalStore, query: str, expected: int
+) -> None:
+    """Agents paste code and error messages into search boxes, so nothing in a
+    query may be an operator or malformed syntax (issue #1157). LanceDB read a
+    query in double quotes as a phrase, which its index refused."""
+    _requires(store, RetrievalFeature.FULL_TEXT_SEARCH)
+    name = _publish_texts(store, _LITERAL_TEXTS)
+
+    table = store.text_search(name, query, text_field="body", limit=5)
+
+    assert _ids(table) == [str(expected)]
+
+
+_NO_WORDS = ("(*)", '"', '""', "'", "\\", "- + ~ ^ :", "   ", "NOT", "the of and")
+_WORDS = ("COUNT(*)", "zebra", "the zebra", '"zebra"')
+_IDENTIFIERS = ("10-K", "Q3", "sp500", "2024", "don't", "caf\u00e9", "\u65e5\u672c", "a" * 60)
+
+
+def test_searchable_terms_are_what_the_index_itself_keeps(store: RetrievalStore) -> None:
+    """`no_searchable_terms` is a claim about the store's tokenizer, so it is
+    checked against that tokenizer: a document holding exactly the query is
+    found by the query if and only if the store says it has terms. That holds
+    for identifiers too, so one a store drops is never a silent miss."""
+    _requires(store, RetrievalFeature.FULL_TEXT_SEARCH)
+    queries = (*_NO_WORDS, *_WORDS, *_IDENTIFIERS)
+    name = _publish_texts(store, queries)
+
+    said = {
+        query: store.has_searchable_terms(name, query, text_field="body")
+        for query in queries
+    }
+    found = {
+        query: store.text_search(
+            name,
+            query,
+            text_field="body",
+            limit=5,
+            predicates=[
+                RetrievalPredicate(
+                    "tenant_id", RetrievalPredicateOperator.EQUAL, str(position)
+                )
+            ],
+        ).num_rows
+        == 1
+        for position, query in enumerate(queries)
+    }
+
+    assert said == found
+    assert not any(said[query] for query in _NO_WORDS)
+    assert all(said[query] for query in _WORDS)
 
 
 # ─── predicate translation ──────────────────────────────────────────────────

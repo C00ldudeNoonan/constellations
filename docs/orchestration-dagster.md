@@ -150,6 +150,48 @@ Every step of a project uses the pool `stel_<project>`, or
 or with `dagster instance concurrency set stel_shop 1`. Slots held by cancelled
 runs are freed only if `free_slots_after_run_end_seconds` is set.
 
+When the limit is taken, Dagster's queue holds the next run back as `Queued`, and
+its step starts when the slot is free. Without a limit stel refuses the second build
+as `busy`, and that run fails once its retries run out.
+
+## Delete what people took back
+
+When a person takes back a share, an operator accepts it with `stel intake`, and
+[`stel revoke`](reference.md#delete-what-was-taken-back) deletes what was built from
+it. This gives you a job for the second part:
+
+```python
+import dagster as dg
+
+from dagster_stel import StelProject, build_stel_revoke_job
+
+# The project the assets and the sensor are built from, with its target named.
+shop = StelProject(
+    project_dir="/opt/pipelines/shop",
+    command=["uv", "run", "--project", "/opt/stel", "stel"],
+    target="prod",
+)
+
+revoke_shares = build_stel_revoke_job(shop)
+nightly = dg.ScheduleDefinition(job=revoke_shares, cron_schedule="0 3 * * *")
+```
+
+It runs `stel revoke --json` and has no config. stel knows what is due, so there is
+no list and no age to pass. With nothing due the job succeeds, changes nothing and
+refreshes nothing.
+
+- **`target` must be set on the `StelProject`**, because the command deletes. Use that
+  same project for the assets and the sensor, or they share neither the pool nor the
+  refreshes. If you gave `build_stel_assets` a `pool`, give this job the same one.
+- **The run fails if anything is left**, with what stel says to do about it, and the
+  share stays due. Only `busy`, or a failure stel calls retryable, is tried again.
+- **The sensor refreshes the downstreams** of what was built again. A refresh is not a
+  deletion: a copy your dashboard or snapshot kept is still there.
+- **The assets are reported by the next build.** `stel revoke` does not report each
+  model, so an `AutomationCondition.eager()` asset is not started by this job.
+- **Dagster stores counts**: how many shares were due, finished, unfinished and
+  unverified. The notice for the person is a file in the stel project.
+
 ## Cancelling
 
 When a run is terminated the step sends SIGINT to stel and everything it
@@ -203,7 +245,7 @@ sensor does not.
 
 ## What is not here
 
-- **Other commands.** Only `stel build` is run. `stel test`, `stel plan
+- **Other commands.** Only `stel build` and `stel revoke` are run. `stel test`, `stel plan
   --pending` and `stel source freshness` are in the contract and not yet in the
   package; `share`, `intake`, `grants` and the recovery commands are outside
   the contract on purpose. If you call them yourself: `stel source freshness`
@@ -212,8 +254,11 @@ sensor does not.
   See [JSON results](reference.md#json-results).
 - **Partitions.** `source_filter` and `read_filter` are passed through from run
   config; nothing maps a Dagster partition to them for you.
-- **A deployment.** The package is tested in process and against real stel on
-  DuckDB. It has not yet run in a deployed Dagster instance.
+- **A production deployment.** The package is tested in process and against real
+  stel on DuckDB. It has also run by hand in one self-hosted Dagster 1.13.35 on a
+  single Windows machine: webserver, daemon and code server as separate processes,
+  with DuckDB. It has not run on Dagster+, on a remote deployment, or under a
+  container or Kubernetes run launcher.
 
 ## Related
 

@@ -134,6 +134,15 @@ QUERY_LOG_SCHEMA: dict[str, Any] = {
     # should not need a schema migration to record one more phase.
     "candidate_limit": pl.Int64,
     "filters": pl.String,
+    # How short an answer a search asked for, and how many of its rows the
+    # budget then cost (issue #1154). Numbers and a level name, no content.
+    # `result_count` and `returned_chunk_ids` are what the search found, before
+    # those rows were dropped.
+    "detail": pl.String,
+    "snippet_chars": pl.Int64,
+    "max_entities": pl.Int64,
+    "response_budget_chars": pl.Int64,
+    "rows_dropped": pl.Int64,
     "phase_ms": pl.String,
     "served_generation": pl.String,
     "served_generations": pl.String,

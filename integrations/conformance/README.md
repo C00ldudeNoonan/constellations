@@ -13,7 +13,8 @@ stel's, put on the import path. It uses the standard library and pytest only.
 
 An integration supplies one function, `start(scenario) -> Session`, as the
 fixture `conformance_driver` (`stel_conformance/contract.py`). A session builds
-on request and reports what the orchestrator did: the final state, the models
+on request, twice at once when a case asks for that, runs a revoke, and reports
+what the orchestrator did: the final state, the models
 it reported as changed, the downstreams whose refresh it started, the text it
 shows a person, and the metadata it stored. The command lines are not asked
 for: the stub records what was really run.
@@ -97,12 +98,14 @@ The test names carry the row numbers of the ADR's table.
 | 11 | `config_error` | yes | yes |
 | 12 | Killed, with half a document | yes | |
 | 13 | Cancel during a build | yes | yes |
+| 14 | Two builds of one target at once, with the orchestrator's limit and without | yes | yes |
 | 15 | A requested model has no row | yes | |
 | 16 | Unknown `schema_version` | yes | |
 | 17 | The refresh itself fails | yes | |
 | 18 | Stale `run_results.json` | yes | |
 | 19 | Markers outside the allow-list | yes | |
 | 20 | Graph with and without a search model | yes | |
+| 21 | A revoke, run twice | yes | |
 
 Two differences from the table. The project's second and third models are
 `full`, which stel writes on every build, so case 2 expects their downstreams to
@@ -110,10 +113,14 @@ refresh again and only the incremental model's to stay; and on Windows case 13
 expects one Ctrl+Break, because Windows has no SIGINT to send to another
 process group.
 
-**Not here yet:**
+**Case 14** starts the second build while the first is held inside a model. With
+the orchestrator's limit of one (a Dagster pool, a Prefect concurrency limit) the
+case checks that stel was not started a second time until the first ended. Without
+it, stel answers `busy`, and the second run fails and reports nothing.
 
-- **Case 14**, two builds of one target at once. The driver builds one request
-  at a time, and what keeps builds apart is the orchestrator's own limit (a
-  Dagster pool, a Prefect concurrency limit), which an in-process run does not
-  enforce. What stel does when it happens, `busy`, is cases 8 and 9.
-- **Case 21**, revoking a session, waits for the command (ALE-1165).
+**Case 21 has no real half.** Before there is something to revoke a share has to
+land, and `stel intake` needs stel's `pii` extra to redact it. CI installs stel
+without its extras for these packages. The recording is a real one: stel's own test
+lands a share, accepts its withdrawal and runs `stel revoke` twice. The share in it
+is a note.
+A session is revoked by the same command.

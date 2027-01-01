@@ -1043,7 +1043,7 @@ that the client is `stel` and its version. Beyond that:
 | Call | Sent to the group |
 | --- | --- |
 | `list_context_models` | The page size and cursor |
-| `search_context` with `group_model` or `scope: "group"` | The query text, filter fields and values, the entity scope, the group model's name, the mode, the limits, `detail`, and `max_chunks_per_document` and `group_by` when you set them |
+| `search_context` with `group_model` or `scope: "group"` | The query text, filter fields and values, the entity scope, the group model's name, the mode, the limits, `detail` (`titles` is sent as `lean`), and `max_chunks_per_document` and `group_by` when you set them |
 | The other three with `scope: "group"` | Everything you passed: the group model's name, the ids or term asked for, and the call's other arguments |
 | Any other call | Nothing |
 
@@ -1065,5 +1065,5 @@ Why it is built this way, and what was ruled out, is in
 ## Reference
 
 Protocol and SDK compatibility, limits and errors, entity neighborhoods,
-lean and full results, and how current an index is are on
+titles, lean and full results, shorter results, and how current an index is are on
 [MCP server reference](mcp-reference.md).

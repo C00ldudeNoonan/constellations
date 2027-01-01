@@ -38,7 +38,9 @@ class Step:
     """Changes the project just before the build."""
     how: str = "plain"
     """`held`: another process holds the warehouse. `signalled`: stel is
-    interrupted. `approved`: the build carries the approval the last one named."""
+    interrupted. `approved`: the build carries the approval the last one named.
+    `revoke`: `stel revoke` runs in place of a build. `withdrawn`: the same, after
+    the person who sent a share took it back."""
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,9 @@ class Sequence:
     steps: tuple[Step, ...]
     guard: bool = False
     failing_test: bool = False
+    shares: bool = False
+    """The project reads landed shares, and one has landed. Recorded only: landing
+    one needs stel's `pii` extra, which a real stel under a case may not have."""
 
 
 SEQUENCES: dict[str, Sequence] = {
@@ -69,6 +74,10 @@ SEQUENCES: dict[str, Sequence] = {
         guard=True,
     ),
     "broken": Sequence((Step("config_error", project.break_the_project),)),
+    "revoked": Sequence(
+        (Step("first"), Step("revoke", how="withdrawn"), Step("revoke_again", how="revoke")),
+        shares=True,
+    ),
     "held": Sequence((Step("busy", how="held"),)),
     "stopped": Sequence(
         (Step("interrupted", lambda root: project.tell_totals(root, signal=True), "signalled"),)

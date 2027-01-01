@@ -16,6 +16,8 @@ from typing import Any
 # `run_results` payloads this release understands. Adding a field keeps the
 # version; a version that is not listed here may have removed or redefined one.
 SUPPORTED_SCHEMA_VERSIONS = frozenset({2})
+# The same, for what `stel revoke --json` prints. Each payload has its own number.
+SUPPORTED_REVOKE_VERSIONS = frozenset({1})
 
 _OUTCOMES = frozenset(
     {"success", "failed", "busy", "needs_approval", "interrupted", "config_error"}
@@ -36,6 +38,7 @@ _ROW_NUMBERS = (
     "duration_seconds",
 )
 _ROW_TEXT = ("status", "materialization", "kind", "data_version")
+_REVOKE_COUNTS = ("due", "finished", "unfinished", "unverified")
 _METRIC_NUMBERS = ("input_tokens", "output_tokens", "estimated_cost_usd")
 
 
@@ -106,6 +109,12 @@ def build_command(
     return launch.arguments("build", *options, *approvals.options())
 
 
+def revoke_command(launch: Launch) -> list[str]:
+    """`stel revoke --json`. It names no session and no age: stel knows what people
+    took back and what is still due."""
+    return launch.arguments("revoke", "--json")
+
+
 @dataclass(frozen=True)
 class ResultError:
     code: str
@@ -157,13 +166,13 @@ class DownstreamReport:
 
 
 @dataclass(frozen=True)
-class BuildResult:
+class CommandResult:
+    """What every command that publishes says about how it ended."""
+
     outcome: str
     invocation_id: str
     error: ResultError | None
-    rows: Mapping[str, Row]
     downstream: tuple[DownstreamReport, ...]
-    warnings: int
 
     @property
     def wants_retry(self) -> bool:
@@ -174,6 +183,19 @@ class BuildResult:
         return self.outcome == "failed" and self.error is not None and self.error.retryable
 
 
+@dataclass(frozen=True)
+class BuildResult(CommandResult):
+    rows: Mapping[str, Row]
+    warnings: int
+
+
+@dataclass(frozen=True)
+class RevokeResult(CommandResult):
+    counts: Mapping[str, int | float]
+    """How many shares were due, and how many are finished, unfinished or
+    unverified. Counts only: the ids of what people took back stay in stel."""
+
+
 def parse_result(stdout: str) -> BuildResult:
     """Read the document `stel build --json` printed.
 
@@ -181,6 +203,28 @@ def parse_result(stdout: str) -> BuildResult:
     `UnsupportedResultError` for a `schema_version` or `outcome` this release
     does not know. Both are raised before anything is read from the rows.
     """
+    payload = _document(stdout, SUPPORTED_SCHEMA_VERSIONS)
+    metadata = payload["metadata"]
+    rows = [_row(row) for row in payload.get("results") or []]
+    counts = metadata.get("counts") or {}
+    return BuildResult(
+        **_ending(payload),
+        rows={row.model: row for row in rows},
+        warnings=int(_number(counts.get("warnings")) or 0),
+    )
+
+
+def parse_revoke_result(stdout: str) -> RevokeResult:
+    """Read the document `stel revoke --json` printed. Raises as `parse_result` does."""
+    payload = _document(stdout, SUPPORTED_REVOKE_VERSIONS)
+    counts = payload["metadata"].get("counts") or {}
+    return RevokeResult(
+        **_ending(payload),
+        counts={name: _number(counts.get(name)) or 0 for name in _REVOKE_COUNTS},
+    )
+
+
+def _document(stdout: str, supported_versions: frozenset[int]) -> dict[str, Any]:
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError:
@@ -189,8 +233,8 @@ def parse_result(stdout: str) -> BuildResult:
         raise NoResultError
     metadata = payload["metadata"]
     version = metadata.get("schema_version")
-    if version not in SUPPORTED_SCHEMA_VERSIONS:
-        supported = ", ".join(str(known) for known in sorted(SUPPORTED_SCHEMA_VERSIONS))
+    if version not in supported_versions:
+        supported = ", ".join(str(known) for known in sorted(supported_versions))
         raise UnsupportedResultError(
             f"stel printed a result with schema_version {version!r}; this release of the "
             f"integration reads {supported}. Upgrade the integration, or pin stel."
@@ -198,16 +242,18 @@ def parse_result(stdout: str) -> BuildResult:
     outcome = metadata.get("outcome")
     if outcome not in _OUTCOMES:
         raise UnsupportedResultError(f"stel printed a result with unknown outcome {outcome!r}.")
-    rows = [_row(row) for row in payload.get("results") or []]
-    counts = metadata.get("counts") or {}
-    return BuildResult(
-        outcome=outcome,
-        invocation_id=str(metadata.get("invocation_id", "")),
-        error=_error(metadata.get("error")),
-        rows={row.model: row for row in rows},
-        downstream=tuple(_downstream(entry) for entry in payload.get("downstream") or []),
-        warnings=int(_number(counts.get("warnings")) or 0),
-    )
+    return payload
+
+
+def _ending(payload: dict[str, Any]) -> dict[str, Any]:
+    """The fields of `CommandResult`."""
+    metadata = payload["metadata"]
+    return {
+        "outcome": metadata["outcome"],
+        "invocation_id": str(metadata.get("invocation_id", "")),
+        "error": _error(metadata.get("error")),
+        "downstream": tuple(_downstream(entry) for entry in payload.get("downstream") or []),
+    }
 
 
 def _error(error: Any) -> ResultError | None:

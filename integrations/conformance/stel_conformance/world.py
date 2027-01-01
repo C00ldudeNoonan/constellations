@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import project, recordings
-from .contract import Scenario
+from .contract import Overlap, Scenario
 
 REAL_COMMAND_VARIABLE = "STEL_CONFORMANCE_STEL"
 _STUB = Path(__file__).resolve().parent / "stub.py"
@@ -49,6 +49,7 @@ class World:
             command=(sys.executable, str(_STUB), str(self._state)),
             project_dir=self.root,
             manifest=manifest,
+            target=None,
             max_retries=_MAX_RETRIES,
             stop_grace_seconds=_STOP_GRACE_SECONDS,
         )
@@ -78,7 +79,8 @@ class World:
         for_ever: bool = False,
     ) -> None:
         """Stub only: one more reply. `behavior` is `hang` (run until
-        signalled, then print this) or `cut` (print half of it and die)."""
+        signalled, then print this), `wait` (print this once `release` is called)
+        or `cut` (print half of it and die)."""
         assert not self.real, "a real stel says what it says"
         self._replies.append(
             {"stdout": json.dumps(payload), "exit_code": exit_code, "behavior": behavior}
@@ -99,6 +101,29 @@ class World:
     def stop_hanging(self) -> None:
         if self.real:
             project.tell_totals(self.root)
+
+    def overlap(self, *, limited: bool) -> Overlap:
+        """Two builds at once: the first of them runs until it is released."""
+        if self.real:
+            project.tell_totals(self.root, hang=True)
+            return Overlap(
+                limited,
+                started=project.started_file(self.root),
+                release=lambda: project.release_totals(self.root),
+            )
+        first = self.recorded("first")
+        self.reply(first.payload, first.exit_code, behavior="wait")
+        if limited:
+            self.given("unchanged")
+        else:
+            busy = recordings.load("held")["busy"]
+            for _ in range(1 + _MAX_RETRIES):
+                self.reply(busy.payload, busy.exit_code)
+        return Overlap(
+            limited,
+            started=self._state / "started",
+            release=(self._state / "released").touch,
+        )
 
     # --- what happened ---------------------------------------------------------
 

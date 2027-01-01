@@ -80,3 +80,7 @@ class StelProject:
     def scope(self, graph: Graph) -> str:
         """Names this project and target on the runs that build it."""
         return graph.project if self.target is None else f"{graph.project}@{self.target}"
+
+    def pool(self, graph: Graph) -> str:
+        """The pool that everything writing to this project and target shares."""
+        return "stel_" + self.scope(graph).replace("@", "_")

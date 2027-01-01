@@ -21,9 +21,8 @@ Three resolvers ship today, all deterministic and offline:
 from __future__ import annotations
 
 import math
-import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -40,6 +39,7 @@ from ..entity_link_options import (
     VectorSimilarityResolverOptions,
 )
 from ..hashing import canonical_fingerprint
+from ..ordinary_words import fold_alias_text, normalize_alias_text
 
 # Bumped whenever a resolver's matching semantics change (normalization rules,
 # method precedence, status assignment, similarity math) so downstream consumers
@@ -188,13 +188,6 @@ def vocabulary_alias_rows(vocab_name: str, vocabulary: Vocabulary) -> list[dict[
     return rows
 
 
-def normalize_alias_text(value: str) -> str:
-    """The alias resolver's ``normalized`` match key: NFKC fold, casefold, and
-    whitespace collapse. Deliberately conservative — spelling variants and
-    legal-suffix conventions belong in the operator-owned alias table."""
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
-
-
 def alias_set_fingerprint(rows: Iterable[Mapping[str, str]]) -> str:
     """One-way identity of the complete alias set (namespace, alias, canonical
     ID triples). Recorded on every link row so alias-table edits are visible to
@@ -209,15 +202,42 @@ def alias_set_fingerprint(rows: Iterable[Mapping[str, str]]) -> str:
     return canonical_fingerprint(canonical_rows, domain=ALIAS_SET_FINGERPRINT_DOMAIN)
 
 
+def _match_key(text: str, method: MatchMethod, *, case_sensitive: bool) -> str:
+    if method == "exact":
+        return text
+    return fold_alias_text(text) if case_sensitive else normalize_alias_text(text)
+
+
+class _NamespaceLookups:
+    """The lookups of every namespace that is matched the same way.
+
+    Without `namespace_rules` there is one of these, and it is the whole table."""
+
+    def __init__(self, methods: tuple[MatchMethod, ...], *, case_sensitive: bool) -> None:
+        self._methods = methods
+        self._case_sensitive = case_sensitive
+        self._tables: dict[MatchMethod, dict[str, dict[str, set[str]]]] = {
+            method: {} for method in methods
+        }
+
+    def add(self, alias: str, namespace: str, canonical_id: str) -> None:
+        for method, table in self._tables.items():
+            key = _match_key(alias, method, case_sensitive=self._case_sensitive)
+            table.setdefault(key, {}).setdefault(namespace, set()).add(canonical_id)
+
+    def hits(self, text: str) -> Iterator[tuple[MatchMethod, Mapping[str, set[str]]]]:
+        for method in self._methods:
+            key = _match_key(text, method, case_sensitive=self._case_sensitive)
+            found = self._tables[method].get(key)
+            if found:
+                yield method, found
+
+
 class _AliasTableReference(ResolverReference):
     def __init__(
-        self,
-        lookups: dict[str, dict[str, dict[str, set[str]]]],
-        methods: tuple[MatchMethod, ...],
-        fingerprint: str,
+        self, lookups: tuple[_NamespaceLookups, ...], fingerprint: str
     ) -> None:
         self._lookups = lookups
-        self._methods = methods
         self._fingerprint = fingerprint
 
     @property
@@ -232,11 +252,8 @@ class _AliasTableReference(ResolverReference):
         # Methods run in configured order; the first producing candidates for a
         # namespace wins that namespace, while later methods may still contribute
         # other namespaces.
-        for method in self._methods:
-            key = text if method == "exact" else normalize_alias_text(text)
-            hits = self._lookups[method].get(key)
-            if not hits:
-                continue
+        steps = (step for lookups in self._lookups for step in lookups.hits(text))
+        for method, hits in steps:
             for namespace, canonical_ids in hits.items():
                 if namespace in resolved:
                     continue
@@ -285,21 +302,19 @@ class AliasTableResolver(EntityResolver):
                 ("canonical_id", options.canonical_id_field),
             ),
         )
-        lookups: dict[str, dict[str, dict[str, set[str]]]] = {
-            method: {} for method in options.match_methods
-        }
+        lookups: dict[tuple[tuple[MatchMethod, ...], bool], _NamespaceLookups] = {}
         for row in alias_rows:
-            for method, table in lookups.items():
-                key = (
-                    row["alias"]
-                    if method == "exact"
-                    else normalize_alias_text(row["alias"])
+            rule = options.rule_for(row["entity_namespace"])
+            matching = (rule.match_methods, rule.case_sensitive)
+            if matching not in lookups:
+                lookups[matching] = _NamespaceLookups(
+                    rule.match_methods, case_sensitive=rule.case_sensitive
                 )
-                table.setdefault(key, {}).setdefault(
-                    row["entity_namespace"], set()
-                ).add(row["canonical_id"])
+            lookups[matching].add(
+                row["alias"], row["entity_namespace"], row["canonical_id"]
+            )
         return _AliasTableReference(
-            lookups, options.match_methods, alias_set_fingerprint(alias_rows)
+            tuple(lookups.values()), alias_set_fingerprint(alias_rows)
         )
 
 
@@ -693,15 +708,17 @@ def entity_link_id(
     canonical_id: str | None,
     match_method: str | None,
     status: LinkStatus,
+    status_reason: str | None = None,
 ) -> str:
-    return canonical_fingerprint(
-        {
-            "mention_id": mention_id,
-            "document_id": document_id,
-            "entity_namespace": entity_namespace or "",
-            "canonical_id": canonical_id or "",
-            "match_method": match_method or "",
-            "status": status,
-        },
-        domain=ENTITY_LINK_FINGERPRINT_DOMAIN,
-    )
+    identity = {
+        "mention_id": mention_id,
+        "document_id": document_id,
+        "entity_namespace": entity_namespace or "",
+        "canonical_id": canonical_id or "",
+        "match_method": match_method or "",
+        "status": status,
+    }
+    # Only a held-back row has a reason, so every other id stays what it was.
+    if status_reason is not None:
+        identity["status_reason"] = status_reason
+    return canonical_fingerprint(identity, domain=ENTITY_LINK_FINGERPRINT_DOMAIN)

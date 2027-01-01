@@ -60,6 +60,7 @@ from .embedding import EmbeddingIdentity, estimate_embed_requests
 from .execution.contracts import RunError, SourceRootUnavailable
 from .execution.deletion_guard import refused_source_deletions
 from .execution.values import warehouse_key_cast_matches_python
+from .link_contracts import AliasGuardCount, count_guarded_aliases
 from .profile import (
     ResolvedProfile,
     apply_source_path_overrides,
@@ -195,6 +196,9 @@ class ModelPlan:
     #: only evidence its code moved. Not serialized: `caused_by` on its
     #: descendants and `reason` carry the finding.
     code_moved: bool = False
+    #: What a `link_entities` model's ordinary-word guard flags (issue #1158).
+    #: None for every other model, and for one that declares no guard.
+    alias_guard: AliasGuardCount | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -218,6 +222,9 @@ class ModelPlan:
             "priced_rows": self.priced_rows,
             "identity_changes": [change.to_dict() for change in self.identity_changes],
             "identity_recorded": self.identity_recorded,
+            "alias_guard": (
+                None if self.alias_guard is None else self.alias_guard.to_dict()
+            ),
         }
 
 
@@ -321,6 +328,13 @@ def plan_project(
             reprocess_all=reprocess_all,
             probe_input_identity=False,
         )
+        # Here and not in `plan_models`, which the runner calls before every run.
+        plans = [
+            replace(
+                plan, alias_guard=count_guarded_aliases(model, project, project_dir)
+            )
+            for plan, model in zip(plans, planned, strict=True)
+        ]
         # Priced here rather than in `plan_models`: the runner's reprocess
         # guard reads that function before every run, and a cost it never
         # shows is not worth a warehouse read per invocation.
@@ -1211,6 +1225,8 @@ def format_plan_table(plan: ProjectPlan) -> list[str]:
         )
         if model.status != "unchanged":
             lines.append(f"  {model.reason}")
+        if model.alias_guard is not None:
+            lines.append(f"  {model.alias_guard.describe()}")
     lines.append("")
     lines.append(_summary_line(plan))
     return lines

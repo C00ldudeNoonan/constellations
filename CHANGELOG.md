@@ -2,6 +2,12 @@
 
 ## v0.37.0 - 2027-01-01
 
+- **`link_entities` can hold back names that are also ordinary words** (#1158, ALE-1522, theme ALE-52; ADR-0112). With `ordinary_word_guard: require_context`, a mention of `LOW` or `NOW` links only beside a marker you declare (`$`, `NYSE:`, parentheses after a name) or when another name of the same entity is in the document. A mention it holds back gets status `ambiguous`, a `status_reason`, a null `canonical_id` and a `held_canonical_id`. `warn` changes no link and names the aliases. `namespace_rules` sets `match_methods`, `case_sensitive` and the guard for each `entity_namespace`, so one model can match companies `normalized` and tickers `exact`. A model that declares none of these options keeps its `code_version`, columns and links.
+
+- `stel plan` says how many aliases of a declared vocabulary the guard flags, and says that it cannot count those of an alias table (#1158). `plan.json` has it as `alias_guard`; the schema version stays 5.
+
+- A transform's `code_version_identity` hook may take `(options, project_dir)`, for an option that names a project file (#1158).
+
 - **A search can ask for shorter results** (#1154, ALE-1519, theme ALE-48; ADR-0109). `search_context` takes `detail: titles` (rank, score, ids, title and citation, about 400 characters a result where the default was 1,600 on the demo), `snippet_chars`, `max_entities`, and `response_budget_chars`, which drops results from the end and says how many in `rows_dropped` instead of refusing. Each can only ask for less than the server allows, and a call that uses none gets the response it always did. They work on a group's results whatever version the group's server runs. `title` is the attribute the search model declares `returned: true`, and null without one. The query log has five new columns: `detail`, `snippet_chars`, `max_entities`, `response_budget_chars` and `rows_dropped`.
 
 - **Fixed: on LanceDB, a text or hybrid search failed when the whole query was in double quotes** (#1157, ALE-1521, theme ALE-48), such as `"net interest margin"`, with `lancedb_text_search_failed`. LanceDB read it as a phrase query, which stel's index does not support. Quotes are now ignored, as in every other query. Nothing needs to be republished. A query of only spaces no longer fails on DuckDB.

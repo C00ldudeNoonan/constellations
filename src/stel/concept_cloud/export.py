@@ -280,7 +280,11 @@ def _coverage(links: pl.DataFrame, statuses: tuple[str, ...]) -> Coverage:
     """Count what the cloud cannot show: concepts beyond the top-N cap, and
     mentions with no canonical id. An unmatched mention is one row with a null
     canonical id, so distinct mention ids count it once."""
-    unmatched = links.filter(pl.col("canonical_id").is_null())
+    # A mention can link in one namespace and be held back in another (#1158).
+    linked = links.filter(pl.col("canonical_id").is_not_null())
+    unmatched = links.filter(pl.col("canonical_id").is_null()).join(
+        linked, on="mention_id", how="anti"
+    )
     return Coverage(
         concepts_total=_linked_rows(links, statuses)["canonical_id"].n_unique(),
         unmatched_mentions=unmatched["mention_id"].n_unique(),

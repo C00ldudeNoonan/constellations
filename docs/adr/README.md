@@ -115,6 +115,7 @@ history (issue #311).
 | [0107](0107-a-rule-matches-a-sessions-recorded-facts-and-the-sender-states-only-what-is-asked.md) | A sharing rule matches the repositories and workflows of the whole session, an `allow` only when it names all of them; the sender's file states only the facts the group's rules ask for, and the group cannot check them | accepted |
 | [0108](0108-a-groups-session-map-is-two-models-served-through-get-entity-neighbors.md) | A group's session map is two models in its project, walked with the MCP server's `get_entity_neighbors`; it joins sessions only by the records they used, and an edge needs the reader's grants on the share and on the record | accepted |
 | [0109](0109-a-search-is-shortened-by-the-server-that-was-asked-and-a-group-is-not-told.md) | `search_context` rows are shortened by the server that receives the call, a group's rows too, and the group is never sent the new arguments; the keys this adds appear only for a caller who asked, and a `titles` row leaves out what it has nothing for | accepted |
+| [0112](0112-a-held-back-mention-is-ambiguous-with-no-canonical-id.md) | A mention the ordinary-word guard holds back is `ambiguous` with a null `canonical_id`, a reason, and the entity in `held_canonical_id`; the text around it comes from a declared `documents` model | accepted |
 
 ## When to write one
 
